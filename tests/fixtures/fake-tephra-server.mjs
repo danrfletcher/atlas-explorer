@@ -77,7 +77,8 @@ export async function startFakeTephra({ port = 4812, host = "127.0.0.1", tokenFi
 				const listing = typeof name === "string" && Object.hasOwn(map, name) ? map[name] : undefined;
 				if (listing === undefined) return send(200, { jsonrpc: "2.0", id: body.id, error: { code: -32602, message: `Unknown source: ${String(name)}` } });
 				const rows = Array.isArray(listing) ? listing : listing.entries;
-				const entries = rows.map((row, i) => ({ id: `${name}:${row.name}`, name: row.name, rel_path: row.name, kind: row.kind ?? "file", size: 1, mtime: 1 + i }));
+				// A row that already has Tephra's own shape (`rel_path`, as the part-3 fixtures do) is answered as it is.
+				const entries = rows.map((row, i) => (typeof row.rel_path === "string" ? row : { id: `${name}:${row.name}`, name: row.name, rel_path: row.name, kind: row.kind ?? "file", size: 1, mtime: 1 + i }));
 				const offline = !Array.isArray(listing) && listing.offline === true;
 				return send(200, { jsonrpc: "2.0", id: body.id, result: { source: name, folder: "", recursive: false, offline, needs_rescan: false, entries } });
 			}

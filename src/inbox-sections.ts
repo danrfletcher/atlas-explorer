@@ -2,6 +2,7 @@ import { TEPHRA_VAULT_SOURCE_NAME } from "./settings";
 import { isUsableSourceName, type TephraSource } from "./tephra-client";
 import { getPromotedRoots, vaultRootOfSource, type PromotedRootLike } from "./source-links";
 import { isInSourcesFolder, isSameOrUnder, sourceLinkPath, SOURCES_FOLDER } from "./sources-path";
+import { parseRemoteEntry, type RemoteEntry, type RemoteSourceInfo } from "./remote-model";
 import { Unit, unitRefKey, unitToRef } from "./types";
 
 /** G1: the Inbox is one section per Tephra source. The vault's section is the existing Inbox; every other
@@ -19,6 +20,8 @@ export interface InboxSection {
 	/** PR-9 (G13/E1): Tephra isn't answering, so this source's list is the last one held in memory. The header says
 	 * "(Tephra offline)" and the rows stay. Never set on the vault section, and never together with `missing`. */
 	offline: boolean;
+	/** PR-13: set for a GitHub or Google Drive source (its counts, status and cache flag as `source.list` last gave them). */
+	remote?: RemoteSourceInfo;
 	units: Unit[];
 }
 
@@ -117,6 +120,7 @@ export function groupInboxSections(input: GroupInboxSectionsInput): InboxSection
 				name: source.name,
 				missing: input.offline !== true && source.status === "missing",
 				offline: input.offline === true,
+				...(source.remote ? { remote: source.remote } : {}),
 				units: [],
 			})
 		),
@@ -140,6 +144,9 @@ export interface ParsedUnitList {
 	/** Tephra answered from its cache because the source's folder is gone: the same as `missing` (E5). */
 	offline: boolean;
 	entries: TephraListedEntry[];
+	/** PR-13: the same top-level entries with what `unit.list` says of a remote file (state, `pinned`, `reason`);
+	 * empty unless the caller named the source as remote. */
+	remoteEntries?: RemoteEntry[];
 }
 
 /** A top-level name that may become a row: one path segment, no control characters, and not a dotfile. Tephra
@@ -154,12 +161,13 @@ export function isListableTopLevelName(name: string): boolean {
  * one (`rel_path === name`) with a listable name; repeats keep the first. `kind: "folder"` is a folder, anything
  * else a file. The list is read for one render and not kept (F1).
  */
-export function parseUnitList(result: unknown): ParsedUnitList | null {
+export function parseUnitList(result: unknown, remoteSource?: string): ParsedUnitList | null {
 	if (typeof result !== "object" || result === null || Array.isArray(result)) return null;
 	const { entries, offline } = result as Record<string, unknown>;
 	if (!Array.isArray(entries)) return null;
 	const seen = new Set<string>();
 	const parsed: TephraListedEntry[] = [];
+	const remoteEntries: RemoteEntry[] = [];
 	for (const entry of entries) {
 		if (typeof entry !== "object" || entry === null) continue;
 		const { name, rel_path: relPath, kind } = entry as Record<string, unknown>;
@@ -167,8 +175,10 @@ export function parseUnitList(result: unknown): ParsedUnitList | null {
 		if (!isListableTopLevelName(name) || seen.has(name)) continue;
 		seen.add(name);
 		parsed.push({ name, kind: kind === "folder" ? "folder" : "file" });
+		const remote = remoteSource === undefined ? null : parseRemoteEntry(remoteSource, entry);
+		if (remote !== null) remoteEntries.push(remote);
 	}
-	return { offline: offline === true, entries: parsed };
+	return remoteSource === undefined ? { offline: offline === true, entries: parsed } : { offline: offline === true, entries: parsed, remoteEntries };
 }
 
 /** Top-level entries of source `name` as units keyed by their vault path `<root>/<entry>` (`Sources/<name>/<entry>`, or the promoted folder's own path): folders

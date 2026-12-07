@@ -1,5 +1,6 @@
 import type { ScheduleTimeout } from "./api-http";
 import type { TephraCallResult, TephraError, TephraPushHandlers, TephraPushResult, TephraSocketHandle, TephraSource, TephraSourcesResult } from "./tephra-client";
+import { remoteInfoEqual } from "./remote-model";
 import type { Unit } from "./types";
 
 /** G13/G16: the connection checks Tephra this often while the toggle is on. */
@@ -23,7 +24,7 @@ export interface TephraSnapshot {
 /** The part of `TephraClient` the connection needs. */
 export interface TephraConnectionClient {
 	listSources(): Promise<TephraSourcesResult>;
-	call(method: string, params?: unknown): Promise<TephraCallResult>;
+	call(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<TephraCallResult>;
 	/** Opens the `graph:changed` push channel. Absent on a client without one: the connection then polls only. */
 	openPush?(handlers: TephraPushHandlers): Promise<TephraPushResult>;
 }
@@ -313,8 +314,8 @@ export class TephraConnection {
 
 	/** Makes a call through the client; a failure triggers a check, so a dead daemon shows within one call
 	 * rather than after the next tick. The check's own `source.list` goes straight to the client. */
-	async call(method: string, params?: unknown): Promise<TephraCallResult> {
-		const result = await this.client.call(method, params);
+	async call(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<TephraCallResult> {
+		const result = await this.client.call(method, params, options);
 		if (!result.ok) this.noteFailedCall();
 		return result;
 	}
@@ -476,5 +477,5 @@ function snapshotsEqual(a: TephraSnapshot, b: TephraSnapshot): boolean {
 }
 
 function sourcesEqual(a: TephraSource[], b: TephraSource[]): boolean {
-	return a.length === b.length && a.every((s, i) => s.name === b[i].name && s.path === b[i].path && s.status === b[i].status);
+	return a.length === b.length && a.every((s, i) => s.name === b[i].name && s.path === b[i].path && s.status === b[i].status && remoteInfoEqual(s.remote, b[i].remote));
 }

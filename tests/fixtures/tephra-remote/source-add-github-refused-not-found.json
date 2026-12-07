@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "missing",
+      "repo": "danrfletcher/missing"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "not_found"
+      },
+      "message": "danrfletcher/missing was not found: GitHub answers the same when the repository does not exist and when the token has no access to it"
+    }
+  },
+  "sample": "source.add_github refused: not_found"
+}

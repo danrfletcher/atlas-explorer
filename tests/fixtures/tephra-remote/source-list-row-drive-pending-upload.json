@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "source.list",
+    "params": {}
+  },
+  "row": {
+    "behind": 0,
+    "branch": null,
+    "cache": true,
+    "cache_bytes": 25,
+    "git_bytes": 0,
+    "index_done": 3,
+    "index_total": 3,
+    "kind": "drive",
+    "last_scanned_at": 1795132800,
+    "name": "gdrive",
+    "not_pushed": 0,
+    "path": "drive:fld",
+    "pending_upload": 1,
+    "repo": "fld",
+    "status": "active"
+  },
+  "sample": "source.list row: drive, pending_upload"
+}

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "source.set_cache",
+    "params": {
+      "cache": false,
+      "name": "gdrive"
+    }
+  },
+  "response": {
+    "result": {
+      "cache": false,
+      "dropped": 0,
+      "name": "gdrive",
+      "was": true
+    }
+  },
+  "sample": "source.set_cache"
+}

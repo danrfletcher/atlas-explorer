@@ -5,6 +5,7 @@ import { normalizeHexColor } from "./statuses";
 import { closeActivePopup, openColorPickerPopup } from "./status-popup";
 import { TEPHRA_INSTALL_COMMAND, TEPHRA_REPO_URL, isUsableSourceName, type TephraSource } from "./tephra-client";
 import type { TephraSnapshot } from "./tephra-connection";
+import { renderCacheLimitSection, renderRemoteSourceRows } from "./settings-remote";
 
 export interface AtlasSettings {
 	poolFolder: string;
@@ -666,6 +667,9 @@ export class AtlasSettingTab extends PluginSettingTab {
 			return;
 		}
 		for (const source of snapshot.sources) this.renderTephraSource(containerEl, source);
+		// PR-13 (G14): the cache limit, once there is a GitHub or Drive source to hold downloaded files.
+		const remote = this.plugin.remote;
+		if (remote && snapshot.sources.some((source) => source.remote)) renderCacheLimitSection(containerEl, remote);
 	}
 
 	private renderTephraSource(containerEl: HTMLElement, source: TephraSource): void {
@@ -673,6 +677,7 @@ export class AtlasSettingTab extends PluginSettingTab {
 		const row = new Setting(card).setName(source.name).setDesc(source.path).setClass("atlas-tephra-source-row");
 		row.controlEl?.createSpan({ text: source.status, cls: `atlas-tephra-source-status is-${source.status}` });
 		if (source.name === TEPHRA_VAULT_SOURCE_NAME) return; // the vault: no toggles
+		renderRemoteSourceRows(card, source, this.plugin.tephraConnection?.getSnapshot().state === "online", this.plugin.remote ?? null);
 
 		new Setting(card)
 			.setName("Show in Obsidian search & graph")

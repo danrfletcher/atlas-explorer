@@ -22,7 +22,7 @@ import { AtlasLinkSuggest } from "./link-suggest";
 import { applySuggesterPrecedence, removeSuggesterPrecedence } from "./suggester-precedence";
 import { FreeBlockTextCache, freeBlockLivePreviewPlugin, registerBlockLinkDisplayPostProcessor } from "./block-link-display";
 import { SourceLinkController } from "./source-link-controller";
-import { TephraClient, TEPHRA_RPC_URL, resolveTephraRpcUrl } from "./tephra-client";
+import { TephraClient, TEPHRA_RPC_URL, resolveTephraDataDir, resolveTephraRpcUrl, type TephraSource } from "./tephra-client";
 import { TephraConnection } from "./tephra-connection";
 import { TephraController } from "./tephra-controller";
 import { TephraStatusBar } from "./tephra-status-bar";
@@ -40,6 +40,12 @@ import { askConfirm, ConfirmModal } from "./modals";
 import { SourceDeleteClassifier } from "./source-delete-classifier";
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { nodeSourcesFs, existsOnDisk, realPath } from "./sources-fs";
+import { RemoteServices } from "./remote-services";
+import { RemoteSwitcherModal } from "./remote-quick-switcher";
+import { withRemoteLinkRoots } from "./remote-paths";
+import type { RemoteKind } from "./remote-model";
+import { openSourceFile } from "./source-open";
+import * as os from "os";
 import { vaultExcludeConfig } from "./source-excludes";
 import { refreshExcludedFilesPane } from "./tephra-exclude";
 import { registerTephraTeardown } from "./tephra-teardown";
@@ -54,6 +60,7 @@ import { ATLAS_VIEW_TYPE, AtlasExplorerView, refreshExplorersOnTephraChange } fr
 import { registerSortIcons } from "./sort";
 import { registerF10Commands } from "./f10-commands";
 import { closeNameDialog, openNameDialog } from "./name-dialog";
+import { closeRemoteAddDialog } from "./remote-add-modal";
 import { GraduationController } from "./graduation";
 import { noticeIfLinksNotUpdated } from "./links-notice";
 import { TephraLinkSetting, readStoredVaultConfig } from "./tephra-link-setting";
@@ -163,6 +170,8 @@ export default class AtlasPlugin extends Plugin {
 	sourcesFolder: SourcesFolder;
 	/** PR-5 (G3, G5): the Inbox's "Add source…" and a source header's "Remove". */
 	sourceActions: SourceActions;
+	/** PR-13 (G14): remote-source open, "Keep downloaded" and the calls the explorer and settings tab share. */
+	remote: RemoteServices;
 	/** PR-11 (G4): a source header's "Rename", and a rename Tephra announces. */
 	sourceRenamer: SourceRenamer;
 	sourcePromoter: SourcePromoter;
@@ -305,6 +314,35 @@ export default class AtlasPlugin extends Plugin {
 			sourcesFolder: this.sourcesFolder,
 			confirm: (message, confirmLabel, onConfirm) => new ConfirmModal(this.app, message, confirmLabel, onConfirm).open(),
 			notify: (message) => void new Notice(message, 10_000),
+			linkSources: (sources) => this.linkSourcesOf(sources),
+		});
+		this.remote = new RemoteServices({
+			getConnection: () => this.tephraConnection,
+			dataDir: () => resolveTephraDataDir(process.env, os.homedir()),
+			vaultHasFile: (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
+			ensureLinks: async () => {
+				const snapshot = this.tephraConnection?.getSnapshot();
+				if (snapshot?.state === "online") await this.sourcesFolder.sync(this.linkSourcesOf(snapshot.sources));
+			},
+			openVaultFile: async (path, newTab) => {
+				const file = this.app.vault.getAbstractFileByPath(path);
+				if (!(file instanceof TFile)) return false;
+				await openSourceFile(this.app, file, newTab);
+				return true;
+			},
+			openUrl: (url) => void window.open(url, "_blank"),
+			notify: (message, sticky) => {
+				const notice = new Notice(message, sticky ? 0 : 10_000);
+				return () => notice.hide();
+			},
+			confirm: (message, confirmLabel) => askConfirm(this.app, message, confirmLabel),
+			sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+			refresh: () => {
+				this.tephraConnection?.requestCheck();
+				for (const leaf of this.app.workspace.getLeavesOfType(ATLAS_VIEW_TYPE)) {
+					if (leaf.view instanceof AtlasExplorerView) leaf.view.refreshForTephra();
+				}
+			},
 		});
 		this.sourceRenamer = new SourceRenamer({
 			app: this.app,
@@ -417,7 +455,7 @@ export default class AtlasPlugin extends Plugin {
 				// Every finished check, changed or not (a `.gitignore` edit changes nothing in `source.list`): offline
 				// creates nothing and the next online check tries again.
 				connection.onCheck((snapshot) => {
-					if (snapshot.state === "online") void this.sourcesFolder.sync(snapshot.sources);
+					if (snapshot.state === "online") void this.sourcesFolder.sync(this.linkSourcesOf(snapshot.sources));
 				});
 				// PR-12 (G6): the promoted roots come from every source list Atlas reads, before anything draws from them
 				// (registered ahead of the explorer refresh below), so a promote made by anyone, `tephractl` included, lands.
@@ -518,6 +556,18 @@ export default class AtlasPlugin extends Plugin {
 
 		registerAddBlockCommand(this);
 		registerF10Commands(this);
+		// PR-13 (G14): the Quick Switcher style entry for files of GitHub and Drive sources, including ones not downloaded.
+		// Available only with the Tephra toggle on and a remote source listed (G16: with it off the command does not exist).
+		this.addCommand({
+			id: "open-remote-file",
+			name: "Open remote file…",
+			checkCallback: (checking) => {
+				const kinds = this.remoteSourceKinds();
+				if (kinds.size === 0) return false;
+				if (!checking) new RemoteSwitcherModal(this.app, { caller: this.remote.caller, remoteKinds: () => this.remoteSourceKinds(), open: (target) => void this.remote.opener.open(target, false) }).open();
+				return true;
+			},
+		});
 
 		// PR-1.S1 (F5): the MCP server (its listener, port and token work) is constructed only on
 		// desktop — `mcpServer` stays `null` on mobile, so nothing in this block ever runs there.
@@ -736,6 +786,7 @@ export default class AtlasPlugin extends Plugin {
 		this.outsideFolderWatchers?.closeAll(); // PR-2 (G9): every watcher closes with the plugin
 		this.graduation?.dispose(); // before closing the dialog, so a dismissed one doesn't revert or move anything
 		closeNameDialog();
+		closeRemoteAddDialog(); // PR-13: an open Add GitHub repository / Add Google Drive folder dialog goes with the plugin
 		removeSuggesterPrecedence(this.app, this.linkSuggest);
 		this.sourcesFolder?.dispose(); // E8: stops new syncs only; no link, `.gitignore` line or Excluded entry changes
 		this.sourceRenamer?.dispose(); // PR-11 (E8): a rename in the middle is not rolled back or finished; the next load reconciles to Tephra's list
@@ -841,8 +892,10 @@ export default class AtlasPlugin extends Plugin {
 		const settled = this.tephraController.setEnabled(enabled);
 		// PR-9 (G13): off removes the status-bar item in this same tick, not after the teardown; on with a connection
 		// already live (an off flip collapsed into this on) puts it back. A fresh connection attaches in `createConnection`.
-		if (!enabled) this.tephraStatusBar?.hide();
-		else {
+		if (!enabled) {
+			this.tephraStatusBar?.hide();
+			closeRemoteAddDialog(); // G16: its Add button would still call Tephra through the connection it opened with
+		} else {
 			const connection = this.tephraConnection;
 			if (connection && this.tephraStatusBar) this.tephraStatusBar.attach(connection, this.tephraStarter);
 		}
@@ -899,6 +952,21 @@ export default class AtlasPlugin extends Plugin {
 			manifestDir: this.manifest.dir,
 			manifestId: this.manifest.id,
 		});
+	}
+
+	/** PR-13: the names and kinds of the GitHub and Drive sources Tephra lists now; empty with the toggle off. */
+	private remoteSourceKinds(): Map<string, RemoteKind> {
+		const kinds = new Map<string, RemoteKind>();
+		const snapshot = this.settings.tephraEnabled ? this.tephraConnection?.getSnapshot() : undefined;
+		if (snapshot?.state !== "online") return kinds;
+		for (const source of snapshot.sources) if (source.remote) kinds.set(source.name, source.remote.kind);
+		return kinds;
+	}
+
+	/** PR-13: the source list as the `Sources/` link code sees it. A remote source's `path` is `github:…` or `drive:…`;
+	 * it links to its cache folder once that folder exists, and has no link before that. */
+	private linkSourcesOf(sources: TephraSource[]): TephraSource[] {
+		return withRemoteLinkRoots(sources, resolveTephraDataDir(process.env, os.homedir()), existsOnDisk);
 	}
 
 	/** The live Tephra connection, or null while the toggle is off (or on mobile). */

@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "source.add_drive",
+    "params": {
+      "folder": "Notes",
+      "name": "gdrive"
+    }
+  },
+  "response": {
+    "result": {
+      "files": 5,
+      "folder": "fld",
+      "folder_name": "Notes",
+      "index_done": 0,
+      "index_total": 3,
+      "kind": "drive",
+      "name": "gdrive",
+      "status": "indexing"
+    }
+  },
+  "sample": "source.add_drive"
+}

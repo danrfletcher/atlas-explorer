@@ -1,0 +1,22 @@
+{
+  "entry": {
+    "cache_bytes": 25,
+    "id": "@gdrive:Plan.md",
+    "kind": "prose",
+    "mtime": null,
+    "name": "Plan.md",
+    "rel_path": "Plan.md",
+    "size": 25,
+    "state": "pending_upload",
+    "title": "Plan"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "gdrive"
+    }
+  },
+  "sample": "unit.list entry: pending_upload"
+}

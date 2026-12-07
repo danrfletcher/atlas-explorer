@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import { join as joinPath } from "path";
 import type { RequestResult, ScheduleTimeout } from "./api-http";
+import { parseRemoteSourceRow, type RemoteSourceInfo } from "./remote-model";
 
 /** Tephra's daemon, local only. G16: nothing in Atlas builds a client unless the Tephra toggle is on. */
 export const TEPHRA_RPC_URL = "http://127.0.0.1:4812/rpc";
@@ -90,6 +91,9 @@ export interface TephraError {
 	message: string;
 	status?: number;
 	code?: number;
+	/** PR-13: the JSON-RPC `error.data` of a refusal (`reason`, `url`, `kind`, the `unsent_work` counts), reduced to
+	 * strings, numbers and booleans. Part 3 puts its machine-readable reason here; nothing in it is a credential. */
+	data?: Record<string, string | number | boolean>;
 }
 
 export type TephraCallResult<T = unknown> = { ok: true; result: T } | { ok: false; error: TephraError };
@@ -100,6 +104,9 @@ export interface TephraSource {
 	name: string;
 	path: string;
 	status: TephraSourceStatus;
+	/** PR-13: set for a GitHub or Google Drive source (part 3). Its `status` here is `online` whatever Tephra says
+	 * (the index, `unit.list` and links keep answering in every remote status); the real one is `remote.status`. */
+	remote?: RemoteSourceInfo;
 }
 
 export type TephraSourcesResult = { ok: true; sources: TephraSource[] } | { ok: false; error: TephraError };
@@ -107,9 +114,15 @@ export type TephraSourcesResult = { ok: true; sources: TephraSource[] } | { ok: 
 /** Where Tephra writes its token: `$XDG_DATA_HOME/tephra/token`, else `~/.local/share/tephra/token`. An
  * empty or relative `XDG_DATA_HOME` is ignored, as the XDG spec says. */
 export function resolveTephraTokenPath(env: { XDG_DATA_HOME?: string | undefined }, home: string): string {
+	return joinPath(resolveTephraDataDir(env, home), "token");
+}
+
+/** PR-13: Tephra's data dir, the folder the token is read from: `$XDG_DATA_HOME/tephra`, else
+ * `~/.local/share/tephra`. A remote source's cache is `<this>/remote/<source>/`. */
+export function resolveTephraDataDir(env: { XDG_DATA_HOME?: string | undefined }, home: string): string {
 	const xdg = env.XDG_DATA_HOME;
 	const base = typeof xdg === "string" && xdg.startsWith("/") ? xdg : joinPath(home, ".local", "share");
-	return joinPath(base, "tephra", "token");
+	return joinPath(base, "tephra");
 }
 
 /** Tephra's token is 64 hex characters; surrounding whitespace (a trailing newline) is not part of it. */
@@ -149,7 +162,8 @@ export function parseTephraSources(rows: unknown[]): TephraSource[] {
 		if (typeof name !== "string" || typeof path !== "string") continue;
 		if (!isUsableSourceName(name) || path.length === 0 || seen.has(name)) continue;
 		seen.add(name);
-		sources.push({ name, path, status: mapSourceStatus(status) });
+		const remote = parseRemoteSourceRow(row as Record<string, unknown>);
+		sources.push(remote ? { name, path, status: "online", remote } : { name, path, status: mapSourceStatus(status) });
 	}
 	return sources;
 }
@@ -198,11 +212,14 @@ export class TephraClient {
 		this.readFile = options.readFile ?? ((path) => fs.promises.readFile(path, "utf8"));
 	}
 
-	async call(method: string, params?: unknown): Promise<TephraCallResult> {
-		let attempt = await this.attempt(method, params, false);
+	/** `options.timeoutMs` replaces the per-attempt timeout for one call: a download (`unit.fetch`) takes longer than
+	 * the 5 s a listing gets. */
+	async call(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<TephraCallResult> {
+		const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
+		let attempt = await this.attempt(method, params, false, timeoutMs);
 		if (attempt.kind === "response" && attempt.status === 401) {
 			// Tephra rotates its token: read the file again once, and send once more.
-			attempt = await this.attempt(method, params, true);
+			attempt = await this.attempt(method, params, true, timeoutMs);
 			if (attempt.kind === "response" && attempt.status === 401) {
 				return { ok: false, error: { kind: "unauthorized", message: "Tephra rejected the token", status: 401 } };
 			}
@@ -246,7 +263,7 @@ export class TephraClient {
 		return { ok: false, error: { kind: "unauthorized", message: "Tephra rejected the token", status: 401 } };
 	}
 
-	private async attempt(method: string, params: unknown, rereadToken: boolean): Promise<Attempt> {
+	private async attempt(method: string, params: unknown, rereadToken: boolean, timeoutMs: number): Promise<Attempt> {
 		const token = await this.getToken(rereadToken);
 		if (token === null) {
 			return { kind: "error", error: { kind: "no-token", message: "Tephra's token file is missing, empty or unreadable" } };
@@ -266,7 +283,7 @@ export class TephraClient {
 
 		let cancel: () => void = () => {};
 		const timeout = new Promise<Attempt>((resolve) => {
-			cancel = this.scheduleTimeout(this.timeoutMs, () => resolve({ kind: "error", error: { kind: "timeout", message: "Tephra did not answer in time" } }));
+			cancel = this.scheduleTimeout(timeoutMs, () => resolve({ kind: "error", error: { kind: "timeout", message: "Tephra did not answer in time" } }));
 		});
 		try {
 			return await Promise.race([request, timeout]);
@@ -306,10 +323,22 @@ function interpretResponse(status: number, text: string): TephraCallResult {
 		const detail = typeof err === "string" ? err : typeof err === "object" && typeof err.message === "string" ? err.message : "";
 		const code = typeof err === "object" && typeof err.code === "number" ? err.code : undefined;
 		const message = detail.length > 0 ? `Tephra error: ${detail.slice(0, MAX_RPC_MESSAGE_LENGTH)}` : "Tephra returned an error";
-		return { ok: false, error: { kind: "rpc", message, ...(code === undefined ? {} : { code }) } };
+		const data = typeof err === "object" ? errorData(err.data) : undefined;
+		return { ok: false, error: { kind: "rpc", message, ...(code === undefined ? {} : { code }), ...(data === undefined ? {} : { data }) } };
 	}
 	if (!("result" in response)) {
 		return { ok: false, error: { kind: "bad-response", message: "Tephra's answer has no result" } };
 	}
 	return { ok: true, result: response.result };
+}
+
+/** `error.data` reduced to its plain values (strings cut to 500 characters); undefined when there is none. */
+function errorData(raw: unknown): Record<string, string | number | boolean> | undefined {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+	const data: Record<string, string | number | boolean> = {};
+	for (const [key, value] of Object.entries(raw)) {
+		if (typeof value === "string") data[key] = value.slice(0, 500);
+		else if (typeof value === "number" || typeof value === "boolean") data[key] = value;
+	}
+	return Object.keys(data).length > 0 ? data : undefined;
 }

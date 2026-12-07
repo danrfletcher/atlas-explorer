@@ -1280,3 +1280,85 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 	border-color: var(--interactive-accent);
 	background-color: var(--background-modifier-hover);
 }
+
+/* PR-13 (G14, G15): remote sources (GitHub, Google Drive). Every rule is scoped to a class of its own; the shared
+ * row, header and badge rules are untouched. The text is display only: none of it is a button. */
+.atlas-section-header .atlas-remote-badge {
+	background: var(--background-modifier-border);
+	color: var(--text-muted);
+	white-space: nowrap;
+}
+
+.atlas-section-header .atlas-remote-badge.is-needsAttention {
+	background: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+.atlas-section-remote-status {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: normal;
+	text-transform: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.atlas-section-remote-status.is-auth_required,
+.atlas-section-remote-status.is-needs_attention {
+	color: var(--text-error);
+}
+
+.atlas-row .atlas-remote-state,
+.atlas-row .atlas-remote-kept {
+	margin-left: 6px;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.atlas-row .atlas-remote-state.is-attention {
+	background: var(--background-modifier-error);
+	color: var(--text-on-accent);
+}
+
+/* The Module Contents of a remote folder: the rows are listed by Tephra, one level at a time. */
+.atlas-remote-modal .atlas-remote-row {
+	cursor: pointer;
+}
+
+.atlas-remote-modal .atlas-remote-children {
+	margin-left: 16px;
+}
+
+/* The Add GitHub repo / Add Google Drive folder dialog reuses the name dialog's field, message and buttons. */
+.atlas-remote-add-label {
+	margin-top: 10px;
+	margin-bottom: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+/* The settings tab: the cache limit, what is in use, and a refusal's message under the field. */
+.atlas-remote-cache-limit {
+	width: 8em;
+}
+
+.atlas-remote-cache-summary,
+.atlas-remote-source-status {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.atlas-remote-cache-warning {
+	color: var(--text-warning);
+	font-size: var(--font-ui-smaller);
+}
+
+.atlas-remote-cache-error {
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+}
+
+.atlas-remote-cache-error.atlas-hidden {
+	display: none;
+}

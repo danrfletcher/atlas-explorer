@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "resolve",
+    "params": {
+      "keep": "theirs",
+      "unit": "@gdrive:Roadmap.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "nothing_to_resolve"
+      },
+      "message": "@gdrive:Roadmap.md is not held for a change on Drive: there is nothing to resolve"
+    }
+  },
+  "sample": "resolve refused: nothing_to_resolve"
+}

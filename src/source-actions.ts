@@ -6,11 +6,14 @@ import { folderBaseName, slugSourceName, validateSourceName } from "./source-nam
 import { parseTephraSources, type TephraCallResult, type TephraError, type TephraSource } from "./tephra-client";
 import type { TephraSnapshot } from "./tephra-connection";
 import type { RemoveSourceLinkOutcome } from "./sources-folder";
+import { addDriveSource, addGithubSource, failureInWords, unregisterRemoteSource, unsentWorkOf } from "./remote-client";
+import { openRemoteAddDialog } from "./remote-add-modal";
+import type { RemoteKind } from "./remote-model";
 
 /** G3/G5: what the Add and Remove flows need from the live Tephra connection. */
 export interface SourceActionsConnection {
 	getSnapshot(): TephraSnapshot;
-	call(method: string, params?: unknown): Promise<TephraCallResult>;
+	call(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<TephraCallResult>;
 	/** Asks for a `source.list` check now; the result reaches the `Sources/` folder and the Inbox through the
 	 * connection's own listeners. */
 	requestCheck(): void;
@@ -33,6 +36,11 @@ export interface SourceActionsDeps {
 	notify: (message: string) => void;
 	/** The name dialog; replaced by tests only. */
 	openNameDialog?: typeof openNameDialog;
+	/** PR-13: the source list as the `Sources/` link code should see it (a remote source gets its cache folder as its
+	 * path, or is left out until that folder exists). Defaults to the list as Tephra gave it. */
+	linkSources?: (sources: TephraSource[]) => TephraSource[];
+	/** The Add GitHub repository / Add Google Drive folder dialog; replaced by tests only. */
+	openRemoteAddDialog?: typeof openRemoteAddDialog;
 }
 
 export const TEPHRA_NOT_RUNNING = "Tephra isn't running";
@@ -112,11 +120,49 @@ export class SourceActions {
 		}
 	}
 
+	/** PR-13 (G15): "Add GitHub repository…" and "Add Google Drive folder…". One dialog; confirm sends `source.add_github`
+	 * or `source.add_drive`. A refusal (`auth_required`, `not_found`, `name_taken`...) keeps the dialog open with Tephra's
+	 * reason in plain words and the `tephractl auth` command where one is needed. The section appears at once, "indexing". */
+	async addRemote(kind: RemoteKind): Promise<void> {
+		const connection = this.liveConnection();
+		if (!connection) return;
+		let sourcesEntries: string[];
+		try {
+			sourcesEntries = await this.sourcesEntries();
+		} catch (error) {
+			this.deps.notify(`Atlas: couldn't read ${SOURCES_FOLDER}/ (${errorCode(error) ?? "unknown error"}), so no source was added.`);
+			return;
+		}
+		const open = this.deps.openRemoteAddDialog ?? openRemoteAddDialog;
+		open(this.deps.app, {
+			kind,
+			validateName: (name) => {
+				const result = validateSourceName(name, { registered: connection.getSnapshot().sources.map((s) => s.name), sourcesEntries });
+				return result.valid ? null : result.message;
+			},
+			onSubmit: async (values) => {
+				const answer = kind === "github"
+					? await addGithubSource(connection, { name: values.name, repo: values.where, branch: values.branch })
+					: await addDriveSource(connection, { name: values.name, folder: values.where });
+				if (!answer.ok) return failureInWords(answer, kind);
+				connection.requestCheck();
+				return null;
+			},
+		});
+	}
+
 	/** G5: the confirm and the removal behind a source section's "Remove". */
 	removeSource(name: string): void {
 		if (name === VAULT_SOURCE_NAME) return; // the vault is never removed from here
 		const connection = this.liveConnection();
 		if (!connection) return;
+		const remote = connection.getSnapshot().sources.find((source) => source.name === name)?.remote;
+		if (remote) {
+			// PR-13: a GitHub or Drive source. Tephra deletes its own cache of it; the remote is never touched.
+			const where = remote.kind === "github" ? "GitHub" : "Google Drive";
+			this.deps.confirm(`Remove source ${name}? Tephra deletes its cache of it. Nothing on ${where} is touched; links to it will show as broken.`, "Remove", () => void this.unregister(name, remote.kind));
+			return;
+		}
 		this.deps.confirm(`Remove source ${name}? Its files on disk are not touched; links to it will show as broken.`, "Remove", () => void this.unregister(name));
 	}
 
@@ -214,20 +260,49 @@ export class SourceActions {
 		else this.deps.notify(`Atlas: Couldn't confirm ${name} was added.`);
 	}
 
-	private async unregister(name: string): Promise<void> {
+	/** PR-13: `source.unregister` of a remote source. `unsent_work` (edits that never reached the remote) is a refusal,
+	 * not an error: Atlas shows the counts and, only after a second confirmation, asks again with `force: true`. */
+	private async unregisterRemote(connection: SourceActionsConnection, name: string, kind: RemoteKind, force: boolean): Promise<boolean> {
+		const answer = await unregisterRemoteSource(connection, name, force ? true : undefined);
+		if (answer.ok) return true;
+		const unsent = unsentWorkOf(answer);
+		if (unsent !== null && !force) {
+			const parts = [
+				unsent.notPushed > 0 ? `${unsent.notPushed} not pushed` : null,
+				unsent.pendingUpload > 0 ? `${unsent.pendingUpload} pending upload` : null,
+				unsent.needsAttention > 0 ? `${unsent.needsAttention} needing attention` : null,
+			].filter((part): part is string => part !== null);
+			const where = kind === "github" ? "GitHub" : "Google Drive";
+			this.deps.confirm(
+				`${name} holds work that has not reached ${where} (${parts.join(", ") || "unsent work"}). Removing it anyway discards your local edits and the cache. It never touches ${where}.`,
+				"Remove anyway",
+				() => void this.unregister(name, kind, true)
+			);
+			return false;
+		}
+		if (isNoSuchSource({ kind: "rpc", message: answer.message })) return true;
+		this.deps.notify(`Atlas: couldn't remove ${name}: ${failureInWords(answer, kind)}`);
+		return false;
+	}
+
+	private async unregister(name: string, remoteKind?: RemoteKind, force = false): Promise<void> {
 		if (this.removing.has(name)) return;
 		this.removing.add(name);
 		try {
 			const connection = this.liveConnection();
 			if (!connection) return;
-			const result = await connection.call("source.unregister", { name });
-			// "no source named …" means it is already gone (removed with `tephractl`): done, and no error.
-			if (!result.ok && !isNoSuchSource(result.error)) {
-				this.deps.notify(`Atlas: couldn't remove ${name}: ${refusalText(result.error)}`);
-				return;
+			if (remoteKind !== undefined) {
+				if (!(await this.unregisterRemote(connection, name, remoteKind, force))) return;
+			} else {
+				const result = await connection.call("source.unregister", { name });
+				// "no source named …" means it is already gone (removed with `tephractl`): done, and no error.
+				if (!result.ok && !isNoSuchSource(result.error)) {
+					this.deps.notify(`Atlas: couldn't remove ${name}: ${refusalText(result.error)}`);
+					return;
+				}
 			}
 			connection.requestCheck(); // the section goes now, not at the next 10 s check
-			const remaining = connection.getSnapshot().sources.filter((source) => source.name !== name);
+			const remaining = (this.deps.linkSources ?? ((list) => list))(connection.getSnapshot().sources.filter((source) => source.name !== name));
 			const outcome = await this.deps.sourcesFolder.removeSource(name, remaining);
 			if (outcome === "real-folder") {
 				this.deps.notify(`Atlas: ${name} is no longer a source, but ${SOURCES_FOLDER}/${name} is a real folder, not a link, so Atlas left it alone.`);

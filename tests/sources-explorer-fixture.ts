@@ -30,11 +30,13 @@ export interface FakeEntry {
 	name: string;
 	kind: "folder" | "markdown" | "file";
 }
-export type FakeListing = FakeEntry[] | { entries: FakeEntry[]; offline: boolean };
+export type FakeListing = Array<FakeEntry | Record<string, unknown>> | { entries: Array<FakeEntry | Record<string, unknown>>; offline: boolean };
 export interface FakeSourceRow {
 	name: string;
 	path: string;
-	status: "online" | "missing";
+	status: string;
+	/** PR-13: a remote source's `source.list` row carries more fields (kind, counts, cache flag), passed through as they are. */
+	[field: string]: unknown;
 }
 
 /** The top-level entries of `Sources/<name>/` in the fixture vault, as Tephra's `unit.list` reports them. */
@@ -75,7 +77,7 @@ export interface SourcesRig {
 	notices: string[];
 	confirms: string[];
 	/** A `graph:changed` frame on the push channel, then everything it sets going (the check, the queued render). */
-	push: () => Promise<void>;
+	push: (params?: Record<string, unknown>) => Promise<void>;
 	/** One Tephra check (as a focus check does), then the render it queues. */
 	check: () => Promise<void>;
 	/** Waits for the explorer's queued and in-flight renders. */
@@ -229,9 +231,9 @@ export async function makeSourcesRig(
 			await connection.check();
 			await settle();
 		},
-		push: async () => {
+		push: async (params = { source: "tephra" }) => {
 			if (!socket) throw new Error("Tephra's push channel was never opened");
-			socket.onText(JSON.stringify({ jsonrpc: "2.0", method: "graph:changed", params: { source: "tephra" } }));
+			socket.onText(JSON.stringify({ jsonrpc: "2.0", method: "graph:changed", params }));
 			await connection.check(); // joins the check the push started
 			await settle();
 		},

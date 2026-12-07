@@ -1,0 +1,10 @@
+{
+  "notification": {
+    "method": "graph:changed",
+    "params": {
+      "paths": [],
+      "source": "gdrive"
+    }
+  },
+  "sample": "graph:changed: a remote change"
+}

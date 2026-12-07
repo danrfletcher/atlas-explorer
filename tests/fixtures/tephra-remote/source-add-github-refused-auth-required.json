@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "github-atlas",
+      "repo": "danrfletcher/atlas"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "auth_required"
+      },
+      "message": "no GitHub token is stored: run `tephractl auth github` first"
+    }
+  },
+  "sample": "source.add_github refused: auth_required"
+}

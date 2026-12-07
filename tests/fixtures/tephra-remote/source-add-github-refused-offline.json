@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "github-atlas",
+      "repo": "danrfletcher/atlas"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "message": "could not reach GitHub: unreachable: connection failed"
+    }
+  },
+  "sample": "source.add_github refused: offline"
+}

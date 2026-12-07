@@ -878,7 +878,7 @@ describe("wiring in main.ts (the pieces the harness above mirrors)", () => {
 	it("main.ts registers the teardown step, asks beforeEnable, feeds every check into sync, and asks for a check on focus (PR-9: the connection owns the focus listener)", () => {
 		expect(main).toMatch(/registerTephraTeardown\(\{ name: "Sources folder links", run: \(\) => this\.sourcesFolder\.teardown\(\) \}\)/);
 		expect(main).toMatch(/beforeEnable: async \(\) => \{[\s\S]*checkCanEnable\(\)/);
-		expect(main).toMatch(/connection\.onCheck\(\(snapshot\) => \{\s*if \(snapshot\.state === "online"\) void this\.sourcesFolder\.sync\(snapshot\.sources\)/);
+		expect(main).toMatch(/connection\.onCheck\(\(snapshot\) => \{\s*if \(snapshot\.state === "online"\) void this\.sourcesFolder\.sync\(this\.linkSourcesOf\(snapshot\.sources\)\)/);
 		// PR-9 (G16): no handler for the whole life of the plugin; the connection adds it on start() and removes it on stop().
 		expect(main).not.toMatch(/registerDomEvent\(window, "focus"/);
 		expect(rel("src/tephra-connection.ts")).toMatch(/this\.stopFocus = this\.listenFocus\(\(\) => this\.requestCheck\(\)\)/);

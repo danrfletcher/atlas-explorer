@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "unit.unpin",
+    "params": {
+      "unit": "@github-atlas:docs/"
+    }
+  },
+  "response": {
+    "result": {
+      "kind": "folder",
+      "status": "unpinned",
+      "unit": "@github-atlas:docs/"
+    }
+  },
+  "sample": "unit.unpin"
+}

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "cache.set_limit",
+    "params": {
+      "limit": "abc"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "bad_limit"
+      },
+      "message": "abc is not a usable cache limit: it does not start with a number; expected a number and a unit, such as \"10 GB\" (units: MB, GB, MiB, GiB); the limit stays 5 GB"
+    }
+  },
+  "sample": "cache.set_limit refused: bad_limit"
+}

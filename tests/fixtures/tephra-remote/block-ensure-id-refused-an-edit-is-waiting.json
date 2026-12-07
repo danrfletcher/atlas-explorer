@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "block.ensure_id",
+    "params": {
+      "line": 1,
+      "unit": "@gdrive:Plan.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32013,
+      "message": "@gdrive:Plan.md has an edit that is not sent yet: try again when it has been uploaded"
+    }
+  },
+  "sample": "block.ensure_id refused: an edit is waiting"
+}

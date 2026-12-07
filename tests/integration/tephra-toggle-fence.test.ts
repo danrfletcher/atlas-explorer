@@ -65,7 +65,10 @@ describe("static fence", () => {
 
 	it("`tephractl` appears in src only as the displayed install command and PR-9's start argv (F7)", () => {
 		const hits = srcFiles.filter((f) => code(`src/${f}`).includes("tephractl"));
-		expect(hits).toEqual(["tephra-client.ts", "tephra-start.ts"]);
+		// PR-13: remote-badges.ts names `tephractl auth github|google` in the header text of a source that needs signing in
+		// (display only: nothing passes it to a process, and the F4 / F7 sweeps above and in f4-no-git.test.ts hold).
+		expect(hits).toEqual(["remote-badges.ts", "tephra-client.ts", "tephra-start.ts"]);
+		expect(code("src/remote-badges.ts").match(/.*tephractl.*/g)).toEqual(['\treturn kind === "github" ? "tephractl auth github" : "tephractl auth google";']);
 		expect(code("src/tephra-client.ts").match(/.*tephractl.*/g)).toEqual(['export const TEPHRA_INSTALL_COMMAND = "tephractl daemon install";']);
 		expect(code("src/tephra-start.ts").match(/.*tephractl.*/g)).toEqual(['export const TEPHRA_START_ARGV: readonly string[] = ["tephractl", "daemon", "start"];']);
 	});

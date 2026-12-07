@@ -15,6 +15,11 @@ import {
 import { outsideChildMtime, resolveOutsidePath } from "./folder-source-outside";
 import { DropDecision, DropZone, resolveDropDecision, resolveDropZone } from "./drop-zones";
 import { resolveUnit } from "./unit-display";
+import { ExplorerRemote, type RowRemote } from "./explorer-remote";
+import { listRemoteFolder, setSourceCache, failureInWords } from "./remote-client";
+import type { RemoteKind } from "./remote-model";
+import { RemoteContentsModal } from "./remote-folder-modal";
+import { addKeepDownloadedItem } from "./remote-menu";
 import { InboxSection, groupInboxSections, parseUnitList, sourceSectionKey, sourceUnitsFromEntries } from "./inbox-sections";
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { getPromotedRoots, vaultRootOfSource } from "./source-links";
@@ -151,6 +156,43 @@ interface InboxDrawGroup {
 	drawNow: () => void;
 }
 
+/** The Tephra toggle is on and this is desktop (G16). Read live; a plugin with no settings object counts as off. */
+function remoteSectionsOn(plugin: Pick<AtlasPlugin, "settings">): boolean {
+	const enabled = (plugin.settings as Partial<AtlasSettings> | undefined)?.tephraEnabled === true;
+	return skipsSourcesFolder({ tephraEnabled: enabled }, Platform.isMobile);
+}
+
+/** PR-13: one `ExplorerRemote` per plugin. A function of the plugin, not a method of the view, so the row and menu
+ * code that tests run against a bare `{ plugin }` still works: with the toggle off it is never reached. */
+const remoteHelpers = new WeakMap<object, ExplorerRemote>();
+function remoteOf(plugin: AtlasPlugin): ExplorerRemote {
+	let helper = remoteHelpers.get(plugin);
+	if (helper === undefined) {
+		helper = new ExplorerRemote(plugin);
+		remoteHelpers.set(plugin, helper);
+	}
+	return helper;
+}
+
+/** PR-13 (F3): `path` is `Sources/<remote source>` or something under it. Those files are Tephra's cache (or Dan's
+ * own clone), so Atlas never creates, moves or renames anything there, whether the row came from `unit.list` or
+ * from a cached copy in the vault. Holds with Tephra down since Obsidian started too: the recorded
+ * `tephraLinks` target under `<data dir>/remote/` identifies the folder. False with the toggle off and for local
+ * sources, which are the user's own. */
+function inRemoteCache(plugin: AtlasPlugin, path: string): boolean {
+	return remoteSectionsOn(plugin) && remoteOf(plugin).isCachePath(path);
+}
+
+/** PR-13 (G14): an Inbox row. A file or folder of a remote source is listed by Tephra even when nothing of it is in
+ * the vault, so it is never a greyed "missing" row for not being downloaded. Everything else is `info` as it was. */
+function withRemoteRow(plugin: AtlasPlugin, info: RowInfo, ref: UnitRef): RowInfo {
+	if (ref.kind === "block" || !remoteSectionsOn(plugin)) return info;
+	const remote = remoteOf(plugin).metaForPath(ref.path);
+	if (remote === null || remote.relPath === "") return info;
+	if (remote.entry === null && info.missing) return info; // nothing listed it: a stale ref stays greyed
+	return { ...info, missing: false, remote };
+}
+
 function createInboxDrawGroup(): InboxDrawGroup {
 	const group: InboxDrawGroup = {
 		parts: [],
@@ -246,6 +288,9 @@ interface RowInfo {
 	 * renders either, even when this flag is true. */
 	added: boolean;
 	missing: boolean;
+	/** PR-13 (G14): set when the row is a file or folder of a GitHub or Google Drive source. Such a row is never
+	 * `missing` for being un-downloaded: it is listed by Tephra, and opening it fetches it. */
+	remote?: RowRemote;
 }
 
 export class ViewSuggestModal extends FuzzySuggestModal<View> {
@@ -1081,6 +1126,10 @@ export class AtlasExplorerView extends ItemView {
 	/** PR-4 (G1): the Tephra sources whose Inbox section is collapsed. Like `inboxCollapsed`, never persisted:
 	 * every section starts open on load. */
 	private collapsedSources = new Set<string>();
+	/** PR-13: the explorer's side of remote sources (in-memory list entries, header badges, row labels). */
+	private get remote(): ExplorerRemote {
+		return remoteOf(this.plugin);
+	}
 	/** PR-4: each source section's own shift-click order, keyed `source:<name>`. A range never leaves its section. */
 	private sourceSelectOrders = new Map<string, string[]>();
 	/** PR-1.B1: the one scroll body and the section parts the sticky headers and title clicks act on.
@@ -1151,6 +1200,8 @@ export class AtlasExplorerView extends ItemView {
 	 * already-open Module Contents modal, rather than the modal only ever seeing the filter text
 	 * that was active at the moment it was opened. */
 	private openModuleModal: ModuleContentsModal | null = null;
+	/** PR-13: the Module Contents of a remote folder, when one is open. Closed with the view like `openModuleModal`. */
+	private openRemoteModal: RemoteContentsModal | null = null;
 	/** PR 19: which truncated-status groups are currently expanded back to their individual member
 	 * rows, keyed by `${governor kind}:${governor id}:${statusId}` (see `renderNodeList`'s `keyOf`).
 	 * Ephemeral UI state, not persisted — matches every other fold-state field on this view, and a
@@ -1529,6 +1580,8 @@ export class AtlasExplorerView extends ItemView {
 		for (const prompt of [...this.openAddUnderPrompts]) prompt.close();
 		// Same rule for the Click action… modals: closing one un-registers it (and closes its command picker).
 		for (const modal of [...this.openClickActionModals]) modal.close();
+		this.openRemoteModal?.close();
+		this.openRemoteModal = null;
 		// Nothing may render on, or stay held for, a closed view: drop the press state and settle any
 		// promise a held render handed out so no `awaitRenderSettled()` caller waits on it forever.
 		this.closed = true;
@@ -4001,6 +4054,8 @@ export class AtlasExplorerView extends ItemView {
 			header.addClass("is-tephra-offline");
 			header.createSpan({ cls: "atlas-section-offline", text: "(Tephra offline)" });
 		}
+		// PR-13 (G14): a GitHub or Drive source's counts and status, from the last `source.list`; none while offline.
+		if (source) remoteOf(this.plugin).drawHeader(header, source);
 		// PR-5 (G7): additive — the header's existing collapse `click` listener below is untouched.
 		header.addEventListener("contextmenu", (evt) => {
 			evt.preventDefault();
@@ -4051,7 +4106,7 @@ export class AtlasExplorerView extends ItemView {
 			...dismissedUnits.map((unit) => ({ unit, hidden: true })),
 		];
 		const resolved = await Promise.all(
-			combined.map(async ({ unit, hidden }) => ({ unit, ref: unitToRef(unit), hidden, info: await this.resolveRef(unitToRef(unit)) }))
+			combined.map(async ({ unit, hidden }) => ({ unit, ref: unitToRef(unit), hidden, info: withRemoteRow(this.plugin, await this.resolveRef(unitToRef(unit)), unitToRef(unit)) }))
 		);
 		// A superseded render must not draw its window or register its redraw against the newer DOM.
 		if (!isCurrent()) return;
@@ -4096,10 +4151,12 @@ export class AtlasExplorerView extends ItemView {
 				r.info.missing,
 				// Drawn from live state when the row is drawn (the greyed missing-added row), so part of the signature.
 				r.info.missing && this.plugin.unitIndex.isAdded(r.ref),
+				// PR-13: a file's state, pin and downloading flag are drawn on its row, so a change redraws it.
+				r.info.remote ? remoteOf(this.plugin).rowKey(r.info.remote) : null,
 			])
 		);
 		// The vault section's signature is the whole signature while it is alone; a source section's is added after it.
-		this.stagedInboxSignature = sourceName === null ? signature : `${this.stagedInboxSignature ?? ""}|${sectionKey}:${source?.missing === true}:${source?.offline === true}:${signature}`;
+		this.stagedInboxSignature = sourceName === null ? signature : `${this.stagedInboxSignature ?? ""}|${sectionKey}:${source?.missing === true}:${source?.offline === true}:${source ? remoteOf(this.plugin).headerKey(source) : ""}:${signature}`;
 		this.renderVirtualizedInboxRows(listEl, sorted, view, scrollBody, restoreScrollTop, opts.group, sourceName === null ? null : sectionKey);
 
 		const parts: SectionParts = { section: container, wrap: sectionWrap, chevron };
@@ -4136,7 +4193,7 @@ export class AtlasExplorerView extends ItemView {
 
 		if (online) {
 			const listable = sources.filter((source) => source.name !== TEPHRA_VAULT_SOURCE_NAME && isUsableSourceName(source.name) && source.status !== "missing");
-			const answers = await Promise.all(listable.map((source) => this.listSourceEntries(connection, source.name)));
+			const answers = await Promise.all(listable.map((source) => this.listSourceEntries(connection, source.name, source.remote !== undefined)));
 			if (!isCurrent()) return null;
 			answers.forEach((parsed, i) => {
 				const name = listable[i].name;
@@ -4144,7 +4201,11 @@ export class AtlasExplorerView extends ItemView {
 					listedUnits.push(...(connection.getRememberedUnits?.(name) ?? []));
 					return;
 				}
-				if (parsed.offline) {
+				// PR-13: a remote source whose remote can't be reached answers `offline: true` from its index; nothing is
+				// gone, so its rows stay. Only a local source's `offline` means its folder is missing.
+				if (listable[i].remote) {
+					this.remote.record(name, parsed.remoteEntries ?? []);
+				} else if (parsed.offline) {
 					goneNames.add(name);
 					connection.rememberUnits?.(name, []);
 					return;
@@ -4186,15 +4247,14 @@ export class AtlasExplorerView extends ItemView {
 
 	/** The Tephra toggle is on and this is desktop (G16). Read live; a pane built with no settings object counts as off. */
 	private tephraSectionsOn(): boolean {
-		const enabled = (this.plugin.settings as Partial<AtlasSettings> | undefined)?.tephraEnabled === true;
-		return skipsSourcesFolder({ tephraEnabled: enabled }, Platform.isMobile);
+		return remoteSectionsOn(this.plugin);
 	}
 
 	/** One `unit.list` call for a source's top level; null when Tephra didn't answer properly. */
-	private async listSourceEntries(connection: TephraConnection, name: string): Promise<ReturnType<typeof parseUnitList>> {
+	private async listSourceEntries(connection: TephraConnection, name: string, remote = false): Promise<ReturnType<typeof parseUnitList>> {
 		try {
 			const result = await connection.call("unit.list", { source: name });
-			return result.ok ? parseUnitList(result.result) : null;
+			return result.ok ? parseUnitList(result.result, remote ? name : undefined) : null;
 		} catch {
 			return null;
 		}
@@ -4267,10 +4327,14 @@ export class AtlasExplorerView extends ItemView {
 		row.dataset.refKey = key;
 		row.dataset.selectKey = key;
 		row.toggleClass("is-selected", this.selectedInboxRefKeys.has(key));
-		row.setAttr("draggable", missingAdded ? "false" : "true");
+		// PR-13: a remote row that isn't in the vault (not downloaded) has nothing to drag into a view.
+		const remote = info.remote ?? null;
+		const undragged = missingAdded || (remote !== null && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null);
+		row.setAttr("draggable", undragged ? "false" : "true");
 		const iconEl = row.createDiv({ cls: "atlas-icon" });
 		setIcon(iconEl, info.icon);
 		row.createSpan({ cls: "atlas-row-text", text: info.text });
+		if (remote !== null) this.remote.drawRowLabels(row, remote);
 		if (info.promoted) row.createSpan({ cls: "atlas-badge", text: "promoted" });
 		if (info.added) row.createSpan({ cls: "atlas-badge", text: "added" });
 		// PR-5 (G8): independent of the promoted/added spans above — a unit can carry both at once
@@ -4300,7 +4364,7 @@ export class AtlasExplorerView extends ItemView {
 			if (!consumed && !missingAdded) void this.openRef(ref);
 		});
 		// Middle-click is stricter than plain click: any missing inbox row does nothing, not just a missing added one.
-		wireMiddleClickOpen(row, { ref, missing: info.missing, outsideManaged: false }, () => refTargetExists(this.plugin.app, this.plugin.settings, ref), (r, newTab) => void this.openRef(r, newTab));
+		wireMiddleClickOpen(row, { ref, missing: info.missing, outsideManaged: false }, () => remote !== null || refTargetExists(this.plugin.app, this.plugin.settings, ref), (r, newTab) => void this.openRef(r, newTab));
 		row.addEventListener("dragstart", () => {
 			this.dragPayload = this.buildInboxDragPayload(ref);
 			this.inboxDragRowEl = row;
@@ -4868,6 +4932,11 @@ export class AtlasExplorerView extends ItemView {
 		const file = this.plugin.app.vault.getAbstractFileByPath(ref.path);
 		const folder = this.plugin.app.vault.getAbstractFileByPath(folderPath);
 		if (!(file instanceof TFile) || !(folder instanceof TFolder)) return;
+		// PR-13 (F3): this is a real move, so a file may not leave a remote source's cache nor land in one.
+		if (inRemoteCache(this.plugin, ref.path) || inRemoteCache(this.plugin, folderPath)) {
+			new Notice("Atlas doesn't move files into or out of a remote source's downloads.");
+			return;
+		}
 
 		const perform = async (): Promise<void> => {
 			const dotIndex = file.name.lastIndexOf(".");
@@ -5503,6 +5572,20 @@ export class AtlasExplorerView extends ItemView {
 					.onClick(() => void this.plugin.sourceRenamer.rename(sourceName));
 				if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
+			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's header only; the vault's
+			// `notes` section and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
+			const remoteInfo = this.remote.remoteInfo(sourceName);
+			if (remoteInfo) {
+				menu.addItem((item) => {
+					item
+						.setTitle("Cache downloaded files")
+						.setIcon("hard-drive-download")
+						.setChecked(remoteInfo.cache)
+						.setDisabled(offline)
+						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
+					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+				});
+			}
 			menu.addItem((item) =>
 				item
 					.setTitle("Remove")
@@ -5557,6 +5640,17 @@ export class AtlasExplorerView extends ItemView {
 		const menu = new Menu();
 		menu.addItem((item) => item.setTitle("Add file…").setIcon("file-plus").onClick(() => this.openAddFileModal()));
 		menu.addItem((item) => item.setTitle("Add source…").setIcon("folder-plus").onClick(() => void this.plugin.sourceActions.addSource()));
+		// PR-13 (G15): remote sources are added from the same menu.
+		// Both need Tephra answering: offline they are disabled with the usual tooltip (E1), never queued.
+		const tephraOffline = this.plugin.tephraConnection?.getSnapshot().state !== "online";
+		const addRemote = (title: string, icon: string, kind: RemoteKind): void => {
+			menu.addItem((item) => {
+				item.setTitle(title).setIcon(icon).setDisabled(tephraOffline).onClick(() => void this.plugin.sourceActions.addRemote(kind));
+				if (tephraOffline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+			});
+		};
+		addRemote("Add GitHub repo…", "github", "github");
+		addRemote("Add Google Drive folder…", "cloud", "drive");
 		menu.showAtMouseEvent(evt);
 	}
 
@@ -5564,12 +5658,19 @@ export class AtlasExplorerView extends ItemView {
 		const menu = new Menu();
 		menu.addItem((item) => item.setTitle("Open").setIcon("file").onClick(() => void this.openRef(ref)));
 		menu.addItem((item) => item.setTitle("Open in new tab").setIcon("file-plus").onClick(() => void this.openRef(ref, true)));
+		// PR-13 (G14): "Keep downloaded" on a remote file or folder row, checkmarked from `unit.list`'s `pinned`.
+		const remoteRow = ref.kind === "block" || !remoteSectionsOn(this.plugin) ? null : remoteOf(this.plugin).metaForPath(ref.path);
+		const keepServices = remoteRow?.entry ? remoteOf(this.plugin).services() : null;
+		if (remoteRow?.entry && keepServices) {
+			addKeepDownloadedItem(menu, { source: remoteRow.source, kind: remoteRow.kind, entry: remoteRow.entry, online: keepServices.isOnline(), unfetchable: keepServices.opener.unfetchable, keep: keepServices.keep });
+		}
 		if (ref.kind === "file" || ref.kind === "folder") {
 			menu.addItem((item) => item.setTitle("Reveal in native explorer").setIcon("folder-open").onClick(() => this.revealInNativeExplorer(ref.path)));
 		}
 		if (ref.kind === "folder") {
 			const folder = this.plugin.app.vault.getAbstractFileByPath(ref.path);
-			if (folder instanceof TFolder && !findInterfaceNote(this.plugin.app, folder, this.plugin.settings)) {
+			// PR-13 (F3): not in a remote source: the note would be created in Tephra's cache or Dan's clone.
+			if (folder instanceof TFolder && !inRemoteCache(this.plugin, ref.path) && !findInterfaceNote(this.plugin.app, folder, this.plugin.settings)) {
 				menu.addItem((item) =>
 					item
 						.setTitle("Create interface note")
@@ -5774,6 +5875,14 @@ export class AtlasExplorerView extends ItemView {
 	 * opens its exact TFile with the subpath as view state, so a same-named note elsewhere can't win and no
 	 * note is ever created. */
 	private async openRef(ref: UnitRef, newTab = false): Promise<void> {
+		// PR-13 (G14): a file of a GitHub or Drive source is fetched on every open (Tephra downloads it if it isn't
+		// cached, or says where it is), then opened at the path Tephra returned. A folder opens its contents.
+		const remote = ref.kind === "block" || !remoteSectionsOn(this.plugin) ? null : remoteOf(this.plugin).targetForPath(ref.path);
+		if (remote !== null && remote.relPath !== "") {
+			if (ref.kind === "folder") this.openRemoteContents(remote);
+			else await this.openRemoteFile(remote, newTab);
+			return;
+		}
 		if (ref.kind === "block") {
 			if (skipsSourcesFolder(this.plugin.settings, Platform.isMobile) && isInSourcesFolder(ref.path)) {
 				// G7: never `openLinkText` for a source note. Obsidian can't resolve a path through a Sources/ folder
@@ -5792,6 +5901,51 @@ export class AtlasExplorerView extends ItemView {
 			return;
 		}
 		if (file instanceof TFile) await openTFile(this.plugin, file, newTab);
+	}
+
+	/** PR-13 (G14): "Cache downloaded files" on a remote source's header: `source.set_cache`, nothing else. */
+	private async setRemoteCache(name: string, cache: boolean, kind: RemoteKind): Promise<void> {
+		const services = this.remote.services();
+		if (services === null) return;
+		const answer = await setSourceCache(services.caller, name, cache);
+		if (!answer.ok) {
+			new Notice(`Atlas: couldn't change caching for ${name}: ${failureInWords(answer, kind)}`, 10_000);
+			return;
+		}
+		services.refresh();
+	}
+
+	/** PR-13 (G14): opens one remote file: `unit.fetch`, then Obsidian's normal open at the returned path. */
+	private async openRemoteFile(target: { source: string; kind: RemoteKind; relPath: string }, newTab: boolean): Promise<void> {
+		const services = this.remote.services();
+		if (services === null) return;
+		const name = target.relPath.split("/").pop() ?? target.relPath;
+		await services.opener.open({ source: target.source, kind: target.kind, relPath: target.relPath, name }, newTab);
+	}
+
+	/** PR-13 (G14): Module Contents of a remote folder, listed by Tephra one level at a time. Offline, a folder that is
+	 * cached in the vault opens the vault's own Module Contents instead; one that isn't says so. */
+	private openRemoteContents(target: { source: string; kind: RemoteKind; relPath: string }): void {
+		const services = this.remote.services();
+		if (services === null) return;
+		const modal: RemoteContentsModal = new RemoteContentsModal(this.plugin.app, {
+			source: target.source,
+			kind: target.kind,
+			folder: target.relPath,
+			title: target.relPath.split("/").pop() ?? target.source,
+			list: (folder) => listRemoteFolder(services.caller, target.source, folder),
+			open: (entry) => void services.opener.open({ source: target.source, kind: target.kind, relPath: entry.relPath, name: entry.name }, false),
+			keep: services.keep,
+			unfetchable: services.opener.unfetchable,
+			isOnline: () => services.isOnline(),
+			isDownloading: (id) => services.opener.isDownloading(id),
+			onCloseCallback: () => {
+				if (this.openRemoteModal === modal) this.openRemoteModal = null;
+			},
+		});
+		this.openRemoteModal?.close();
+		this.openRemoteModal = modal;
+		modal.open();
 	}
 
 	private revealInNativeExplorer(path: string): void {
@@ -5876,6 +6030,8 @@ export class AtlasExplorerView extends ItemView {
 		iconEl.addEventListener("dragover", (evt) => {
 			// PR-2: a module-item drag falls through to the row's own nest zone instead.
 			if (!this.dragPayload || this.dragPayload.kind === "module-item") return;
+			// PR-13 (F3): the icon is the disk-move zone; a remote source's folder, or a remote file dragged, is not one.
+			if (inRemoteCache(this.plugin, folderPath) || inRemoteCache(this.plugin, this.singleDragRef(this.dragPayload)?.path ?? "")) return;
 			evt.preventDefault();
 			evt.stopPropagation();
 			iconEl.addClass("atlas-drop-target");
@@ -5926,6 +6082,11 @@ export class AtlasExplorerView extends ItemView {
 
 	private openModuleContentsModal(folderPath: string): void {
 		const folder = this.plugin.app.vault.getAbstractFileByPath(folderPath);
+		const remote = remoteSectionsOn(this.plugin) ? remoteOf(this.plugin).targetForPath(folderPath) : null;
+		if (remote !== null && remote.relPath !== "" && (this.remote.isOnline() || !(folder instanceof TFolder))) {
+			this.openRemoteContents(remote);
+			return;
+		}
 		if (!(folder instanceof TFolder)) return;
 		const modal: ModuleContentsModal = new ModuleContentsModal(this.plugin.app, folder, {
 			...this.moduleModalCallbacks(folderPath),

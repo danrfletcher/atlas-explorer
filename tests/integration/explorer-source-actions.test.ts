@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 function spyActions(r: SourcesRig) {
-	const actions = { addSource: vi.fn(async () => {}), removeSource: vi.fn() };
+	const actions = { addSource: vi.fn(async () => {}), addRemote: vi.fn(async () => {}), removeSource: vi.fn() };
 	r.plugin.sourceActions = actions;
 	r.plugin.sourceRenamer = { rename: vi.fn(async () => {}) };
 	return actions;
@@ -38,12 +38,12 @@ const plus = (r: SourcesRig, name: string | null) => header(r, name).querySelect
 const rightClick = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
 describe("G3: the vault Inbox's +", () => {
-	it("with Tephra on it opens a menu: Add file… and Add source…; Add source… starts the add flow, Add file… the usual modal", async () => {
+	it("with Tephra on it opens a menu: Add file…, Add source…, and (PR-13) Add GitHub repo… and Add Google Drive folder…; Add source… starts the add flow, Add file… the usual modal", async () => {
 		rig = await makeSourcesRig();
 		const actions = spyActions(rig);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
 		const menu = menuFrom(() => plus(rig!, null).click());
-		expect(titles(menu)).toEqual(["Add file…", "Add source…"]);
+		expect(titles(menu)).toEqual(["Add file…", "Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
 		expect(open).not.toHaveBeenCalled(); // opening the menu alone opens nothing
 		expect(actions.addSource).not.toHaveBeenCalled();
 

@@ -1,0 +1,22 @@
+{
+  "entry": {
+    "cache_bytes": 54,
+    "id": "@github-atlas:README.md",
+    "kind": "prose",
+    "mtime": null,
+    "name": "README.md",
+    "rel_path": "README.md",
+    "size": 54,
+    "state": "cached",
+    "title": "Atlas"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "github-atlas"
+    }
+  },
+  "sample": "unit.list entry: cached"
+}

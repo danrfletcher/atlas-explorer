@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_drive",
+    "params": {
+      "folder": "No Such Folder",
+      "name": "nothing"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "not_found"
+      },
+      "message": "no folder named \"No Such Folder\" in My Drive"
+    }
+  },
+  "sample": "source.add_drive refused: not_found"
+}

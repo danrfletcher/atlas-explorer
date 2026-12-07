@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "GitHub-Atlas",
+      "repo": "danrfletcher/atlas"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "name_taken"
+      },
+      "message": "a source named \"GitHub-Atlas\" (or differing only in case) already exists"
+    }
+  },
+  "sample": "source.add_github refused: name_taken"
+}

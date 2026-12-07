@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "disk_full"
+      },
+      "message": "the disk is full: no space was left while writing the file; nothing was kept"
+    }
+  },
+  "sample": "unit.fetch refused: disk_full"
+}

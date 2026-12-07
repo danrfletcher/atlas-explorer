@@ -1,0 +1,21 @@
+{
+  "entry": {
+    "cache_bytes": 0,
+    "id": "@github-atlas:assets/logo.png",
+    "kind": "binary",
+    "mtime": null,
+    "name": "logo.png",
+    "rel_path": "assets/logo.png",
+    "size": 7,
+    "state": "missing"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "github-atlas"
+    }
+  },
+  "sample": "unit.list entry: missing"
+}
