@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@gdrive:Meeting.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "kind": "gdoc",
+        "reason": "not_fetchable",
+        "url": "https://docs.google.com/document/d/d1/edit"
+      },
+      "message": "a Google Doc has no file to download; open it at https://docs.google.com/document/d/d1/edit"
+    }
+  },
+  "sample": "unit.fetch refused: not_fetchable, Google Doc"
+}

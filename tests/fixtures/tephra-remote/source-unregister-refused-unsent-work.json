@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "source.unregister",
+    "params": {
+      "name": "gdrive"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "needs_attention": 0,
+        "not_pushed": 0,
+        "pending_upload": 1,
+        "reason": "unsent_work"
+      },
+      "message": "\"gdrive\" holds work that has not reached the remote (1 pending upload); removing it with force discards your local edits and the cache and never touches the remote"
+    }
+  },
+  "sample": "source.unregister refused: unsent_work"
+}

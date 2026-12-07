@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "everything",
+      "repo": "danrfletcher"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "pick_one_repo"
+      },
+      "message": "\"danrfletcher\" is not one repository: give owner/repo (pick one repo; a whole account or a list of repos cannot be added)"
+    }
+  },
+  "sample": "source.add_github refused: pick_one_repo"
+}

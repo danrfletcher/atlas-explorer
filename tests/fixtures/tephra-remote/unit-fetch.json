@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "result": {
+      "path": "/data/tephra/remote/github-atlas/clone/README.md",
+      "size": 54,
+      "state": "cached",
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "sample": "unit.fetch"
+}

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "offline"
+      },
+      "message": "GitHub could not be reached (connection refused): the source is offline"
+    }
+  },
+  "sample": "unit.fetch refused: offline"
+}

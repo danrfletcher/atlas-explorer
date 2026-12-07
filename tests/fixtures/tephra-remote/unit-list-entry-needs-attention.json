@@ -1,0 +1,23 @@
+{
+  "entry": {
+    "cache_bytes": 0,
+    "id": "@gdrive:Roadmap.md",
+    "kind": "prose",
+    "mtime": null,
+    "name": "Roadmap.md",
+    "reason": "changed on Drive",
+    "rel_path": "Roadmap.md",
+    "size": 23,
+    "state": "needs_attention",
+    "title": "Roadmap"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "gdrive"
+    }
+  },
+  "sample": "unit.list entry: needs_attention"
+}

@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@gdrive:Budget"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "kind": "gsheet",
+        "reason": "not_fetchable",
+        "url": "https://docs.google.com/spreadsheets/d/s1/edit"
+      },
+      "message": "a Google Sheet has no file to download; open it at https://docs.google.com/spreadsheets/d/s1/edit"
+    }
+  },
+  "sample": "unit.fetch refused: not_fetchable, Google Sheet"
+}

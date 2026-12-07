@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "rate_limited"
+      },
+      "message": "GitHub's rate limit is reached; it resets at 14:05"
+    }
+  },
+  "sample": "unit.fetch refused: rate_limited"
+}

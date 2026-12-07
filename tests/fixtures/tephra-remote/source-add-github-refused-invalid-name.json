@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "notes/work",
+      "repo": "danrfletcher/atlas"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "invalid_name"
+      },
+      "message": "\"notes/work\" is not a usable source name: it must not contain any of / \\ @ : # ^ | [ ] *"
+    }
+  },
+  "sample": "source.add_github refused: invalid_name"
+}

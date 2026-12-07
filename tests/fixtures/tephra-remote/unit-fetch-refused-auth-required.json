@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "auth_required"
+      },
+      "message": "GitHub rejected the token (401): run `tephractl auth github` and try again"
+    }
+  },
+  "sample": "unit.fetch refused: auth_required"
+}

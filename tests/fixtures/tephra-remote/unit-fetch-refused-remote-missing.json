@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:README.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "remote_missing"
+      },
+      "message": "GitHub no longer has this file (404); the next sync updates the listing"
+    }
+  },
+  "sample": "unit.fetch refused: remote_missing"
+}

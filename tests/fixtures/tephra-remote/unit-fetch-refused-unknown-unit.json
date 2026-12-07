@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "unit.fetch",
+    "params": {
+      "unit": "@github-atlas:nothing.md"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "unknown_unit"
+      },
+      "message": "no such unit: @github-atlas:nothing.md"
+    }
+  },
+  "sample": "unit.fetch refused: unknown_unit"
+}

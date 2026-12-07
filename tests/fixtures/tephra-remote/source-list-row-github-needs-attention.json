@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "source.list",
+    "params": {}
+  },
+  "row": {
+    "behind": 1,
+    "branch": "main",
+    "cache": true,
+    "cache_bytes": 54,
+    "git_bytes": 29025,
+    "index_done": 3,
+    "index_total": 3,
+    "kind": "github",
+    "last_scanned_at": 1795132983,
+    "name": "github-atlas",
+    "not_pushed": 1,
+    "path": "github:danrfletcher/atlas",
+    "repo": "danrfletcher/atlas",
+    "status": "needs_attention",
+    "status_reason": "history rewritten on GitHub; nothing in the clone was changed, run `git pull --rebase` yourself to bring it to the new history"
+  },
+  "sample": "source.list row: github, needs_attention"
+}

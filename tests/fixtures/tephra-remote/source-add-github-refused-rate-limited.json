@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_github",
+    "params": {
+      "name": "github-atlas",
+      "repo": "danrfletcher/atlas"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "rate_limited"
+      },
+      "message": "GitHub is rate limiting this token: try again in a few minutes"
+    }
+  },
+  "sample": "source.add_github refused: rate_limited"
+}

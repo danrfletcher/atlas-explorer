@@ -1,0 +1,24 @@
+{
+  "request": {
+    "method": "source.list",
+    "params": {}
+  },
+  "row": {
+    "behind": 0,
+    "branch": "main",
+    "cache": true,
+    "cache_bytes": 0,
+    "git_bytes": 0,
+    "index_done": 3,
+    "index_total": 3,
+    "kind": "github",
+    "last_scanned_at": 1795132800,
+    "name": "github-atlas",
+    "not_pushed": 0,
+    "path": "github:danrfletcher/atlas",
+    "repo": "danrfletcher/atlas",
+    "status": "syncing",
+    "status_reason": "rate limited by GitHub; polling resumes at 00:05 UTC"
+  },
+  "sample": "source.list row: github, syncing"
+}

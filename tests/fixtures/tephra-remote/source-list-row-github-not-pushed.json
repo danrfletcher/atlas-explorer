@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "source.list",
+    "params": {}
+  },
+  "row": {
+    "behind": 0,
+    "branch": "main",
+    "cache": true,
+    "cache_bytes": 54,
+    "git_bytes": 28448,
+    "index_done": 3,
+    "index_total": 3,
+    "kind": "github",
+    "last_scanned_at": 1795132922,
+    "name": "github-atlas",
+    "not_pushed": 1,
+    "path": "github:danrfletcher/atlas",
+    "repo": "danrfletcher/atlas",
+    "status": "active"
+  },
+  "sample": "source.list row: github, not_pushed"
+}

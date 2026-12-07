@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "block.ensure_id",
+    "params": {
+      "line": 1,
+      "unit": "@gdrive:Budget"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32013,
+      "message": "@gdrive:Budget is a Google document, not a file: Tephra does not write into it, so no block ID can be added"
+    }
+  },
+  "sample": "block.ensure_id refused: Google Sheet"
+}

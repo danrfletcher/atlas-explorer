@@ -1,0 +1,23 @@
+{
+  "entry": {
+    "cache_bytes": 29,
+    "id": "@github-atlas:docs/Guide.md",
+    "kind": "prose",
+    "mtime": null,
+    "name": "Guide.md",
+    "pinned": true,
+    "rel_path": "docs/Guide.md",
+    "size": 29,
+    "state": "pinned",
+    "title": "Guide"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "github-atlas"
+    }
+  },
+  "sample": "unit.list entry: pinned"
+}

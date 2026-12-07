@@ -1,0 +1,23 @@
+{
+  "entry": {
+    "cache_bytes": 0,
+    "id": "@gdrive:Plan.md",
+    "kind": "prose",
+    "mtime": null,
+    "name": "Plan.md",
+    "pinned": true,
+    "rel_path": "Plan.md",
+    "size": 25,
+    "state": "downloading",
+    "title": "Plan"
+  },
+  "request": {
+    "method": "unit.list",
+    "params": {
+      "folder": "",
+      "recursive": true,
+      "source": "gdrive"
+    }
+  },
+  "sample": "unit.list entry: downloading"
+}

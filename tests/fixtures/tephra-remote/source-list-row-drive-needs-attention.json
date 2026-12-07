@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "source.list",
+    "params": {}
+  },
+  "row": {
+    "attention": [
+      {
+        "path": "Roadmap.md",
+        "reason": "changed on Drive"
+      }
+    ],
+    "behind": 0,
+    "branch": null,
+    "cache": true,
+    "cache_bytes": 0,
+    "git_bytes": 0,
+    "index_done": 3,
+    "index_total": 3,
+    "kind": "drive",
+    "last_scanned_at": 1795132861,
+    "name": "gdrive",
+    "needs_attention": 1,
+    "not_pushed": 0,
+    "path": "drive:fld",
+    "repo": "fld",
+    "status": "active"
+  },
+  "sample": "source.list row: drive, needs_attention"
+}

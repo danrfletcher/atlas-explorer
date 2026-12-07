@@ -1,0 +1,16 @@
+{
+  "notification": {
+    "method": "graph:changed",
+    "params": {
+      "paths": [],
+      "source": "gdrive",
+      "sources_changed": [
+        {
+          "kind": "removed",
+          "name": "gdrive"
+        }
+      ]
+    }
+  },
+  "sample": "graph:changed: a source removed"
+}

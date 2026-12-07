@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "unit.pin",
+    "params": {
+      "unit": "@gdrive:Trip Plans/"
+    }
+  },
+  "response": {
+    "result": {
+      "cap_bytes": 10000000000,
+      "files": 40,
+      "kind": "folder",
+      "skipped": {
+        "gsheet": 2
+      },
+      "status": "needs_confirm",
+      "total_bytes": 3000000000,
+      "unit": "@gdrive:Trip Plans/"
+    }
+  },
+  "sample": "unit.pin: needs_confirm (shape from tephractl tests/fixtures/pin_needs_confirm.json)"
+}

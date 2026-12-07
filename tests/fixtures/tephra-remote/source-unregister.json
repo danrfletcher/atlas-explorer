@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "source.unregister",
+    "params": {
+      "name": "gdrive"
+    }
+  },
+  "response": {
+    "result": null
+  },
+  "sample": "source.unregister"
+}

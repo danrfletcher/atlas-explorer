@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "source.add_drive",
+    "params": {
+      "folder": "Notes",
+      "name": "gdrive"
+    }
+  },
+  "response": {
+    "error": {
+      "code": -32011,
+      "data": {
+        "reason": "auth_required"
+      },
+      "message": "no Google sign-in is stored: run `tephractl auth google` first"
+    }
+  },
+  "sample": "source.add_drive refused: auth_required"
+}
