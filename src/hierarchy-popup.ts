@@ -1,0 +1,206 @@
+import { Menu, setIcon } from "obsidian";
+import type { HierarchyEntry } from "./hierarchies";
+
+/**
+ * The hierarchy popup (PR-2 of "Hierarchies per item"): opened by right-clicking an item's chevron. It lists the
+ * item's hierarchies, Disk first on a module, then in creation order, and a + button. Picking an entry shows that
+ * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click; Disk has no
+ * menu at all.
+ *
+ * It is an Atlas-owned DOM element (not an Obsidian `Menu`), the same kind of anchored popup the status picker
+ * is, so the entries can show a check and a lock and rename can happen inline. Only one is open at a time: opening
+ * a second closes the first. It closes on Escape and on a click outside it (a click in the right-click menu an
+ * entry opened is not outside). A hierarchy has a name and a type and nothing else here (no status, sort or
+ * other setting).
+ */
+export interface HierarchyPopupOptions {
+	/** The chevron the popup hangs under. Only its position at open time is used: a save re-renders the row. */
+	anchor: HTMLElement;
+	/** Where the popup hangs, when the anchor has since left the page (the popup coming back after +). */
+	position?: { left: number; top: number; bottom: number };
+	/** Read again after every change, so the list always shows the live hierarchies. */
+	getEntries: () => HierarchyEntry[];
+	/** An entry was picked. The popup closes. */
+	onSwitch: (id: string) => void;
+	/** + was clicked. The popup closes while the dialog is open; resolve `true` when a hierarchy was made and the
+	 * popup comes back showing it. */
+	onCreate: () => Promise<boolean>;
+	/** The rule for a name typed into an inline rename, so a bad one is refused in the popup with its message. */
+	validateRename: (id: string, name: string) => { valid: true } | { valid: false; message: string };
+	/** A valid inline rename was confirmed with Enter. */
+	onRename: (id: string, name: string) => void;
+	/** Delete was chosen on an entry's menu. Only offered for a hierarchy `canDelete` allows. */
+	onDelete: (id: string) => void;
+	/** Whether an entry has Delete (only a Meta hierarchy does in this PR; a sourced one's wording is a later PR's). */
+	canDelete: (entry: HierarchyEntry) => boolean;
+}
+
+/** The open popup's own teardown, if any: the one way a popup shuts down, so its document listeners never leak. */
+let activeClose: (() => void) | null = null;
+
+/** Closes the open hierarchy popup, if any (a view closing, a re-render that replaces its row). */
+export function closeHierarchyPopup(): void {
+	activeClose?.();
+}
+
+/** Whether a hierarchy popup is open. */
+export function isHierarchyPopupOpen(): boolean {
+	return activeClose !== null;
+}
+
+export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
+	activeClose?.();
+
+	const doc = opts.anchor.ownerDocument;
+	const win = doc.defaultView ?? window;
+	const rect = opts.anchor.getBoundingClientRect();
+	const anchorRect = opts.position ?? { left: rect.left, top: rect.top, bottom: rect.bottom };
+	const popup = doc.body.createDiv({ cls: "atlas-hierarchy-popup" });
+	popup.setCssStyles({ position: "fixed", left: `${Math.round(anchorRect.left)}px`, top: `${Math.round(anchorRect.bottom + 4)}px` });
+
+	let editing: { id: string; cancel: () => void } | null = null;
+	let closed = false;
+
+	const close = (): void => {
+		if (closed) return;
+		closed = true;
+		popup.remove();
+		doc.removeEventListener("mousedown", onMouseDown, true);
+		doc.removeEventListener("keydown", onKeyDown, true);
+		if (activeClose === close) activeClose = null;
+	};
+	const onMouseDown = (evt: MouseEvent): void => {
+		const target = evt.target as Element | null;
+		if (popup.contains(target as Node)) return;
+		// The Rename / Delete menu an entry opened sits outside the popup; clicking in it must not close the popup first.
+		if (target && typeof target.closest === "function" && target.closest(".menu")) return;
+		close();
+	};
+	const onKeyDown = (evt: KeyboardEvent): void => {
+		if (evt.key !== "Escape") return;
+		if (editing) return; // the rename input's own handler cancels the edit and keeps the popup
+		evt.stopPropagation();
+		close();
+	};
+
+	const reposition = (): void => {
+		const popupRect = popup.getBoundingClientRect();
+		if (popupRect.bottom > win.innerHeight) popup.setCssStyles({ top: `${Math.max(4, Math.round(anchorRect.top - popupRect.height - 4))}px` });
+		if (popupRect.right > win.innerWidth) popup.setCssStyles({ left: `${Math.max(4, Math.round(win.innerWidth - popupRect.width - 4))}px` });
+	};
+
+	const startRename = (entry: HierarchyEntry, row: HTMLElement, label: HTMLElement): void => {
+		editing?.cancel();
+		const input = row.createEl("input", { type: "text", cls: "atlas-hierarchy-rename" });
+		input.value = entry.name;
+		const message = popup.createDiv({ cls: "atlas-hierarchy-rename-message atlas-hidden" });
+		message.setAttribute("role", "alert");
+		label.replaceWith(input);
+		row.after(message);
+
+		let settled = false;
+		const finish = (): void => {
+			if (settled) return;
+			settled = true;
+			editing = null;
+			render(); // back to the live list: the old name unless a rename went through
+		};
+		const check = (): boolean => {
+			const result = opts.validateRename(entry.id, input.value);
+			input.toggleClass("atlas-name-invalid", !result.valid);
+			input.setAttribute("aria-invalid", String(!result.valid));
+			message.setText(result.valid ? "" : result.message);
+			message.toggleClass("atlas-hidden", result.valid);
+			return result.valid;
+		};
+		input.addEventListener("input", check);
+		input.addEventListener("keydown", (evt) => {
+			if (evt.key === "Enter") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (evt.isComposing || !check()) return;
+				const value = input.value;
+				settled = true;
+				editing = null;
+				opts.onRename(entry.id, value);
+				render();
+			} else if (evt.key === "Escape") {
+				// Cancels the rename only: the entry keeps its old name and the popup stays open.
+				evt.preventDefault();
+				evt.stopPropagation();
+				finish();
+			}
+		});
+		editing = { id: entry.id, cancel: finish };
+		input.focus();
+		input.select();
+		// The right-click menu that started the rename may hand focus back as it closes; take it again.
+		win.setTimeout(() => {
+			if (!settled && doc.activeElement !== input) input.focus();
+		}, 0);
+	};
+
+	const render = (): void => {
+		popup.empty();
+		for (const entry of opts.getEntries()) {
+			const row = popup.createDiv({ cls: "atlas-hierarchy-entry" });
+			row.dataset.hierarchyId = entry.id;
+			row.toggleClass("is-active", entry.shown);
+			row.toggleClass("is-locked", entry.locked);
+			const check = row.createSpan({ cls: "atlas-hierarchy-check" });
+			if (entry.shown) setIcon(check, "check");
+			const label = row.createSpan({ cls: "atlas-hierarchy-label", text: entry.name });
+			if (entry.locked) setIcon(row.createSpan({ cls: "atlas-hierarchy-lock" }), "lock");
+
+			row.addEventListener("click", (evt) => {
+				if ((evt.target as Element).closest(".atlas-hierarchy-rename")) return;
+				evt.stopPropagation();
+				editing?.cancel(); // a click on another entry mid-rename drops the edit, then switches
+				close();
+				opts.onSwitch(entry.id);
+			});
+			row.addEventListener("contextmenu", (evt) => {
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (entry.locked) return; // Disk: a fixed name, nothing to rename, delete or edit
+				const menu = new Menu();
+				menu.addItem((item) => item.setTitle("Rename").setIcon("pencil").onClick(() => startRename(entry, row, label)));
+				if (opts.canDelete(entry)) {
+					menu.addItem((item) =>
+						item
+							.setTitle("Delete")
+							.setIcon("trash")
+							.onClick(() => {
+								close();
+								opts.onDelete(entry.id);
+							})
+					);
+				}
+				menu.showAtMouseEvent(evt);
+			});
+		}
+
+		const add = popup.createDiv({ cls: "atlas-hierarchy-add" });
+		add.createSpan({ cls: "atlas-hierarchy-add-icon", text: "+" });
+		add.createSpan({ cls: "atlas-hierarchy-add-label", text: "New hierarchy" });
+		add.addEventListener("click", (evt) => {
+			evt.stopPropagation();
+			if (editing) editing.cancel();
+			close();
+			void opts.onCreate().then((created) => {
+				// The new hierarchy is in the list. The row was re-rendered, so the popup comes back at the spot it had.
+				if (created) openHierarchyPopup({ ...opts, position: anchorRect });
+			});
+		});
+		win.requestAnimationFrame(reposition);
+	};
+
+	render();
+	activeClose = close;
+	// Registered a tick late so the right-click that opened the popup cannot close it again.
+	win.setTimeout(() => {
+		if (closed) return;
+		doc.addEventListener("mousedown", onMouseDown, true);
+		doc.addEventListener("keydown", onKeyDown, true);
+	}, 0);
+}

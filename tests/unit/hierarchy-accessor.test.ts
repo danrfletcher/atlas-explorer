@@ -88,8 +88,8 @@ describe("writes", () => {
 		expect(shownFieldsOf(node).apiItemOrder).toBeUndefined();
 	});
 
-	it("pruneEmptyHierarchies drops an empty Meta hierarchy and a stale shown id, and keeps everything else", () => {
-		const parent = meta("p", { hierarchies: [h("a", "meta", [])], shownHierarchyId: "a" });
+	it("pruneEmptyHierarchies drops a lone empty default-named Meta hierarchy and a stale shown id, and keeps everything else", () => {
+		const parent = meta("p", { hierarchies: [h("a", "meta", [], { name: "Meta" })], shownHierarchyId: "a" });
 		const keeper = meta("k", { hierarchies: [h("a", "meta", [unit("1")]), h("f", "folder", [], { folderSource: FOLDER })], shownHierarchyId: "f" });
 		pruneEmptyHierarchies([parent, keeper]);
 		expect(parent).not.toHaveProperty("hierarchies");

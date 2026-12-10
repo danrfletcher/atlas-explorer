@@ -22,6 +22,9 @@ export interface NameDialogOptions {
 	 * (the typed name stays, only the reason is shown, and confirm works again) or `null` to accept, which
 	 * closes the dialog and resolves the name. While it runs a second confirm does nothing. */
 	onSubmit?: (name: string) => Promise<string | null>;
+	/** PR-2 (G1): adds a type dropdown under the name field. The first choice is selected. Only
+	 * `openNameTypeDialog` sets this; every other caller leaves it out and gets the plain name dialog. */
+	typeChoices?: { value: string; label: string }[];
 }
 
 /** Only one name dialog may be open at a time. */
@@ -38,6 +41,18 @@ export function openNameDialog(app: App, options: NameDialogOptions): Promise<st
 	});
 }
 
+/** PR-2 (G1): the same dialog with a type dropdown, for the hierarchy popup's + button. Resolves the typed name
+ * (exactly as typed) and the chosen type, or `null` if cancelled (or if another name dialog is already open).
+ * Name rules, the red message, the disabled Create button and `onSubmit` all work as in `openNameDialog`. */
+export function openNameTypeDialog(app: App, options: NameDialogOptions & { typeChoices: { value: string; label: string }[] }): Promise<{ name: string; type: string } | null> {
+	if (activeDialog) return Promise.resolve(null);
+	return new Promise((resolve) => {
+		const dialog: NameDialog = new NameDialog(app, options, (name) => resolve(name === null ? null : { name, type: dialog.selectedType }));
+		activeDialog = dialog;
+		dialog.open();
+	});
+}
+
 /** For plugin unload: cancels the open dialog, if any. */
 export function closeNameDialog(): void {
 	activeDialog?.close();
@@ -45,6 +60,8 @@ export function closeNameDialog(): void {
 
 class NameDialog extends Modal {
 	private inputEl!: HTMLInputElement;
+	/** The type dropdown's current value; `""` when the dialog has no dropdown. */
+	selectedType = "";
 	private messageEl!: HTMLElement;
 	private createBtn!: HTMLButtonElement;
 	private settled = false;
@@ -67,6 +84,18 @@ class NameDialog extends Modal {
 		this.inputEl.value = this.options.initialValue;
 		this.messageEl = contentEl.createDiv({ cls: "atlas-name-message" });
 		this.messageEl.setAttribute("role", "alert");
+
+		if (this.options.typeChoices && this.options.typeChoices.length > 0) {
+			const row = contentEl.createDiv({ cls: "atlas-name-type-row" });
+			row.createSpan({ cls: "atlas-name-type-label", text: "Type" });
+			const select = row.createEl("select", { cls: "dropdown atlas-name-type" });
+			for (const choice of this.options.typeChoices) select.createEl("option", { text: choice.label, attr: { value: choice.value } });
+			this.selectedType = this.options.typeChoices[0].value;
+			select.value = this.selectedType;
+			select.addEventListener("change", () => {
+				this.selectedType = select.value;
+			});
+		}
 
 		const buttons = contentEl.createDiv({ cls: "atlas-name-buttons" });
 		buttons.createEl("button", { text: "Cancel" }).addEventListener("click", () => this.settle(null));

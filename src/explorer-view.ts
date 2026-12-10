@@ -2,7 +2,10 @@ import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
-import { childrenOf, itemHolderOf, shownFieldsOf, sourceFieldsOf } from "./hierarchies";
+import { childrenOf, itemHolderOf, shownFieldsOf, showsHierarchy, sourceFieldsOf } from "./hierarchies";
+import { wireHierarchyChevron } from "./hierarchy-chevron";
+import { closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
+import { openNameTypeDialog } from "./name-dialog";
 import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
@@ -1558,6 +1561,7 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		closeHierarchyPopup(); // the popup is on the document, not in this pane
 		for (const unsub of this.unsubscribers) unsub();
 		this.refreshEveryTimers.stopAll();
 		this.inboxLayoutObserver?.disconnect();
@@ -3893,6 +3897,15 @@ export class AtlasExplorerView extends ItemView {
 				this.showMetaFolderMenu(evt, node, view, ancestors);
 			});
 
+			// PR-2: an Atlas Folder always has its fold chevron; right-click on it opens the hierarchy popup.
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: true,
+				isModule: false,
+				openPopup: (anchor) => this.openHierarchyPopupFor(node, view, anchor),
+				openModuleContents: () => {},
+			});
 			await this.renderFoldableChildren(node, chevron, container, view, depth, ancestors, effectiveCollapsed);
 			return;
 		}
@@ -4000,13 +4013,29 @@ export class AtlasExplorerView extends ItemView {
 		});
 		wireMiddleClickOpen(row, { ref, missing: info.missing, outsideManaged }, () => refTargetExists(this.plugin.app, this.plugin.settings, ref), (r, newTab) => void this.openRef(r, newTab));
 		// PR-1 (G11c): a unit holding a data source draws its rows even with an empty `children` array.
-		const hasFoldableChildren = childrenOf(node).length > 0 || nodeHasApiRows(node);
+		const hasContent = childrenOf(node).length > 0 || nodeHasApiRows(node);
+		// PR-2: a row that shows a hierarchy (a module showing Disk, a Meta hierarchy made on purpose) has the
+		// normal fold chevron even with nothing under it; a row that shows none gets the hover-only slot.
+		const hasFoldableChildren = hasContent || showsHierarchy(node);
+		if (!info.missing && !outsideManaged) {
+			const modulePath = ref.kind === "folder" ? ref.path : null;
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: hasFoldableChildren,
+				isModule: modulePath !== null,
+				openPopup: (anchor) => this.openHierarchyPopupFor(node, view, anchor),
+				openModuleContents: () => {
+					if (modulePath !== null) this.openModuleContentsModal(modulePath);
+				},
+			});
+		}
 		// PR-3 (G1/Q7): only bothers computing the real fold state (an async filter-reveal check)
 		// when this row actually has something foldable — a childless/non-sourced unit row never
 		// shows anything below it either way, so its bottom-edge zone is always the plain 25/50/25
 		// split (`hasBottomZone` stays `true`) with no extra work.
 		const unitEffectiveCollapsed = hasFoldableChildren ? await this.computeEffectiveCollapsed(node, view) : true;
-		const unitHasBottomZone = !(hasFoldableChildren && !unitEffectiveCollapsed);
+		const unitHasBottomZone = !(hasContent && !unitEffectiveCollapsed);
 		if (!outsideManaged) {
 			row.addEventListener("dragstart", () => {
 				this.dragPayload = this.buildNodeDragPayload(node.id, view.id);
@@ -6087,6 +6116,55 @@ export class AtlasExplorerView extends ItemView {
 		};
 	}
 
+	/** PR-2: opens the hierarchy popup for a row, under its chevron. Everything it changes goes through the views
+	 * manager by row id (the row itself is re-rendered by the save), and only a Meta hierarchy is made or deleted. */
+	private openHierarchyPopupFor(node: ViewNode, view: View, anchor: HTMLElement): void {
+		const vm = this.plugin.viewsManager;
+		const entryName = (id: string): string => vm.getHierarchyEntries(view.id, node.id).find((e) => e.id === id)?.name ?? "this hierarchy";
+		openHierarchyPopup({
+			anchor,
+			getEntries: () => vm.getHierarchyEntries(view.id, node.id),
+			onSwitch: (id) => vm.switchHierarchy(view.id, node.id, id),
+			onCreate: async () => {
+				const picked = await openNameTypeDialog(this.plugin.app, {
+					title: "New hierarchy",
+					initialValue: "",
+					typeChoices: [{ value: "meta", label: "Meta" }],
+					validate: (name) => vm.validateHierarchyName(view.id, node.id, name),
+				});
+				if (!picked) return false;
+				const created = vm.createHierarchy(view.id, node.id, picked.name, "meta");
+				if (!created.ok) {
+					new Notice(created.message);
+					return false;
+				}
+				void this.plugin.flushSave();
+				return true;
+			},
+			validateRename: (id, name) => vm.validateHierarchyName(view.id, node.id, name, id),
+			onRename: (id, name) => {
+				if (vm.renameHierarchy(view.id, node.id, id, name).ok) void this.plugin.flushSave();
+			},
+			canDelete: (entry) => entry.type === "meta",
+			onDelete: (id) => {
+				const impact = vm.hierarchyDeleteImpact(view.id, node.id, id);
+				if (!impact) return;
+				const run = (): void => {
+					const result = vm.deleteHierarchy(view.id, node.id, id);
+					for (const removedId of result?.removedNodeIds ?? []) this.plugin.forgetDeviceLocalSourceState(removedId);
+					void this.plugin.flushSave();
+				};
+				if (impact.items + impact.folders === 0) {
+					run();
+					return;
+				}
+				const parts = [`${impact.items} ${impact.items === 1 ? "item goes" : "items go"} back to the inbox`];
+				if (impact.folders > 0) parts.push(`${impact.folders} ${impact.folders === 1 ? "Folder is" : "Folders are"} removed with it`);
+				new ConfirmModal(this.plugin.app, `Delete the hierarchy '${entryName(id)}'? ${parts.join(", and ")}.`, "Delete", run).open();
+			},
+		});
+	}
+
 	private openModuleContentsModal(folderPath: string): void {
 		const folder = this.plugin.app.vault.getAbstractFileByPath(folderPath);
 		const remote = remoteSectionsOn(this.plugin) ? remoteOf(this.plugin).targetForPath(folderPath) : null;
@@ -6256,7 +6334,7 @@ export class AtlasExplorerView extends ItemView {
 		if (evt.key === "Enter" && node.type === "unit" && node.ref && !this.isOutsideManagedUnit(view, node)) {
 			evt.preventDefault();
 			void this.openRef(node.ref);
-		} else if (evt.key === " " && (node.type === "meta" || childrenOf(node).length > 0 || nodeHasApiRows(node))) {
+		} else if (evt.key === " " && (node.type === "meta" || childrenOf(node).length > 0 || nodeHasApiRows(node) || showsHierarchy(node))) {
 			// PR 12: keyboard parity for the new unit-node chevrons — same fold/unfold toggle meta
 			// folders already had, now also reachable without a mouse for a unit that's gained
 			// meta-nested children. PR-1 R5: a unit with source rows but no children is foldable too,

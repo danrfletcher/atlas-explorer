@@ -1362,3 +1362,101 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 .atlas-remote-cache-error.atlas-hidden {
 	display: none;
 }
+
+/* Hierarchy popup (PR-2 of "Hierarchies per item"): an Atlas-owned popup hung under an item's chevron. */
+.atlas-hierarchy-popup {
+	z-index: var(--layer-menu);
+	min-width: 180px;
+	max-width: 320px;
+	padding: 4px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-small);
+}
+
+.atlas-hierarchy-entry,
+.atlas-hierarchy-add {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.atlas-hierarchy-entry:hover,
+.atlas-hierarchy-add:hover {
+	background: var(--background-modifier-hover);
+}
+
+.atlas-hierarchy-check {
+	display: flex;
+	width: 14px;
+	flex-shrink: 0;
+	color: var(--text-accent);
+}
+
+.atlas-hierarchy-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.atlas-hierarchy-lock {
+	display: flex;
+	color: var(--text-faint);
+}
+
+.atlas-hierarchy-add {
+	margin-top: 2px;
+	border-top: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+}
+
+.atlas-hierarchy-add-icon {
+	width: 14px;
+	text-align: center;
+}
+
+input.atlas-hierarchy-rename[type="text"]:not(:disabled) {
+	flex: 1;
+	min-width: 0;
+	height: 22px;
+}
+
+input.atlas-hierarchy-rename.atlas-name-invalid[type="text"]:not(:disabled) {
+	border-color: var(--color-red);
+}
+
+.atlas-hierarchy-rename-message {
+	padding: 0 8px 4px;
+	color: var(--color-red);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.atlas-hierarchy-rename-message.atlas-hidden {
+	display: none;
+}
+
+/* The chevron a row with no hierarchy draws while the pointer is over it. The slot itself is always there. */
+.atlas-chevron.atlas-chevron-hover {
+	color: var(--text-muted);
+}
+
+/* The type dropdown the new-hierarchy dialog adds under the name. */
+.atlas-name-type-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+.atlas-name-type-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}

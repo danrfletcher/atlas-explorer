@@ -11,7 +11,8 @@ export type NameErrorCode =
 	| "illegal-chars"
 	| "link-chars"
 	| "reserved"
-	| "clash";
+	| "clash"
+	| "duplicate";
 
 export type NameValidation = { valid: true } | { valid: false; code: NameErrorCode; message: string };
 
@@ -110,5 +111,38 @@ export function validateName(name: string, options: NameRuleOptions = {}): NameV
 
 	if (isNameTakenAtRoot(name, options.root ?? [], options.ignoreRootPaths)) return fail("clash", clashMessage(name));
 
+	return { valid: true };
+}
+
+/** Longest hierarchy name, in characters. A hierarchy name is a label in a popup, never a file name, so the
+ * byte limit above does not apply. */
+export const MAX_HIERARCHY_NAME_LENGTH = 80;
+
+export interface HierarchyNameOptions {
+	/** The item's current hierarchies (every entry the popup lists, Disk excluded). */
+	existing: { id: string; name: string }[];
+	/** The hierarchy being renamed: it does not clash with itself, so a change of case alone is allowed. */
+	selfId?: string;
+	/** "Disk" is reserved on a module (its own on-disk hierarchy) and free on a block or file. */
+	isModule: boolean;
+}
+
+/** The rule for a hierarchy name, for both the + modal and the inline rename. First failure wins, one message at
+ * a time. Names are unique per item, compared case-insensitively and NFC-folded after trimming; the name
+ * stored is the trimmed one. Pure: never edits `name`. */
+export function validateHierarchyName(name: string, options: HierarchyNameOptions): NameValidation {
+	const fail = (code: NameErrorCode, message: string): NameValidation => ({ valid: false, code, message });
+	const empty = validateName(name, { mode: "non-empty" });
+	if (!empty.valid) return empty;
+
+	const trimmed = name.trim();
+	if ([...trimmed].length > MAX_HIERARCHY_NAME_LENGTH) {
+		return fail("too-long", `That name is too long (${MAX_HIERARCHY_NAME_LENGTH} characters at most)`);
+	}
+	const folded = fold(trimmed);
+	if (options.isModule && folded === "disk") return fail("reserved", "'Disk' is reserved for this module's own contents");
+	if (options.existing.some((h) => h.id !== options.selfId && fold(h.name.trim()) === folded)) {
+		return fail("duplicate", `This item already has a hierarchy called '${trimmed}'`);
+	}
 	return { valid: true };
 }

@@ -2,6 +2,7 @@ import { App, TFile } from "obsidian";
 import type { UnitIndex } from "./unit-index";
 import { clampRefreshMinutes } from "./api-refresh-timer";
 import * as hier from "./hierarchies";
+import { type NameValidation, validateHierarchyName } from "./name-rules";
 import { withRenderCause } from "./render-log";
 import {
 	activeFolderRules,
@@ -1382,6 +1383,95 @@ export class ViewsManager {
 		targetChildren.splice(clampedIndex, 0, found.node);
 		this.save();
 		return true;
+	}
+
+	// --- hierarchies (PR-2 of "Hierarchies per item": switch, create, rename and delete Meta hierarchies) ---
+
+	private hierarchyHost(viewId: string, nodeId: string): { view: View; node: ViewNode } | null {
+		const view = this.getView(viewId);
+		const found = view ? this.findNode(view.root, nodeId) : null;
+		return view && found ? { view, node: found.node } : null;
+	}
+
+	/** The hierarchy popup's entries for a row, in popup order: Disk (modules only), then creation order. Empty
+	 * for an unknown row. Reading never stores anything: a row with nothing under it still has no hierarchy. */
+	getHierarchyEntries(viewId: string, nodeId: string): hier.HierarchyEntry[] {
+		const host = this.hierarchyHost(viewId, nodeId);
+		return host ? hier.hierarchyEntriesOf(host.node) : [];
+	}
+
+	/** The shared hierarchy-name rule for this row's current hierarchies. `selfId` is the hierarchy being renamed. */
+	validateHierarchyName(viewId: string, nodeId: string, name: string, selfId?: string): NameValidation {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host) return { valid: false, code: "empty", message: "This item is no longer in the view" };
+		const existing = hier.hierarchyEntriesOf(host.node).filter((entry) => !entry.locked);
+		return validateHierarchyName(name, { existing, selfId, isModule: hier.isModuleNode(host.node) });
+	}
+
+	/** Makes a blank hierarchy. Only Meta can be made here (the other types come with their own PRs). The new one
+	 * is not shown: the row keeps showing what it showed. Refuses with the name rule's message, and refuses a
+	 * default-named "Meta" on a row with no hierarchy, because that is exactly the state "no hierarchy" already
+	 * is (the first placement creates it, and save drops an empty one). */
+	createHierarchy(viewId: string, nodeId: string, name: string, type: "meta"): { ok: true; id: string } | { ok: false; message: string } {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host || type !== "meta") return { ok: false, message: "This item is no longer in the view" };
+		const check = this.validateHierarchyName(viewId, nodeId, name);
+		if (!check.valid) return { ok: false, message: check.message };
+		const trimmed = name.trim();
+		if (trimmed === hier.META_HIERARCHY_NAME && hier.hierarchyEntriesOf(host.node).every((entry) => entry.locked)) {
+			return { ok: false, message: `'${hier.META_HIERARCHY_NAME}' is created when you place the first item under this row. Pick another name` };
+		}
+		const created = hier.addMetaHierarchy(host.node, trimmed);
+		if (!created) return { ok: false, message: "Hierarchies can't be added until the data backup succeeds" };
+		this.save();
+		return { ok: true, id: created.id };
+	}
+
+	/** Renames a stored hierarchy (never Disk), with the same rule as create; a change of case alone is allowed. */
+	renameHierarchy(viewId: string, nodeId: string, hierarchyId: string, name: string): { ok: true } | { ok: false; message: string } {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host || !hier.storedHierarchyOf(host.node, hierarchyId)) return { ok: false, message: "This hierarchy no longer exists" };
+		const check = this.validateHierarchyName(viewId, nodeId, name, hierarchyId);
+		if (!check.valid) return { ok: false, message: check.message };
+		hier.renameStoredHierarchy(host.node, hierarchyId, name.trim());
+		this.save();
+		return { ok: true };
+	}
+
+	/** Shows `hierarchyId` on this row of this view only (another view's copy of the item keeps its own). */
+	switchHierarchy(viewId: string, nodeId: string, hierarchyId: string): boolean {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host || !hier.showHierarchy(host.node, hierarchyId)) return false;
+		this.save();
+		return true;
+	}
+
+	/** What deleting a stored hierarchy would take out of the view: the unit rows (they return to the inbox) and
+	 * the Atlas Folder rows (arrangement only, lost with it). `null` for a hierarchy that is not stored. */
+	hierarchyDeleteImpact(viewId: string, nodeId: string, hierarchyId: string): { items: number; folders: number } | null {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const target = host ? hier.storedHierarchyOf(host.node, hierarchyId) : undefined;
+		if (!target) return null;
+		const { items, folders } = hier.hierarchyContents(target);
+		return { items, folders };
+	}
+
+	/** Deletes a stored Meta hierarchy with everything under it. Its items are then placed nowhere, so they are
+	 * back in the inbox (unless placed elsewhere too). The row then shows the first remaining hierarchy; with none
+	 * left it has no hierarchy again. Returns the ids of every row that left the view, so the caller can drop the
+	 * device-local state (headers, paths) that was keyed by them. A sourced hierarchy is not deletable here. */
+	deleteHierarchy(viewId: string, nodeId: string, hierarchyId: string): { removedNodeIds: string[] } | null {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const target = host ? hier.storedHierarchyOf(host.node, hierarchyId) : undefined;
+		if (!host || !target || hier.storedTypeOf(host.node, hierarchyId) !== "meta") return null;
+		const { nodes } = hier.hierarchyContents(target);
+		// Same bookkeeping as removing each row from the view: a Folder-source row is remembered as removed so a
+		// refresh does not bring it back, and rows the removed ones managed lose their managed marks.
+		for (const removed of nodes) this.rememberFolderSourceRemoval(host.view, removed);
+		hier.removeStoredHierarchy(host.node, hierarchyId);
+		for (const removed of nodes) this.releaseManagedChildren(host.view, removed);
+		this.save();
+		return { removedNodeIds: nodes.map((n) => n.id) };
 	}
 
 	/** PR-4 (G4/G5): `unitIndex` is optional only so existing callers/tests that predate dismiss state

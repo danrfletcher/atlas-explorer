@@ -28,6 +28,11 @@ export const HIERARCHIES_VERSION = 1;
 
 export const META_HIERARCHY_NAME = "Meta";
 
+/** The shown id that means "this module shows its Disk hierarchy". Disk is derived from the folder, never stored
+ * as a `Hierarchy`; only the choice of showing it is stored, as the row's `shownHierarchyId`. */
+export const DISK_HIERARCHY_ID = "disk";
+export const DISK_HIERARCHY_NAME = "Disk";
+
 /** The display name a data-source hierarchy gets, after its type. */
 export const SOURCE_HIERARCHY_NAMES: Record<Exclude<HierarchyType, "meta" | "disk">, string> = {
 	folder: "Folder",
@@ -78,8 +83,19 @@ export function hierarchyListOf(node: ViewNode): HierarchyLike[] {
 	return isLegacy(node) ? [legacyHolder(node)] : [];
 }
 
+/** A module: a unit row whose ref is a real folder. Only a module has a Disk hierarchy. */
+export function isModuleNode(node: ViewNode): boolean {
+	return node.type === "unit" && node.ref?.kind === "folder";
+}
+
+/** Whether the row shows its Disk hierarchy (a module whose shown id is `DISK_HIERARCHY_ID`). */
+export function isDiskShown(node: ViewNode): boolean {
+	return node.shownHierarchyId === DISK_HIERARCHY_ID && isModuleNode(node);
+}
+
 /** The hierarchy a row shows: its `shownHierarchyId`, else its Meta hierarchy, else its first. */
 export function shownHierarchyOf(node: ViewNode): HierarchyLike | undefined {
+	if (isDiskShown(node)) return undefined; // Disk has no stored child list: until a later PR fills it, it shows nothing
 	const list = node.hierarchies;
 	if (!list) return isLegacy(node) ? legacyHolder(node) : undefined;
 	if (list.length === 0) return undefined;
@@ -117,6 +133,10 @@ export function hasAnyChild(node: ViewNode): boolean {
  * placement into that hierarchy's list, as it did before hierarchies (a source's rows and hand-placed
  * rows shared one list); PR-1 adds no way to choose another hierarchy. */
 export function mutableChildren(node: ViewNode): ViewNode[] {
+	// A placement while Disk is shown: Disk takes no hand placement (a later PR refuses the drop with a notice), so
+	// until then the row goes back to showing its Meta hierarchy, where the placement lands, rather than the item
+	// leaving the inbox into a list that is not on screen.
+	if (isDiskShown(node)) delete node.shownHierarchyId;
 	const shown = shownHierarchyOf(node);
 	if (shown) return shown.children;
 	if (!node.hierarchies) {
@@ -244,22 +264,32 @@ export function hasSource(node: ViewNode): boolean {
 	return sourceTypeOf(sourceFieldsOf(node)) !== undefined;
 }
 
-/** Drops what a row should not store: an empty Meta hierarchy with no static rows, an empty
- * `hierarchies` list, and a `shownHierarchyId` that no longer names a hierarchy. Run before a save, so
- * "rows with no children store nothing" holds in `data.json` whatever removals happened. Walks every
- * hierarchy of every row. A legacy row is left as it is. */
+/** Whether `h` is an empty Meta hierarchy that carries nothing worth storing: one still named "Meta" (the name
+ * placement gives it) while the row has no other hierarchy. A hierarchy the user named, or one that sits beside
+ * another, was made on purpose (the + modal, Rename) and stays when it is empty; a lazily created Meta that a
+ * removal emptied does not. */
+function isDisposableMeta(node: ViewNode, h: Hierarchy): boolean {
+	if (h.type !== "meta" || h.children.length > 0 || hasStaticRows(h)) return false;
+	return h.name === META_HIERARCHY_NAME && (node.hierarchies?.length ?? 0) <= 1;
+}
+
+/** Drops what a row should not store: a disposable empty Meta hierarchy (see `isDisposableMeta`), an empty
+ * `hierarchies` list, and a `shownHierarchyId` that no longer names a hierarchy (Disk is not stored, so its id
+ * is kept on a module). Run before a save, so "rows with no children store nothing" holds in `data.json`
+ * whatever removals happened. Walks every hierarchy of every row. A legacy row is left as it is. */
 export function pruneEmptyHierarchies(nodes: ViewNode[]): void {
 	walkTree(nodes, (node) => {
 		const list = node.hierarchies;
 		if (!list) return;
-		const kept = list.filter((h) => h.type !== "meta" || h.children.length > 0 || hasStaticRows(h));
+		const kept = list.filter((h) => !isDisposableMeta(node, h));
+		const keepsShown = isDiskShown(node);
 		if (kept.length === 0) {
 			delete node.hierarchies;
-			delete node.shownHierarchyId;
+			if (!keepsShown) delete node.shownHierarchyId;
 			return;
 		}
 		if (kept.length !== list.length) node.hierarchies = kept;
-		if (node.shownHierarchyId && !kept.some((h) => h.id === node.shownHierarchyId)) delete node.shownHierarchyId;
+		if (node.shownHierarchyId && !keepsShown && !kept.some((h) => h.id === node.shownHierarchyId)) delete node.shownHierarchyId;
 	});
 }
 
@@ -292,13 +322,14 @@ export function sanitizeHierarchyShape(node: ViewNode): void {
 		ids.add(h.id);
 		kept.push(h as Hierarchy);
 	}
+	const diskShown = isDiskShown(node);
 	if (kept.length === 0) {
 		delete node.hierarchies;
-		delete node.shownHierarchyId;
+		if (!diskShown) delete node.shownHierarchyId;
 		return;
 	}
 	node.hierarchies = kept;
-	if (node.shownHierarchyId !== undefined && !ids.has(node.shownHierarchyId)) delete node.shownHierarchyId;
+	if (node.shownHierarchyId !== undefined && !diskShown && !ids.has(node.shownHierarchyId)) delete node.shownHierarchyId;
 }
 
 /** Every source field a hierarchy (or a legacy row) can carry. */
@@ -389,4 +420,117 @@ export function releaseSourceHierarchy(node: ViewNode): void {
 	}
 	node.hierarchies = list.filter((x) => x !== h);
 	if (node.shownHierarchyId === h.id) node.shownHierarchyId = meta.id;
+}
+
+/** Whether a row draws a normal, foldable chevron because of the hierarchy it shows, even with nothing under it:
+ * a module showing Disk, or a row showing a Meta hierarchy that was made on purpose and is still empty. A row
+ * with children or source rows is foldable without this (the callers check those too). A row with no hierarchy
+ * is not: it gets the hover-only chevron slot instead. */
+export function showsHierarchy(node: ViewNode): boolean {
+	if (isDiskShown(node)) return true;
+	if (!node.hierarchies) return false;
+	const shown = shownHierarchyOf(node);
+	return node.hierarchies.some((h) => h === shown && h.type === "meta");
+}
+
+/** One line of the hierarchy popup. */
+export interface HierarchyEntry {
+	id: string;
+	name: string;
+	type: HierarchyType;
+	/** The hierarchy the row shows now. */
+	shown: boolean;
+	/** Disk: a fixed name, and no rename, delete or edit. */
+	locked: boolean;
+}
+
+/** The popup's entries in popup order: Disk first (modules only), then the stored hierarchies in creation
+ * order. A row still in the pre-hierarchies shape lists none: it is one implicit hierarchy with no name. */
+export function hierarchyEntriesOf(node: ViewNode): HierarchyEntry[] {
+	const entries: HierarchyEntry[] = [];
+	if (isModuleNode(node)) {
+		entries.push({ id: DISK_HIERARCHY_ID, name: DISK_HIERARCHY_NAME, type: "disk", shown: isDiskShown(node), locked: true });
+	}
+	const shown = shownHierarchyOf(node);
+	for (const h of node.hierarchies ?? []) entries.push({ id: h.id, name: h.name, type: h.type, shown: h === shown, locked: false });
+	return entries;
+}
+
+/** Whether the row stores its children in the old, pre-hierarchies shape (so no hierarchy can be added to it). */
+export function isLegacyRow(node: ViewNode): boolean {
+	return isLegacy(node);
+}
+
+/** Adds a blank Meta hierarchy named `name` at the end of the row's list (creation order). Does not change
+ * which hierarchy the row shows. `undefined` for a row in the old shape. */
+export function addMetaHierarchy(node: ViewNode, name: string): Hierarchy | undefined {
+	if (isLegacy(node)) return undefined;
+	const created: Hierarchy = { id: generateHierarchyId(), name, type: "meta", children: [] };
+	if (!node.hierarchies) node.hierarchies = [];
+	node.hierarchies.push(created);
+	return created;
+}
+
+/** Renames a stored hierarchy. `false` when the row has no hierarchy with that id (Disk is never stored). */
+export function renameStoredHierarchy(node: ViewNode, id: string, name: string): boolean {
+	const target = node.hierarchies?.find((h) => h.id === id);
+	if (!target) return false;
+	target.name = name;
+	return true;
+}
+
+/** Makes the row show the hierarchy `id`: a stored hierarchy, or Disk on a module. `false` for anything else. */
+export function showHierarchy(node: ViewNode, id: string): boolean {
+	if (id === DISK_HIERARCHY_ID) {
+		if (!isModuleNode(node)) return false;
+		node.shownHierarchyId = DISK_HIERARCHY_ID;
+		return true;
+	}
+	if (!node.hierarchies?.some((h) => h.id === id)) return false;
+	node.shownHierarchyId = id;
+	return true;
+}
+
+/** Removes the stored hierarchy `id` and returns it. When it was the shown one, the row shows the first
+ * remaining hierarchy in popup order (stored order); with none left the row has no hierarchy and no shown id,
+ * and a module does not flip to Disk. Deleting a hierarchy that is not shown leaves the shown choice alone,
+ * Disk included. `undefined` when there is no such hierarchy. */
+export function removeStoredHierarchy(node: ViewNode, id: string): Hierarchy | undefined {
+	const list = node.hierarchies;
+	const index = list ? list.findIndex((h) => h.id === id) : -1;
+	if (!list || index < 0) return undefined;
+	const removed = list[index];
+	const wasShown = shownHierarchyOf(node) === removed;
+	list.splice(index, 1);
+	if (list.length === 0) {
+		delete node.hierarchies;
+		if (!isDiskShown(node)) delete node.shownHierarchyId;
+	} else if (wasShown) {
+		node.shownHierarchyId = list[0].id;
+	}
+	return removed;
+}
+
+/** What is under a hierarchy: the unit rows (items that return to the inbox when it goes) and Folder rows
+ * (Atlas folders, which are only arrangement and are lost with it), counted through every nested hierarchy. */
+export function hierarchyContents(h: { children: ViewNode[] }): { items: number; folders: number; nodes: ViewNode[] } {
+	let items = 0;
+	let folders = 0;
+	const nodes: ViewNode[] = [];
+	walkTree(h.children, (node) => {
+		nodes.push(node);
+		if (node.type === "unit") items++;
+		else folders++;
+	});
+	return { items, folders, nodes };
+}
+
+/** The stored hierarchy `id` of the row, for a read (counting what is in it). */
+export function storedHierarchyOf(node: ViewNode, id: string): HierarchyLike | undefined {
+	return node.hierarchies?.find((h) => h.id === id);
+}
+
+/** The type of the stored hierarchy `id` of the row (never Disk), or `undefined` when there is none. */
+export function storedTypeOf(node: ViewNode, id: string): HierarchyType | undefined {
+	return node.hierarchies?.find((h) => h.id === id)?.type;
 }
