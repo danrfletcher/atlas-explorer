@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf } from "../../src/hierarchies";
 describe("PR-1 — placedAt stamping", () => {
 	let app: App;
 	let views: ViewsManager;
@@ -30,7 +31,7 @@ describe("PR-1 — placedAt stamping", () => {
 		const folderId = views.addMetaFolder(viewId, null, "Folder")!.id;
 		vi.setSystemTime(2_000_000);
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folderId);
-		const moved = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0];
+		const moved = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0];
 		expect(moved.placedAt).toBe(2_000_000);
 	});
 
@@ -47,7 +48,7 @@ describe("PR-1 — placedAt stamping", () => {
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folderId);
 		vi.setSystemTime(2_000_000);
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folderId);
-		const child = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0];
+		const child = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0];
 		expect(child.placedAt).toBe(1_000_000);
 	});
 
@@ -72,7 +73,7 @@ describe("PR-1 — placedAt stamping", () => {
 		const folderId = views.addMetaFolder(viewId, null, "Folder")!.id;
 		vi.setSystemTime(3_000_000);
 		expect(views.moveNode(viewId, unitId, folderId, 0)).toBe(true);
-		const moved = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0];
+		const moved = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0];
 		expect(moved.placedAt).toBe(3_000_000);
 	});
 
@@ -91,7 +92,7 @@ describe("PR-1 — placedAt stamping", () => {
 	it("moveNode restamps when moving from a child parent back to the view root", () => {
 		const folderId = views.addMetaFolder(viewId, null, "Folder")!.id;
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folderId);
-		const unitId = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0].id;
+		const unitId = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0].id;
 		vi.setSystemTime(4_000_000);
 		expect(views.moveNode(viewId, unitId, null, 0)).toBe(true);
 		const moved = views.getView(viewId)!.root.find((n) => n.id === unitId)!;
@@ -101,19 +102,19 @@ describe("PR-1 — placedAt stamping", () => {
 	it("duplicateNode stamps the clone's own root with a fresh time, but leaves its cloned subtree's stamps unchanged (E15)", () => {
 		const folderId = views.addMetaFolder(viewId, null, "Parent")!.id;
 		views.placeUnit(viewId, { kind: "file", path: "Child.md" }, folderId);
-		const originalChild = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0];
+		const originalChild = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0];
 		expect(originalChild.placedAt).toBe(1_000_000);
 
 		vi.setSystemTime(5_000_000);
 		const clone = views.duplicateNode(viewId, folderId)!;
 		expect(clone.placedAt).toBe(5_000_000); // the clone's own root gets a fresh stamp
-		expect(clone.children[0].placedAt).toBe(1_000_000); // its cloned subtree keeps its own stamp
+		expect(childrenOf(clone)[0].placedAt).toBe(1_000_000); // its cloned subtree keeps its own stamp
 	});
 
 	it("removing/deleting a Folder lifts its children without touching their stamps", () => {
 		const folderId = views.addMetaFolder(viewId, null, "Folder")!.id;
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folderId);
-		const child = views.getView(viewId)!.root.find((n) => n.id === folderId)!.children[0];
+		const child = childrenOf(views.getView(viewId)!.root.find((n) => n.id === folderId)!)[0];
 		expect(child.placedAt).toBe(1_000_000);
 
 		vi.setSystemTime(6_000_000);

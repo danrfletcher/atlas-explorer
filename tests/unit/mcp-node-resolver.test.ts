@@ -251,7 +251,7 @@ describe("extractMcpAddress — exactly one of nodeId/path", () => {
 describe("pseudoNodeForApiItem / pseudoNodeForTarget", () => {
 	it("builds a throwaway unit-typed pseudo-node carrying the item's own explicitStatusId", () => {
 		const pseudo = pseudoNodeForApiItem({ id: "row-1", label: "Acme", kind: "placeholder", explicitStatusId: "s-applied" });
-		expect(pseudo).toEqual({ id: "row-1", type: "unit", children: [], explicitStatusId: "s-applied" });
+		expect(pseudo).toEqual({ id: "row-1", type: "unit", explicitStatusId: "s-applied" });
 	});
 
 	it("pseudoNodeForTarget returns the real node unchanged for a 'node' target", () => {

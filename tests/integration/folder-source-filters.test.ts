@@ -5,6 +5,7 @@ import { ViewsManager } from "../../src/views";
 import { ApiSourceConfig, CsvSourceConfig, FolderSourceConfig, MarkdownTableSourceConfig, ViewNode, createEmptyView, unitRefKey } from "../../src/types";
 import { YamlFilterRule } from "../../src/folder-filter";
 
+import { childrenOf, sourceFieldsOf, mutableChildren } from "../../src/hierarchies";
 /** PR-1.S1 integration: a Folder source with YAML file rules, reconciled through the real
  * `ViewsManager`. Frontmatter comes from a fake `metadataCache` keyed by path. A `null` entry means the
  * cache has nothing for that file, and `{}` means a cache entry with no `frontmatter` key. */
@@ -51,7 +52,7 @@ function addSource(f: Fixture, label: string, rules?: YamlFilterRule[], mode: Fo
 
 function rowPaths(f: Fixture, node: ViewNode): string[] {
 	const live = f.vm.getViews()[0].root.find((n) => n.id === node.id)!;
-	return live.children.map((child) => child.ref?.path ?? "").sort();
+	return childrenOf(live).map((child) => child.ref?.path ?? "").sort();
 }
 
 function refresh(f: Fixture, node: ViewNode): void {
@@ -183,7 +184,7 @@ describe("E3: a renamed note keeps its managed row, and the filter is recomputed
 		f.caches.set("Jobs/acme-renamed.md", { frontmatter: { status: "active" } });
 		const node = addSource(f, "Job search", [{ key: "status", value: "active" }]);
 		f.vm.onMetadataResolved();
-		const before = f.vm.getViews()[0].root.find((n) => n.id === node.id)!.children.find((c) => c.ref?.path === "Jobs/acme.md")!;
+		const before = childrenOf(f.vm.getViews()[0].root.find((n) => n.id === node.id)).find((c) => c.ref?.path === "Jobs/acme.md")!;
 
 		const acme = f.app.vault.getAbstractFileByPath("Jobs/acme.md") as TFile;
 		await f.app.vault.rename(acme, "Jobs/acme-renamed.md");
@@ -192,7 +193,7 @@ describe("E3: a renamed note keeps its managed row, and the filter is recomputed
 		refresh(f, node);
 
 		const live = f.vm.getViews()[0].root.find((n) => n.id === node.id)!;
-		const after = live.children.find((c) => c.ref?.path === "Jobs/acme-renamed.md")!;
+		const after = childrenOf(live).find((c) => c.ref?.path === "Jobs/acme-renamed.md")!;
 		expect(after.id).toBe(before.id);
 		expect(f.lookups).toContain("Jobs/acme-renamed.md");
 	});
@@ -216,21 +217,21 @@ describe("F4: filtering never writes removedRefs and leaves existing rows intact
 		refresh(f, node);
 
 		const live = () => f.vm.getViews()[0].root.find((n) => n.id === node.id)!;
-		live().folderSource!.removedRefs = [unitRefKey({ kind: "file", path: "Jobs/ghost.md" })];
-		const removedBefore = JSON.stringify(live().folderSource!.removedRefs);
+		sourceFieldsOf(live()).folderSource!.removedRefs = [unitRefKey({ kind: "file", path: "Jobs/ghost.md" })];
+		const removedBefore = JSON.stringify(sourceFieldsOf(live()).folderSource!.removedRefs);
 
-		const beta = live().children.find((c) => c.ref?.path === "Jobs/beta.md")!;
+		const beta = childrenOf(live()).find((c) => c.ref?.path === "Jobs/beta.md")!;
 		beta.explicitStatusId = "status-in-progress";
 		beta.position = 3;
-		beta.children.push({ id: "nested-1", type: "meta", label: "Nested", children: [] });
+		mutableChildren(beta).push({ id: "nested-1", type: "meta", label: "Nested", children: [] });
 		const betaSnapshot = JSON.stringify(beta);
 
-		f.vm.setFolderSource(f.viewId, node.id, { ...live().folderSource!, filters: { files: { yaml: { rules: [{ key: "status", value: "active" }] } } } });
+		f.vm.setFolderSource(f.viewId, node.id, { ...sourceFieldsOf(live()).folderSource!, filters: { files: { yaml: { rules: [{ key: "status", value: "active" }] } } } });
 		f.vm.onMetadataResolved();
 		refresh(f, node);
 
-		expect(JSON.stringify(live().folderSource!.removedRefs)).toBe(removedBefore);
-		const betaAfter = live().children.find((c) => c.ref?.path === "Jobs/beta.md")!;
+		expect(JSON.stringify(sourceFieldsOf(live()).folderSource!.removedRefs)).toBe(removedBefore);
+		const betaAfter = childrenOf(live()).find((c) => c.ref?.path === "Jobs/beta.md")!;
 		// PR-1.F2 (G4): Save with rules is allowed to set the hidden-at-save flag. It is the only change.
 		expect(betaAfter.folderSourceHiddenAtSave).toBe(true);
 		const { folderSourceHiddenAtSave: _flag, ...rest } = betaAfter;
@@ -242,7 +243,7 @@ describe("F4: filtering never writes removedRefs and leaves existing rows intact
 		const f = setup(GP1_FILES);
 		const node = addSource(f, "Job search", [{ key: "status", value: "active" }]);
 		f.vm.onMetadataResolved();
-		expect(f.vm.getViews()[0].root.find((n) => n.id === node.id)!.folderSource!.removedRefs).toBeUndefined();
+		expect(sourceFieldsOf(f.vm.getViews()[0].root.find((n) => n.id === node.id)).folderSource!.removedRefs).toBeUndefined();
 	});
 });
 
@@ -315,7 +316,7 @@ describe("F6: reconcileFolderSourceChildDelete behaves identically for filtered 
 	 * the wall-clock `lastSeenAt`, which differ between any two runs. */
 	function placeholders(f: Fixture, node: ViewNode): Record<string, unknown>[] {
 		const owner = f.vm.getNode(f.viewId, node.id)!;
-		return Object.values(owner.apiItemState ?? {}).map(({ id: _id, lastSeenAt: _seen, ...rest }) => rest);
+		return Object.values(sourceFieldsOf(owner).apiItemState ?? {}).map(({ id: _id, lastSeenAt: _seen, ...rest }) => rest);
 	}
 
 	it.each(["merge", "append", "overwrite"] as const)("mode=%s: deleting a matching file leaves the same placeholder with or without rules", (mode) => {

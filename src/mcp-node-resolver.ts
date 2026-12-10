@@ -1,4 +1,5 @@
 import { ApiItemState, UnitRef, View, ViewNode } from "./types";
+import { childrenOf, shownFieldsOf } from "./hierarchies";
 
 /**
  * PR-2.F1: the one piece of addressing logic every status tool shares (G7's own phrasing: "this
@@ -57,7 +58,7 @@ export function apiItemAddress(ownerId: string, itemId: string): string {
  * this MCP tool resolves applyTo-kind-exclusion identically to a click on the row's own dot in the
  * UI, rather than introducing a second, slightly different notion of "what kind is this row". */
 export function pseudoNodeForApiItem(item: ApiItemState): ViewNode {
-	return { id: item.id, type: "unit", children: [], explicitStatusId: item.explicitStatusId };
+	return { id: item.id, type: "unit", explicitStatusId: item.explicitStatusId };
 }
 
 /** The `ViewNode`-shaped object whose `explicitStatusId`/kind governance machinery should actually
@@ -109,7 +110,7 @@ export function visibleChildRows(nodes: ViewNode[], ancestors: McpAncestorChain,
 			continue;
 		}
 		const liftedAncestors: McpAncestorChain = [...ancestors, node];
-		for (const child of node.children) {
+		for (const child of childrenOf(node)) {
 			if (visibility.isUnresolvedOutside(child) || visibility.isHidden(child)) continue;
 			rows.push({ node: child, ancestors: liftedAncestors });
 		}
@@ -130,22 +131,23 @@ function walkView(view: View, visibility: McpRowVisibility): McpResolvedTarget[]
 		for (const { node, ancestors: rowAncestors } of visibleChildRows(nodes, ancestors, visibility)) {
 			out.push({ kind: "node", id: node.id, node, ancestors: rowAncestors });
 			const childAncestors: McpAncestorChain = [node, ...rowAncestors];
-			if (node.apiItemOrder) {
-				for (const itemId of node.apiItemOrder) {
-					const item = node.apiItemState?.[itemId];
+			const fields = shownFieldsOf(node);
+			if (fields.apiItemOrder) {
+				for (const itemId of fields.apiItemOrder) {
+					const item = fields.apiItemState?.[itemId];
 					if (!item) continue; // E7 fence: a stale order entry is skipped, never surfaced as a target
 					out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors });
 				}
-			} else if (node.apiItemState) {
+			} else if (fields.apiItemState) {
 				// Defensive fallback for a hand-built fixture/corrupt state with no `apiItemOrder` at
 				// all — every real write path keeps the two in sync, but this still makes every stored
 				// row addressable rather than silently invisible to these tools.
-				for (const itemId of Object.keys(node.apiItemState)) {
-					const item = node.apiItemState[itemId];
+				for (const itemId of Object.keys(fields.apiItemState)) {
+					const item = fields.apiItemState[itemId];
 					out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors });
 				}
 			}
-			visit(node.children, childAncestors);
+			visit(childrenOf(node), childAncestors);
 		}
 	};
 	visit(view.root, [view]);

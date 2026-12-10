@@ -5,6 +5,7 @@ import { unitRefKey, type ViewNode } from "../../src/types";
 import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, type SourcesRig } from "../sources-explorer-fixture";
 import { sourcesVaultPaths } from "../sources-vault";
 
+import { childrenOf } from "../../src/hierarchies";
 // PR-4 (G1, E5): the real explorer over `tests/fixtures/sources-vault/` and a fake Tephra answering over HTTP
 // (`tests/sources-explorer-fixture.ts` says what is real and what stands in). Everything a user does here goes
 // through the shipped row, header, menu and drop handlers; what is asserted is the DOM and the stored state.
@@ -41,7 +42,7 @@ function dragTo(row: HTMLElement, target: HTMLElement): void {
 }
 const bucketDrop = (r: SourcesRig) => r.h.panel().querySelector<HTMLElement>(".atlas-bucket .atlas-meta-children-inner")!;
 const bucketRowTexts = (r: SourcesRig) => [...r.h.panel().querySelectorAll(".atlas-bucket .atlas-row-text")].map((el) => el.textContent);
-const flatNodes = (nodes: ViewNode[]): ViewNode[] => nodes.flatMap((node) => [node, ...flatNodes(node.children ?? [])]);
+const flatNodes = (nodes: ViewNode[]): ViewNode[] => nodes.flatMap((node) => [node, ...flatNodes(childrenOf(node) ?? [])]);
 
 describe("GP1: the fixture vault's Inbox sections", () => {
 	it("the vault's Inbox first (its notes, nothing from Sources/), then [tephra] and [whoop] A-Z, each with its own top-level rows", async () => {

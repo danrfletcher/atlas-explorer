@@ -222,10 +222,10 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 
 		// No top-level key beyond what PR-2 already established (dismissedByView/dismissedGlobal/
 		// addedItems, defaulted here since the fixture predates them) and atlas-17 PR-2's
-		// hiddenModuleItems — PR-1.F2 adds none of its own.
+		// hiddenModuleItems — PR-1.F2 adds none of its own. Hierarchies per item PR-1 adds hierarchiesVersion.
 		const topLevelKeys = Object.keys(persisted).sort();
 		expect(topLevelKeys).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion"].sort()
 		);
 	});
 
@@ -274,7 +274,7 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 			expect(JSON.stringify(persisted[key]), key).toBe(JSON.stringify(fixture[key] ?? (key === "activeViewId" ? "" : [])));
 		}
 		expect(Object.keys(persisted).sort()).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion"].sort()
 		);
 	});
 });
@@ -343,6 +343,8 @@ describe("render log vs data.json", () => {
 				"dismissedGlobal",
 				"expandedModuleFolders",
 				"hiddenModuleItems",
+				// Hierarchies per item PR-1: the marker that stored views are in the hierarchies shape.
+				"hierarchiesVersion",
 				"manualPromotions",
 				"settings",
 				"statusSets",

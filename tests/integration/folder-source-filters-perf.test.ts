@@ -4,6 +4,7 @@ import { App as MockApp } from "../mocks/obsidian";
 import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig } from "../../src/types";
 
+import { childrenOf } from "../../src/hierarchies";
 /** E8: evaluating a large folder with a rule reads `metadataCache.getFileCache` only. No vault read
  * (`read`/`cachedRead`) may happen. There is deliberately no wall-clock threshold. */
 describe("E8: a large folder is evaluated from metadataCache only", () => {
@@ -38,7 +39,7 @@ describe("E8: a large folder is evaluated from metadataCache only", () => {
 		vm.setFolderSource(viewId, folder.id, source);
 		vm.onMetadataResolved();
 
-		const rows = vm.getViews()[0].root.find((n) => n.id === folder.id)!.children;
+		const rows = childrenOf(vm.getViews()[0].root.find((n) => n.id === folder.id)!);
 		expect(rows).toHaveLength(total / 2);
 		expect(lookups.mock.calls.length).toBeGreaterThanOrEqual(total);
 		expect(readSpy).not.toHaveBeenCalled();

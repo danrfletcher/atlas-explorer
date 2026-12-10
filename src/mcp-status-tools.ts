@@ -13,6 +13,7 @@ import { resolveOutsidePath } from "./folder-source-outside";
 import { StatusDefinition, StatusesManager } from "./statuses";
 import { ApiItemState, UnitRef, View, ViewNode } from "./types";
 import { ViewsManager } from "./views";
+import { childrenOf, shownFieldsOf, sourceFieldsOf } from "./hierarchies";
 
 /**
  * PR-2.F1: the read and status-write MCP tools built on top of PR-1.S1's HTTP/JSON-RPC scaffold —
@@ -107,7 +108,7 @@ function buildRowVisibility(ctx: McpStatusToolsContext, view: View): McpRowVisib
 		isUnresolvedOutside: (node) => {
 			if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 			const owner = viewsManager.getNode(view.id, node.folderSourceOwnerId);
-			if (owner?.folderSource?.location !== "outside") return false;
+			if (!owner || sourceFieldsOf(owner).folderSource?.location !== "outside") return false;
 			return !resolveOutsidePath(ctx.getFolderSourcePath(owner.id));
 		},
 	};
@@ -154,10 +155,11 @@ function summarizeNode(node: ViewNode, ancestors: McpAncestorChain, visibility: 
 	const governor = sm.findGoverningAncestor(ancestors, node);
 	const resolved = governor ? sm.resolveNodeStatus(ancestors, node) : null;
 	const childAncestors: McpAncestorChain = [node, ...ancestors];
-	const children = summarizeChildren(node.children, childAncestors, visibility, sm);
-	if (node.apiItemOrder) {
-		for (const itemId of node.apiItemOrder) {
-			const item = node.apiItemState?.[itemId];
+	const children = summarizeChildren(childrenOf(node), childAncestors, visibility, sm);
+	const fields = shownFieldsOf(node);
+	if (fields.apiItemOrder) {
+		for (const itemId of fields.apiItemOrder) {
+			const item = fields.apiItemState?.[itemId];
 			if (item) children.push(summarizeApiItem(item, node.id, childAncestors, sm));
 		}
 	}
@@ -214,7 +216,7 @@ export function createListNodesTool(ctx: McpStatusToolsContext): McpTool {
 				if (target.kind !== "node") {
 					throw new Error(`Node "${args.parentNodeId}" in view "${view.name}" is a placeholder row and has no children.`);
 				}
-				nodes = target.node.children;
+				nodes = childrenOf(target.node);
 				ancestors = [target.node, ...target.ancestors];
 			} else {
 				nodes = view.root;

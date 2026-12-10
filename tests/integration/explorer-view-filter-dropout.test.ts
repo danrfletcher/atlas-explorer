@@ -8,6 +8,7 @@ import { YamlFilterRule } from "../../src/folder-filter";
 import { DEFAULT_SETTINGS } from "../../src/settings";
 import { callRenderNodeList, makeFakeExplorer, makeStatusesManager, rowOrder } from "../unit/explorer-view-sort-truncate-helpers";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 /** PR-1.F2 integration, table-driven: mode (merge, append, overwrite) × cause (hidden at save,
 * live drop-out) × event (drop, re-match, Remove, mode switch). Each case runs the real `ViewsManager`
 * and the real `renderNodeList` pass, so the rendered rows come from the same state the explorer reads.
@@ -71,7 +72,7 @@ function source(mode: Mode, rules?: YamlFilterRule[]): FolderSourceConfig {
 function findNode(nodes: ViewNode[], id: string): ViewNode | undefined {
 	for (const node of nodes) {
 		if (node.id === id) return node;
-		const found = findNode(node.children, id);
+		const found = findNode(childrenOf(node), id);
 		if (found) return found;
 	}
 	return undefined;
@@ -97,8 +98,8 @@ function setup(mode: Mode, cause: Cause): Ctx {
 
 	const top = vm.getViews()[0].root;
 	const subjectPath = cause === "live-drop-out" ? "Jobs/acme.md" : "Jobs/beta.md";
-	const subjectId = top.find((n) => n.id === folder.id)!.children.find((c) => c.ref?.path === subjectPath)!.id;
-	const childId = top.find((n) => n.id === folder.id)!.children.find((c) => c.ref?.path === "Jobs/gamma.md")!.id;
+	const subjectId = childrenOf(top.find((n) => n.id === folder.id)!).find((c) => c.ref?.path === subjectPath)!.id;
+	const childId = childrenOf(top.find((n) => n.id === folder.id)!).find((c) => c.ref?.path === "Jobs/gamma.md")!.id;
 
 	const sm = makeStatusesManager();
 	const fake = makeFakeExplorer(sm, {
@@ -113,13 +114,13 @@ const folderOf = (c: Ctx): ViewNode => findNode(c.vm.getViews()[0].root, c.folde
 const nodeOf = (c: Ctx, id: string): ViewNode => findNode(c.vm.getViews()[0].root, id)!;
 const subjectOf = (c: Ctx): ViewNode => nodeOf(c, c.subjectId);
 const childOf = (c: Ctx): ViewNode => nodeOf(c, c.childId);
-const sourceOf = (c: Ctx): FolderSourceConfig => folderOf(c).folderSource!;
+const sourceOf = (c: Ctx): FolderSourceConfig => sourceFieldsOf(folderOf(c)).folderSource!;
 
 /** The rendered order of the folder's rows, the same list `renderNodeList` builds in the explorer, kept
 * to the subject and its child. The other top-level row (`beta` or `acme`) is not under test here. */
 async function rendered(c: Ctx): Promise<string[]> {
 	const container = document.createElement("div");
-	await callRenderNodeList(c.fake, folderOf(c).children, container, c.vm.getViews()[0] as View, 1, [folderOf(c)], undefined);
+	await callRenderNodeList(c.fake, childrenOf(folderOf(c)), container, c.vm.getViews()[0] as View, 1, [folderOf(c)], undefined);
 	return rowOrder(container).filter((id) => id === c.subjectId || id === c.childId);
 }
 
@@ -138,8 +139,8 @@ function snapshot(c: Ctx): { status: string | undefined; index: number; childIds
 	const subject = subjectOf(c);
 	return {
 		status: subject.explicitStatusId,
-		index: folderOf(c).children.indexOf(subject),
-		childIds: subject.children.map((child) => child.id),
+		index: childrenOf(folderOf(c)).indexOf(subject),
+		childIds: childrenOf(subject).map((child) => child.id),
 	};
 }
 
@@ -170,7 +171,7 @@ describe("G4/G5 — the drop, per mode and cause", () => {
 				// F4: filtering never writes removedRefs, and never clears the subject's status or nesting.
 				expect(sourceOf(c).removedRefs ?? []).toEqual([]);
 				expect(subjectOf(c).explicitStatusId).toBe("doing");
-				expect(subjectOf(c).children.map((x) => x.id)).toEqual([c.childId]);
+				expect(childrenOf(subjectOf(c)).map((x) => x.id)).toEqual([c.childId]);
 			});
 		}
 	}
@@ -178,7 +179,7 @@ describe("G4/G5 — the drop, per mode and cause", () => {
 	it("E6: a merge filtered-out row keeps its child nested under it", () => {
 		const c = setup("merge", "live-drop-out");
 		drop(c, "merge", "live-drop-out");
-		expect(subjectOf(c).children.map((x) => x.id)).toEqual([c.childId]);
+		expect(childrenOf(subjectOf(c)).map((x) => x.id)).toEqual([c.childId]);
 	});
 
 	it("append: a live drop-out is unchanged, and a new non-matching file is never added", async () => {
@@ -188,7 +189,7 @@ describe("G4/G5 — the drop, per mode and cause", () => {
 		c.cache.set("Jobs/delta.md", { frontmatter: { status: "done" } });
 		c.vm.refreshFolderSource(c.viewId, c.folderId);
 		c.vm.onMetadataResolved();
-		expect(folderOf(c).children.map((x) => x.ref?.path)).not.toContain("Jobs/delta.md");
+		expect(childrenOf(folderOf(c)).map((x) => x.ref?.path)).not.toContain("Jobs/delta.md");
 		await expectRendered(c, "S");
 	});
 });
@@ -217,7 +218,7 @@ describe("G7 — Remove on a filtered-out row lifts its children, writes no remo
 		const c = setup("merge", "live-drop-out");
 		drop(c, "merge", "live-drop-out");
 		c.vm.unplaceNode(c.viewId, c.subjectId);
-		expect(folderOf(c).children.map((x) => x.id)).toContain(c.childId);
+		expect(childrenOf(folderOf(c)).map((x) => x.id)).toContain(c.childId);
 		expect(findNode(c.vm.getViews()[0].root, c.subjectId)).toBeUndefined();
 		expect(sourceOf(c).removedRefs ?? []).toEqual([]);
 		await expectRendered(c, "C");
@@ -228,7 +229,7 @@ describe("G7 — Remove on a filtered-out row lifts its children, writes no remo
 		drop(c, "merge", "live-drop-out");
 		c.vm.unplaceNode(c.viewId, c.subjectId);
 		c.vm.refreshFolderSource(c.viewId, c.folderId);
-		expect(folderOf(c).children.map((x) => x.ref?.path)).not.toContain("Jobs/acme.md");
+		expect(childrenOf(folderOf(c)).map((x) => x.ref?.path)).not.toContain("Jobs/acme.md");
 	});
 
 	it("merge × live-drop-out: once it matches again, the next refresh returns it as a fresh row at the end", () => {
@@ -237,10 +238,10 @@ describe("G7 — Remove on a filtered-out row lifts its children, writes no remo
 		c.vm.unplaceNode(c.viewId, c.subjectId);
 		c.cache.set(c.subjectPath, { frontmatter: { status: "active" } });
 		c.vm.refreshFolderSource(c.viewId, c.folderId);
-		const last = folderOf(c).children[folderOf(c).children.length - 1];
+		const last = childrenOf(folderOf(c))[childrenOf(folderOf(c)).length - 1];
 		expect(last.ref?.path).toBe(c.subjectPath);
 		expect(last.explicitStatusId).toBeUndefined();
-		expect(last.children).toEqual([]);
+		expect(childrenOf(last)).toEqual([]);
 	});
 });
 

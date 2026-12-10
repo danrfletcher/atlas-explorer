@@ -3,6 +3,7 @@ import type { App } from "obsidian";
 import { ViewsManager } from "../../src/views";
 import { createEmptyView, FolderSourceConfig, ViewNode, View } from "../../src/types";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
 /** `sanitizeFolderSource` is private: it runs on every `data.json` load through the `ViewsManager`
  * constructor, which is the path these cases must hold on. */
 function loadFolderSource(folderSource: unknown): FolderSourceConfig | undefined {
@@ -10,7 +11,7 @@ function loadFolderSource(folderSource: unknown): FolderSourceConfig | undefined
 	const node = { id: "n1", type: "meta", label: "Job search", children: [], folderSource } as unknown as ViewNode;
 	view.root.push(node);
 	const vm = new ViewsManager({} as App, [view], "v1", () => {});
-	return vm.getViews()[0].root[0].folderSource;
+	return sourceFieldsOf(vm.getViews()[0].root[0]).folderSource;
 }
 
 function folderSourceWith(filters: unknown): FolderSourceConfig {
@@ -125,22 +126,22 @@ describe("duplicateNode — filters", () => {
 		const { vm, viewId, nodeId } = setup();
 		const clone = vm.duplicateNode(viewId, nodeId)!;
 		const original = vm.getViews()[0].root[0];
-		expect(clone.folderSource?.filters).toEqual(original.folderSource?.filters);
-		expect(clone.folderSource?.filters?.files?.yaml?.rules[0]).not.toBe(original.folderSource?.filters?.files?.yaml?.rules[0]);
+		expect(sourceFieldsOf(clone).folderSource?.filters).toEqual(sourceFieldsOf(original).folderSource?.filters);
+		expect(sourceFieldsOf(clone).folderSource?.filters?.files?.yaml?.rules[0]).not.toBe(sourceFieldsOf(original).folderSource?.filters?.files?.yaml?.rules[0]);
 
-		clone.folderSource!.filters!.files!.yaml!.rules[0].value = "done";
-		clone.folderSource!.filters!.files!.yaml!.rules.push({ key: "extra", value: "x" });
+		sourceFieldsOf(clone).folderSource!.filters!.files!.yaml!.rules[0].value = "done";
+		sourceFieldsOf(clone).folderSource!.filters!.files!.yaml!.rules.push({ key: "extra", value: "x" });
 
-		expect(original.folderSource?.filters).toEqual({ files: { yaml: { rules: [{ key: "status", value: "active" }] } } });
+		expect(sourceFieldsOf(original).folderSource?.filters).toEqual({ files: { yaml: { rules: [{ key: "status", value: "active" }] } } });
 	});
 
 	it("does not share the removedRefs list with the original", () => {
 		const { vm, viewId, nodeId } = setup();
 		const original = vm.getViews()[0].root[0];
-		original.folderSource!.removedRefs = ["file:Jobs/a.md"];
+		sourceFieldsOf(original).folderSource!.removedRefs = ["file:Jobs/a.md"];
 		const clone = vm.duplicateNode(viewId, nodeId)!;
-		clone.folderSource!.removedRefs!.push("file:Jobs/b.md");
-		expect(original.folderSource!.removedRefs).toEqual(["file:Jobs/a.md"]);
+		sourceFieldsOf(clone).folderSource!.removedRefs!.push("file:Jobs/b.md");
+		expect(sourceFieldsOf(original).folderSource!.removedRefs).toEqual(["file:Jobs/a.md"]);
 	});
 });
 
@@ -156,7 +157,7 @@ describe("filters persist through data.json load and save", () => {
 
 		const saved = JSON.parse(JSON.stringify(vm.getViews()));
 		const reloaded = new ViewsManager({} as App, saved, "v1", () => {});
-		const reloadedSource = reloaded.getViews()[0].root[0].folderSource;
+		const reloadedSource = sourceFieldsOf(reloaded.getViews()[0].root[0]).folderSource;
 		expect(reloadedSource?.filters).toEqual(source.filters);
 	});
 });

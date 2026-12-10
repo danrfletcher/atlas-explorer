@@ -4,6 +4,7 @@ import { App as MockApp } from "../mocks/obsidian";
 import { ViewsManager } from "../../src/views";
 import { ViewNode } from "../../src/types";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 /** PR-2.F1's "known risk" (decided by code reading, pinned here by actually driving the real
  * reconcile/delete paths): a source refresh must never drop a manual child nested under a child of
  * an Inside-Vault Folder source, since that's exactly the shape "Add under…" (once PR-2.F2/PR-3.F1-F3
@@ -15,7 +16,7 @@ import { ViewNode } from "../../src/types";
 function findNode(nodes: ViewNode[], predicate: (n: ViewNode) => boolean): ViewNode | null {
 	for (const node of nodes) {
 		if (predicate(node)) return node;
-		const found = findNode(node.children, predicate);
+		const found = findNode(childrenOf(node), predicate);
 		if (found) return found;
 	}
 	return null;
@@ -48,24 +49,24 @@ describe("PR-2.F1 known risk — a source refresh keeps a manual child added und
 		const manualFolder = vm.addMetaFolder(view.id, managedAId, "Manual folder")!;
 
 		const managedANode = () => findNode(vm.getViews()[0].root, (n) => n.id === managedAId)!;
-		expect(managedANode().children.map((c) => c.id).sort()).toEqual(
-			[manualFolder.id, managedANode().children.find((c) => c.ref?.path === "Manual.md")!.id].sort()
+		expect(childrenOf(managedANode()).map((c) => c.id).sort()).toEqual(
+			[manualFolder.id, childrenOf(managedANode()).find((c) => c.ref?.path === "Manual.md")!.id].sort()
 		);
 
 		// Refresh #1: a file is added to the folder.
 		app.vault.seedFile("Projects/c.md");
-		vm.refreshFolderSource(view.id, vm.getViews()[0].root.find((n) => n.folderSource)!.id);
-		expect(managedANode().children).toHaveLength(2);
-		expect(managedANode().children.some((c) => c.id === manualFolder.id)).toBe(true);
-		expect(managedANode().children.some((c) => c.ref?.path === "Manual.md")).toBe(true);
+		vm.refreshFolderSource(view.id, vm.getViews()[0].root.find((n) => sourceFieldsOf(n).folderSource)!.id);
+		expect(childrenOf(managedANode())).toHaveLength(2);
+		expect(childrenOf(managedANode()).some((c) => c.id === manualFolder.id)).toBe(true);
+		expect(childrenOf(managedANode()).some((c) => c.ref?.path === "Manual.md")).toBe(true);
 
 		// Refresh #2: a (different) file is removed from the folder.
 		const b = app.vault.getAbstractFileByPath("Projects/b.md")!;
 		void app.vault.delete(b as never);
-		vm.refreshFolderSource(view.id, vm.getViews()[0].root.find((n) => n.folderSource)!.id);
-		expect(managedANode().children).toHaveLength(2);
-		expect(managedANode().children.some((c) => c.id === manualFolder.id)).toBe(true);
-		expect(managedANode().children.some((c) => c.ref?.path === "Manual.md")).toBe(true);
+		vm.refreshFolderSource(view.id, vm.getViews()[0].root.find((n) => sourceFieldsOf(n).folderSource)!.id);
+		expect(childrenOf(managedANode())).toHaveLength(2);
+		expect(childrenOf(managedANode()).some((c) => c.id === manualFolder.id)).toBe(true);
+		expect(childrenOf(managedANode()).some((c) => c.ref?.path === "Manual.md")).toBe(true);
 	});
 
 	it("deleting the managed row's own file lifts its children instead of dropping them", () => {
@@ -80,9 +81,9 @@ describe("PR-2.F1 known risk — a source refresh keeps a manual child added und
 		const root = vm.getViews()[0].root;
 		expect(findNode(root, (n) => n.id === managedAId), "the managed row itself is gone, not left behind").toBeNull();
 
-		const owner = root.find((n) => n.folderSource)!;
-		const liftedIds = owner.children.map((c) => c.id);
+		const owner = root.find((n) => sourceFieldsOf(n).folderSource)!;
+		const liftedIds = childrenOf(owner).map((c) => c.id);
 		expect(liftedIds).toContain(manualFolder.id);
-		expect(owner.children.some((c) => c.ref?.path === "Manual.md")).toBe(true);
+		expect(childrenOf(owner).some((c) => c.ref?.path === "Manual.md")).toBe(true);
 	});
 });

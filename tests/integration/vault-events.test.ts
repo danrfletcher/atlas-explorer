@@ -20,6 +20,8 @@ import type { TephraSource } from "../../src/tephra-client";
 import type { TephraSnapshot } from "../../src/tephra-connection";
 import { indexLikeObsidian, wirePluginVaultEvents } from "../sources-plugin-wiring";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 function item(overrides: Partial<ApiItemState> & { id: string }): ApiItemState {
 	return { label: overrides.id, kind: PLACEHOLDER_ROW_KIND, ...overrides };
 }
@@ -34,20 +36,20 @@ describe("G27 — onVaultDelete integration: clearing noteRef across a realistic
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = {
+		ensureSourceFields(node, "api").apiItemState = {
 			"1": item({ id: "1", label: "One", noteRef: { kind: "file", path: "Note.md" } }),
 			"2": item({ id: "2", label: "Two", explicitStatusId: "done" }),
 		};
-		node.apiItemOrder = ["1", "2"];
-		node.apiCache = { fetchedAt: 1, ok: true, error: null, rows: [], skippedCount: 0, truncated: false };
+		ensureSourceFields(node, "api").apiItemOrder = ["1", "2"];
+		ensureSourceFields(node, "api").apiCache = { fetchedAt: 1, ok: true, error: null, rows: [], skippedCount: 0, truncated: false };
 
 		vm.onVaultDelete("Note.md");
 
 		const result = vm.getNode(view.id, folder.id)!;
-		expect(result.apiItemState!["1"].noteRef).toBeUndefined();
-		expect(result.apiItemState!["1"].label).toBe("One");
-		expect(result.apiItemState!["2"]).toEqual(item({ id: "2", label: "Two", explicitStatusId: "done" }));
-		expect(result.apiCache).toEqual({ fetchedAt: 1, ok: true, error: null, rows: [], skippedCount: 0, truncated: false });
+		expect(sourceFieldsOf(result).apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(result).apiItemState!["1"].label).toBe("One");
+		expect(sourceFieldsOf(result).apiItemState!["2"]).toEqual(item({ id: "2", label: "Two", explicitStatusId: "done" }));
+		expect(sourceFieldsOf(result).apiCache).toEqual({ fetchedAt: 1, ok: true, error: null, rows: [], skippedCount: 0, truncated: false });
 	});
 
 	it("a rename followed by a stale delete at the old path leaves the already-rewritten noteRef untouched", () => {
@@ -55,15 +57,15 @@ describe("G27 — onVaultDelete integration: clearing noteRef across a realistic
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": item({ id: "1", noteRef: { kind: "file", path: "Old.md" } }) };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": item({ id: "1", noteRef: { kind: "file", path: "Old.md" } }) };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		// Rename fires first (e.g. a move), rewriting the live reference away from "Old.md" before a
 		// delete event for the old path "Old.md" (e.g. from a watcher that queued both) is processed.
 		vm.onVaultRename("Old.md", "New.md");
 		vm.onVaultDelete("Old.md");
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "New.md" });
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "New.md" });
 	});
 
 	it("sequencing: onVaultDelete for an unrelated path never interferes with onVaultRename's own exact/prefix rewriting", () => {
@@ -71,18 +73,18 @@ describe("G27 — onVaultDelete integration: clearing noteRef across a realistic
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = {
+		ensureSourceFields(node, "api").apiItemState = {
 			"1": item({ id: "1", noteRef: { kind: "file", path: "Pool/Old.md" } }),
 			"2": item({ id: "2", noteRef: { kind: "file", path: "Unrelated.md" } }),
 		};
-		node.apiItemOrder = ["1", "2"];
+		ensureSourceFields(node, "api").apiItemOrder = ["1", "2"];
 
 		vm.onVaultDelete("Totally/Different.md");
 		vm.onVaultRename("Pool", "Renamed pool");
 
 		const result = vm.getNode(view.id, folder.id)!;
-		expect(result.apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Renamed pool/Old.md" });
-		expect(result.apiItemState!["2"].noteRef).toEqual({ kind: "file", path: "Unrelated.md" });
+		expect(sourceFieldsOf(result).apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Renamed pool/Old.md" });
+		expect(sourceFieldsOf(result).apiItemState!["2"].noteRef).toEqual({ kind: "file", path: "Unrelated.md" });
 	});
 
 	it("G26 + G28 sequencing: Remove attachment then Remove leaves no trace of the row", () => {
@@ -90,15 +92,15 @@ describe("G27 — onVaultDelete integration: clearing noteRef across a realistic
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": item({ id: "1", notFound: true, noteRef: { kind: "file", path: "Note.md" } }) };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": item({ id: "1", notFound: true, noteRef: { kind: "file", path: "Note.md" } }) };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		vm.clearApiItemNoteRef(view.id, folder.id, "1");
-		expect(vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef).toBeUndefined();
 
 		vm.removeApiItem(view.id, folder.id, "1");
-		expect(vm.getNode(view.id, folder.id)!.apiItemState).toEqual({});
-		expect(vm.getNode(view.id, folder.id)!.apiItemOrder).toEqual([]);
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState).toEqual({});
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemOrder).toEqual([]);
 	});
 
 	it("G26 then G28 in the other order: Remove already deletes the entry, so a later Remove attachment on the same id is a no-op", () => {
@@ -106,13 +108,13 @@ describe("G27 — onVaultDelete integration: clearing noteRef across a realistic
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": item({ id: "1", notFound: true, noteRef: { kind: "file", path: "Note.md" } }) };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": item({ id: "1", notFound: true, noteRef: { kind: "file", path: "Note.md" } }) };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		vm.removeApiItem(view.id, folder.id, "1");
 		vm.clearApiItemNoteRef(view.id, folder.id, "1");
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState).toEqual({});
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState).toEqual({});
 	});
 });
 
@@ -212,7 +214,7 @@ describe("Atlas #13 PR-1 — vault events repaint a placed non-unit file's row",
 		expect(JSON.stringify(w.views.getViews())).toBe(expected);
 		const node = w.views.getNode("actionable", "resp")!;
 		expect(node.id).toBe("resp");
-		expect(w.views.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["resp"]);
+		expect(childrenOf(w.views.getViews()[0].root[0]).map((n) => n.id)).toEqual(["resp"]);
 		expect(w.unitIndex.getUnits().some((u) => u.path === MOVED)).toBe(false); // still no promotion made
 		expect(w.persisted.length).toBeGreaterThan(0); // the existing rewrite saves, as before
 	});
@@ -446,9 +448,9 @@ describe("PR-5 (G5, R3-4) — the deletes Atlas causes while removing a source",
 		const holder = views.addMetaFolder(view.id, null, "Holder")!;
 		const paths = ["Notes/Idea.md", ...sources.flatMap((s) => s.files.map((f) => `Sources/${s.name}/${f}`))];
 		const holderNode = views.getNode(view.id, holder.id)!;
-		holderNode.apiItemState = Object.fromEntries(paths.map((path, i) => [String(i), { id: String(i), label: path, kind: "placeholder", noteRef: { kind: "file", path } } as never]));
-		holderNode.apiItemOrder = paths.map((_, i) => String(i));
-		const noteRefs = () => Object.fromEntries(paths.map((path, i) => [path, holderNode.apiItemState![String(i)].noteRef?.path]));
+		ensureSourceFields(holderNode, "api").apiItemState = Object.fromEntries(paths.map((path, i) => [String(i), { id: String(i), label: path, kind: "placeholder", noteRef: { kind: "file", path } } as never]));
+		ensureSourceFields(holderNode, "api").apiItemOrder = paths.map((_, i) => String(i));
+		const noteRefs = () => Object.fromEntries(paths.map((path, i) => [path, sourceFieldsOf(holderNode).apiItemState![String(i)].noteRef?.path]));
 		const noteRefsBefore = noteRefs();
 		const viewsBefore = JSON.stringify(views.getViews());
 

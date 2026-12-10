@@ -8,6 +8,7 @@ import { UnitRef, View, ViewNode } from "../../src/types";
 import { CreateFromMetaDeps } from "../../src/create-from-meta";
 import { seedRoot } from "../helpers";
 
+import { childrenOf } from "../../src/hierarchies";
 /** The `atlas-pr4` fixture vault (root-level unless stated). */
 export const ROOT_FILES = ["Existing.md", "MixedCase.md", "Reading list.md", "Report.pdf", "Ärger.md"];
 export const ROOT_FOLDERS = ["Existing Folder", "Archive", "Sub", "_pool"];
@@ -153,13 +154,13 @@ function allFolders(app: App): string[] {
 export function walk(nodes: ViewNode[], visit: (n: ViewNode) => void): void {
 	for (const n of nodes) {
 		visit(n);
-		walk(n.children, visit);
+		walk(childrenOf(n), visit);
 	}
 }
 
 /** Everything under a node, as ids in order (stands in for "the same children"). */
 export const subtreeIds = (n: ViewNode): string[] => {
 	const out: string[] = [];
-	walk(n.children, (c) => out.push(c.id));
+	walk(childrenOf(n), (c) => out.push(c.id));
 	return out;
 };

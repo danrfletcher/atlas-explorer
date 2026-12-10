@@ -1,5 +1,6 @@
 import { Menu } from "obsidian";
 import { View, ViewNode } from "./types";
+import { hasSource, sourceFieldsOf } from "./hierarchies";
 
 /** PR-2.F1 (G7): what "Add under…" can create, in menu order. Distinct from create-and-nest's/
  * create-from-meta's `CreateKind` (block/file/module only): Add under also offers Folder — a
@@ -42,7 +43,7 @@ export interface AddUnderRowState {
 function isOutsideManagedUnit(deps: CanAddUnderDeps, viewId: string, node: ViewNode): boolean {
 	if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 	const owner = deps.getNode(viewId, node.folderSourceOwnerId);
-	return owner?.folderSource?.location === "outside";
+	return owner !== null && owner !== undefined && sourceFieldsOf(owner).folderSource?.location === "outside";
 }
 
 /** The one eligibility rule for "Add under…" (G6/G7/E8). Both `showUnitMenu` and
@@ -54,7 +55,7 @@ function isOutsideManagedUnit(deps: CanAddUnderDeps, viewId: string, node: ViewN
  * nested under an Outside-Vault source — stays eligible. */
 export function canAddUnder(deps: CanAddUnderDeps, viewId: string, node: ViewNode, rowState: AddUnderRowState = {}): boolean {
 	if (rowState.missing || rowState.filteredOut) return false;
-	if (node.apiSource || node.csvSource || node.markdownTableSource || node.folderSource) return false;
+	if (hasSource(node)) return false;
 	if (isOutsideManagedUnit(deps, viewId, node)) return false;
 	return true;
 }

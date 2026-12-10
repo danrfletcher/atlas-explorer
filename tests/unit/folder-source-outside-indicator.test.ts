@@ -11,8 +11,10 @@ import { meta } from "../integration/create-from-meta-fixtures";
 import { App } from "obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 /** Mirrors exactly what `renderNode` computes for the explorer row's dot class (`src/explorer-view.ts`,
- * the `node.folderSource?.location === "outside"` block) — kept as its own tiny helper here rather than
+ * the `sourceFieldsOf(node).folderSource?.location === "outside"` block) — kept as its own tiny helper here rather than
  * duplicating a full `renderNode` DOM harness, since the dot's entire contract is "this one boolean,
  * recomputed fresh". */
 function dotClassFor(outsidePath: string): "green" | "red" {
@@ -24,7 +26,7 @@ const proto = AtlasExplorerView.prototype as unknown as Record<string, (...args:
 function folderMeta(id: string, folderSource: Partial<ViewNode["folderSource"]> & { location: "inside" | "outside" }, children: ViewNode[] = []): ViewNode {
 	const node = meta(id, "Folder");
 	node.children = children;
-	node.folderSource = {
+	ensureSourceFields(node, "folder").folderSource = {
 		path: "",
 		showFiles: true,
 		showFolders: true,
@@ -156,7 +158,7 @@ describe("G11/F10 — no-background-timer rule (indicator-adjacent spot check; f
 
 	it("the indicator-rendering code in explorer-view.ts's renderNode has no timer/poll construct", () => {
 		const src = read("src/explorer-view.ts");
-		const start = src.indexOf('if (node.folderSource?.location === "outside") {');
+		const start = src.indexOf('if (sourceFieldsOf(node).folderSource?.location === "outside") {');
 		expect(start).toBeGreaterThanOrEqual(0);
 		const end = src.indexOf("\n\t\t\t}", start);
 		expect(end).toBeGreaterThan(start);
@@ -221,7 +223,7 @@ describe("PR-1 E-c — an Outside-Vault source on a unit resolves its path from 
 
 	function unitWithOutside(id: string): ViewNode {
 		const node: ViewNode = { id, type: "unit", ref: { kind: "file", path: "Linear.md" }, children: [] };
-		node.folderSource = { location: "outside", path: "", showFiles: true, showFolders: false, refreshOnViewLoad: false };
+		ensureSourceFields(node, "folder").folderSource = { location: "outside", path: "", showFiles: true, showFolders: false, refreshOnViewLoad: false };
 		return node;
 	}
 
@@ -229,7 +231,7 @@ describe("PR-1 E-c — an Outside-Vault source on a unit resolves its path from 
 	// and a `folderSourcePathStore` standing in for the device-local store under test.
 	function bindRef(view: View, store: Record<string, string>, refreshFolderSource = vi.fn()): Record<string, unknown> {
 		const nodeIndex = new Map<string, ViewNode>();
-		const walk = (ns: ViewNode[]) => ns.forEach((n) => (nodeIndex.set(n.id, n), walk(n.children)));
+		const walk = (ns: ViewNode[]) => ns.forEach((n) => (nodeIndex.set(n.id, n), walk(childrenOf(n))));
 		walk(view.root);
 		return {
 			plugin: {
@@ -279,7 +281,7 @@ describe("PR-1 E-c — an Outside-Vault source on a unit resolves its path from 
 
 		vm.refreshFolderSource(view.id, unit.id, dir);
 
-		const managed = vm.getNode(view.id, unit.id)!.children;
+		const managed = childrenOf(vm.getNode(view.id, unit.id)!);
 		expect(managed).toHaveLength(2);
 		expect(managed.every((c) => c.folderSourceManaged && c.folderSourceOwnerId === unit.id)).toBe(true);
 	});

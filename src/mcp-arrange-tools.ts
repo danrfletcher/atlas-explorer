@@ -5,6 +5,7 @@ import { resolveViewForWrite, vaultIdentity, viewIdentity } from "./mcp-status-t
 import { UnitIndex } from "./unit-index";
 import { UnitRef, View, ViewNode, nodeHoldsLiveDataSource, unitRefsEqual, unitToRef } from "./types";
 import { ViewsManager } from "./views";
+import { childrenOf as shownChildrenOf, flatChildren } from "./hierarchies";
 
 /**
  * PR-3.F1: the five arranging MCP tools — `add_node`, `move_node`, `remove_node`, `create_folder`,
@@ -257,7 +258,8 @@ function ensurePlaceableUnit(ctx: McpArrangeToolsContext, file: TAbstractFile, r
  * *actual* post-move position (R7 review), never to mutate. */
 function childrenOf(viewsManager: ViewsManager, view: View, parentId: string | null): ViewNode[] {
 	if (parentId === null) return view.root;
-	return viewsManager.getNode(view.id, parentId)?.children ?? view.root;
+	const parent = viewsManager.getNode(view.id, parentId);
+	return parent ? shownChildrenOf(parent) : view.root;
 }
 
 const PARENT_NODE_ID_SCHEMA = { type: ["string", "null"] } as const;
@@ -425,7 +427,7 @@ export function createRemoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			if (!node) {
 				throw new McpArrangeNodeNotFoundError(`remove_node: no node with id "${nodeId}" was found in view "${view.name}".`);
 			}
-			const directChildIds = node.children.map((c) => c.id);
+			const directChildIds = flatChildren(node).map((c) => c.id);
 			const sourceRemoved = nodeHoldsLiveDataSource(node);
 			if (sourceRemoved) ctx.forgetDeviceLocalSourceState(nodeId);
 

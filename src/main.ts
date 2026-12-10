@@ -54,6 +54,8 @@ import { openNodeWebSocket } from "./tephra-socket-node";
 import { registerBrokenSourceLinkHover } from "./source-link-hover";
 import { registerSourceLinkFallbackPostProcessor, sourceLinkLivePreviewPlugin } from "./source-link-fallback";
 import { ViewsManager } from "./views";
+import { HIERARCHIES_VERSION } from "./hierarchies";
+import { backupDataFile, migrateHierarchies, needsHierarchyMigration } from "./hierarchy-migration";
 import { FolderLiveRefresh } from "./folder-live-refresh";
 import { parentFolderPath } from "./folder-source";
 import { ATLAS_VIEW_TYPE, AtlasExplorerView, refreshExplorersOnTephraChange } from "./explorer-view";
@@ -110,6 +112,10 @@ interface AtlasData {
 	/** PR-2 (G2): module path -> vault paths of items hidden inside that module's Module Contents
 	 * modal. Absent in a `data.json` written before this existed (read as nothing hidden). */
 	hiddenModuleItems: Record<string, string[]>;
+	/** Hierarchies per item (PR-1): set once the stored views are in the hierarchies shape. Absent on a
+	 * `data.json` written before the upgrade, and left absent when the upgrade could not run (its backup
+	 * could not be written), so the next load tries again. */
+	hierarchiesVersion?: number;
 }
 
 export default class AtlasPlugin extends Plugin {
@@ -196,7 +202,10 @@ export default class AtlasPlugin extends Plugin {
 	renderLog: RenderLog;
 
 	async onload() {
-		const data = (await this.loadData()) as AtlasData | null;
+		const loaded = (await this.loadData()) as AtlasData | null;
+		const upgrade = await this.upgradeToHierarchies(loaded);
+		const data = upgrade.data;
+		this.hierarchiesVersion = upgrade.version;
 		this.loadFromData(data);
 		this.seedPromotedRoots(); // R5: before the index, the resolver and the Inbox read them
 		this.renderLog = new RenderLog(this.app.vault.adapter, `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/${RENDER_LOG_FILE}`);
@@ -232,6 +241,9 @@ export default class AtlasPlugin extends Plugin {
 			data?.colorPalette ?? [...DEFAULT_COLOR_PALETTE],
 			() => this.persistDebounced()
 		);
+		// A structural conversion is saved at once, not through the 500 ms debounce, so a quick reload
+		// cannot lose it (the backup is already in place at this point).
+		if (upgrade.migrated) await this.flushSave();
 		this.graduation = new GraduationController({
 			vault: this.app.vault,
 			fileManager: this.app.fileManager,
@@ -974,6 +986,35 @@ export default class AtlasPlugin extends Plugin {
 		return this.tephraController?.getConnection() ?? null;
 	}
 
+	/** Hierarchies per item (PR-1): the version key `persistNow` writes. Undefined while the stored data is
+	 * still in the old shape because the upgrade could not run. */
+	private hierarchiesVersion: number | undefined;
+
+	/** The one-time upgrade of stored views to hierarchies. The previous `data.json` is written to a backup
+	 * file in the plugin folder first, through the vault adapter; when that write fails the upgrade does
+	 * not run and the old data stays loaded (and is saved in its old shape, without the version key). It
+	 * never writes to a note or any other vault file. */
+	private async upgradeToHierarchies(loaded: AtlasData | null): Promise<{ data: AtlasData | null; version: number | undefined; migrated: boolean }> {
+		if (!needsHierarchyMigration(loaded)) {
+			// Nothing stored yet (a fresh install) starts in the new shape; stored data with the key keeps it.
+			const stored = (loaded as { hierarchiesVersion?: unknown } | null)?.hierarchiesVersion;
+			return { data: loaded, version: typeof stored === "number" ? stored : HIERARCHIES_VERSION, migrated: false };
+		}
+		const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+		const backedUp = await backupDataFile(this.app.vault.adapter, dir);
+		if (!backedUp) {
+			new Notice("Atlas could not back up its data, so it did not upgrade it. Your data is unchanged.", 10_000);
+			return { data: loaded, version: undefined, migrated: false };
+		}
+		try {
+			const result = migrateHierarchies(loaded);
+			return { data: result.data as AtlasData, version: HIERARCHIES_VERSION, migrated: result.migrated };
+		} catch (err) {
+			console.error("[Atlas] Upgrading to hierarchies failed; the old data stays loaded.", err);
+			return { data: loaded, version: undefined, migrated: false };
+		}
+	}
+
 	/** Saves right away and drops any pending debounced save: for changes that must survive an immediate reload. */
 	async flushSave(): Promise<void> {
 		this.persistDebounced.cancel();
@@ -993,6 +1034,7 @@ export default class AtlasPlugin extends Plugin {
 			dismissedGlobal: this.unitIndex.getDismissedGlobal(),
 			addedItems: this.unitIndex.getAddedItems(),
 			hiddenModuleItems: this.unitIndex.getHiddenModuleItems(),
+			hierarchiesVersion: this.hierarchiesVersion,
 		} satisfies AtlasData);
 	}
 

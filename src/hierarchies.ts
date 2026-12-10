@@ -1,0 +1,392 @@
+import type { Hierarchy, HierarchyDepth, HierarchyType, SourceFields, ViewNode } from "./types";
+
+/**
+ * The one module that knows how a row stores its children (PR-1 of "Hierarchies per item").
+ *
+ * A row holds a list of hierarchies (`ViewNode.hierarchies`), each with its own child list and, for a
+ * data-source hierarchy, the source's config, cache and per-row state. Everything else in the plugin
+ * reads and writes a row's children, and its data-source fields, through the functions here, so a later
+ * change to the stored shape touches this file and `hierarchy-migration.ts` only. The static scan in
+ * `tests/unit/hierarchy-readers.test.ts` fails on a direct read outside this module.
+ *
+ * Two kinds of "which list" exist, and callers must pick the right one:
+ *  - the SHOWN hierarchy (`childrenOf`, `mutableChildren`, `shownFieldsOf`): what the row displays and
+ *    where a hand placement lands. Rendering and placement use it.
+ *  - EVERY hierarchy (`hierarchyListOf`, `allChildLists`): every stored child list of the row, shown or
+ *    not. Tree walks that must not miss a row (ref rewrites, "is this unit placed", managed-row
+ *    reconciliation, removal) use these, so a row in a hierarchy that is not currently shown still counts.
+ *
+ * Legacy tolerance: a row that still has the pre-hierarchies shape (an own `children` array and the
+ * source fields on the row itself, no `hierarchies`) is read and written in place, as one implicit
+ * hierarchy. `migrateHierarchies` converts stored data on load, so real data is never in that shape
+ * afterwards, with one exception: if the one-time backup cannot be written the migration is skipped and
+ * the old data stays loaded in the old shape (and keeps being saved in it, without the version key).
+ * Callers handed hand-built rows in the old shape (older tests) work for the same reason.
+ */
+
+export const HIERARCHIES_VERSION = 1;
+
+export const META_HIERARCHY_NAME = "Meta";
+
+/** The display name a data-source hierarchy gets, after its type. */
+export const SOURCE_HIERARCHY_NAMES: Record<Exclude<HierarchyType, "meta" | "disk">, string> = {
+	folder: "Folder",
+	api: "API",
+	"markdown-table": "Markdown Table",
+	csv: "CSV",
+};
+
+/** A child list and the source fields stored next to it: a `Hierarchy`, or a legacy row itself. */
+export interface HierarchyLike extends SourceFields {
+	children: ViewNode[];
+}
+
+type LegacyShaped = { children?: unknown } & SourceFields;
+
+const EMPTY_CHILDREN: readonly ViewNode[] = Object.freeze([]) as readonly ViewNode[];
+
+function generateHierarchyId(): string {
+	return `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function isLegacy(node: ViewNode): boolean {
+	return !node.hierarchies && Array.isArray((node as LegacyShaped).children);
+}
+
+/** The row in its pre-hierarchies shape, as one implicit hierarchy. */
+function legacyHolder(node: ViewNode): HierarchyLike {
+	return node as unknown as HierarchyLike;
+}
+
+export function isSourceType(type: HierarchyType): type is "folder" | "api" | "markdown-table" | "csv" {
+	return type === "folder" || type === "api" || type === "markdown-table" || type === "csv";
+}
+
+/** The type a source config on `fields` makes its hierarchy, by the precedence the load sanitiser uses
+ * (folder, then api, then csv, then markdown table). `undefined` when none is set. */
+export function sourceTypeOf(fields: SourceFields): "folder" | "api" | "markdown-table" | "csv" | undefined {
+	if (fields.folderSource) return "folder";
+	if (fields.apiSource) return "api";
+	if (fields.csvSource) return "csv";
+	if (fields.markdownTableSource) return "markdown-table";
+	return undefined;
+}
+
+/** Every hierarchy a row stores (a legacy row counts as one implicit hierarchy). */
+export function hierarchyListOf(node: ViewNode): HierarchyLike[] {
+	if (node.hierarchies) return node.hierarchies;
+	return isLegacy(node) ? [legacyHolder(node)] : [];
+}
+
+/** The hierarchy a row shows: its `shownHierarchyId`, else its Meta hierarchy, else its first. */
+export function shownHierarchyOf(node: ViewNode): HierarchyLike | undefined {
+	const list = node.hierarchies;
+	if (!list) return isLegacy(node) ? legacyHolder(node) : undefined;
+	if (list.length === 0) return undefined;
+	return list.find((h) => h.id === node.shownHierarchyId) ?? list.find((h) => h.type === "meta") ?? list[0];
+}
+
+/** The shown hierarchy's children, read-only: an empty frozen list when the row has none, so a stray
+ * `push` throws instead of being lost. Writers use `mutableChildren`. */
+export function childrenOf(node: ViewNode): ViewNode[] {
+	return shownHierarchyOf(node)?.children ?? (EMPTY_CHILDREN as ViewNode[]);
+}
+
+/** Every child list the row stores, shown or not, each one a live array a caller may splice. */
+export function allChildLists(node: ViewNode): ViewNode[][] {
+	return hierarchyListOf(node).map((h) => h.children);
+}
+
+/** Every child of the row across every hierarchy, as a new array: the shown hierarchy's rows first, then the
+ * others' in stored order. What a removal lifts one level (as before hierarchies, nothing under a removed
+ * row is dropped), and what a read that must see every row uses. A caller must not splice the result. */
+export function flatChildren(node: ViewNode): ViewNode[] {
+	const shown = shownHierarchyOf(node);
+	const out: ViewNode[] = shown ? [...shown.children] : [];
+	for (const h of hierarchyListOf(node)) if (h !== shown) out.push(...h.children);
+	return out;
+}
+
+/** Whether the row has any child in any hierarchy. */
+export function hasAnyChild(node: ViewNode): boolean {
+	return hierarchyListOf(node).some((h) => h.children.length > 0);
+}
+
+/** The shown hierarchy's children, for a write. A row with no hierarchy gets its Meta hierarchy now
+ * (created lazily, on first placement). A row whose only hierarchy is a data-source one takes the
+ * placement into that hierarchy's list, as it did before hierarchies (a source's rows and hand-placed
+ * rows shared one list); PR-1 adds no way to choose another hierarchy. */
+export function mutableChildren(node: ViewNode): ViewNode[] {
+	const shown = shownHierarchyOf(node);
+	if (shown) return shown.children;
+	if (!node.hierarchies) {
+		const legacy = node as LegacyShaped;
+		if (legacy.children !== undefined && !Array.isArray(legacy.children)) delete legacy.children; // malformed, replaced
+		if (Array.isArray(legacy.children)) return legacy.children as ViewNode[];
+	}
+	return ensureMetaHierarchy(node).children;
+}
+
+/** Replaces the shown hierarchy's children (see `mutableChildren` for where that is). */
+export function setChildren(node: ViewNode, children: ViewNode[]): void {
+	const shown = shownHierarchyOf(node);
+	if (shown) {
+		shown.children = children;
+		return;
+	}
+	if (children.length === 0) return;
+	ensureMetaHierarchy(node).children = children;
+}
+
+/** The row's Meta hierarchy, created when absent. It needs no shown id: a row shows its Meta hierarchy by
+ * default. A legacy row is its own Meta hierarchy. */
+export function ensureMetaHierarchy(node: ViewNode): HierarchyLike {
+	if (isLegacy(node)) return legacyHolder(node);
+	const existing = node.hierarchies?.find((h) => h.type === "meta");
+	if (existing) return existing;
+	const meta: Hierarchy = { id: generateHierarchyId(), name: META_HIERARCHY_NAME, type: "meta", children: [] };
+	if (!node.hierarchies) node.hierarchies = [];
+	node.hierarchies.push(meta);
+	return meta;
+}
+
+/** The row's data-source hierarchy: the one whose type is a source type, shown or not. At most one
+ * exists in PR-1. A legacy row is its own. `undefined` when the row has none. */
+export function sourceHierarchyOf(node: ViewNode): HierarchyLike | undefined {
+	if (isLegacy(node)) return legacyHolder(node);
+	return node.hierarchies?.find((h) => isSourceType(h.type));
+}
+
+function hasStaticRows(h: SourceFields): boolean {
+	return Boolean(h.apiItemOrder && h.apiItemOrder.length > 0) || Boolean(h.apiItemState && Object.keys(h.apiItemState).length > 0);
+}
+
+/** The data-source fields (config, cache, per-row state) of the row's data-source hierarchy. A fresh
+ * empty object when it has none, so reads need no null check; a write into that object goes nowhere, which
+ * is what a refresh that outlived its source's removal should do. Config and refresh code uses this: a
+ * source keeps refreshing whichever hierarchy the row shows. */
+export function sourceFieldsOf(node: ViewNode): SourceFields {
+	if (isLegacy(node)) return legacyHolder(node);
+	return sourceHierarchyOf(node) ?? {};
+}
+
+/** The source fields of the hierarchy the row SHOWS: what rendering reads for a source's rows, dot and
+ * static placeholder rows. For a row showing its Meta hierarchy while a source sits beside it, this is
+ * Meta's own fields, so the source's rows are not displayed. A fresh empty object when nothing is shown. */
+export function shownFieldsOf(node: ViewNode): SourceFields {
+	return shownHierarchyOf(node) ?? {};
+}
+
+/** The row's data-source hierarchy for a write, created when absent as a `type` hierarchy and made
+ * shown (the user just set a source on it, and it is the only way to see its rows). Rows left behind as
+ * static source rows on the row's Meta hierarchy (a source was removed earlier) move across with it, so a
+ * re-added source keeps them. A legacy row is its own. */
+export function ensureSourceFields(node: ViewNode, type: "folder" | "api" | "markdown-table" | "csv"): SourceFields {
+	if (isLegacy(node)) return legacyHolder(node);
+	const existing = sourceHierarchyOf(node);
+	if (existing) {
+		const h = existing as Hierarchy;
+		if (h.type !== type && h.name === SOURCE_HIERARCHY_NAMES[h.type as keyof typeof SOURCE_HIERARCHY_NAMES]) h.name = SOURCE_HIERARCHY_NAMES[type];
+		h.type = type;
+		node.shownHierarchyId = h.id;
+		return existing;
+	}
+	const created: Hierarchy = { id: generateHierarchyId(), name: SOURCE_HIERARCHY_NAMES[type], type, children: [] };
+	if (!node.hierarchies) node.hierarchies = [];
+	const meta = node.hierarchies.find((h) => h.type === "meta");
+	if (meta && hasStaticRows(meta)) {
+		created.apiItemState = meta.apiItemState;
+		created.apiItemOrder = meta.apiItemOrder;
+		delete meta.apiItemState;
+		delete meta.apiItemOrder;
+	}
+	node.hierarchies.push(created);
+	node.shownHierarchyId = created.id;
+	return created;
+}
+
+/** The data-source hierarchy's children (what a Folder source reconciles into): a live list, or a frozen
+ * empty one when the row has no data-source hierarchy. */
+export function sourceChildren(node: ViewNode): ViewNode[] {
+	const h = sourceHierarchyOf(node);
+	return h ? h.children : (EMPTY_CHILDREN as ViewNode[]);
+}
+
+/** A child list plus the hierarchy that stores it, for a walk that needs both (managed-row hosts). */
+export interface ChildListEntry {
+	list: ViewNode[];
+	holder: HierarchyLike;
+}
+
+export function childListEntries(node: ViewNode): ChildListEntry[] {
+	return hierarchyListOf(node).map((holder) => ({ list: holder.children, holder }));
+}
+
+/** Every descendant row of `nodes` in every hierarchy of every row, depth first. Terminates on a
+ * repeated row object (hand-built cyclic data), so a cycle never loops. */
+export function walkTree(nodes: ViewNode[], visit: (node: ViewNode, list: ViewNode[], index: number) => void | boolean): void {
+	const seen = new Set<ViewNode>();
+	const go = (list: ViewNode[]): boolean => {
+		for (let i = 0; i < list.length; i++) {
+			const node = list[i];
+			if (seen.has(node)) continue;
+			seen.add(node);
+			if (visit(node, list, i) === true) return true;
+			for (const child of allChildLists(node)) if (go(child)) return true;
+		}
+		return false;
+	};
+	go(nodes);
+}
+
+/** True when the row holds a live data source (any type). */
+export function hasSource(node: ViewNode): boolean {
+	return sourceTypeOf(sourceFieldsOf(node)) !== undefined;
+}
+
+/** Drops what a row should not store: an empty Meta hierarchy with no static rows, an empty
+ * `hierarchies` list, and a `shownHierarchyId` that no longer names a hierarchy. Run before a save, so
+ * "rows with no children store nothing" holds in `data.json` whatever removals happened. Walks every
+ * hierarchy of every row. A legacy row is left as it is. */
+export function pruneEmptyHierarchies(nodes: ViewNode[]): void {
+	walkTree(nodes, (node) => {
+		const list = node.hierarchies;
+		if (!list) return;
+		const kept = list.filter((h) => h.type !== "meta" || h.children.length > 0 || hasStaticRows(h));
+		if (kept.length === 0) {
+			delete node.hierarchies;
+			delete node.shownHierarchyId;
+			return;
+		}
+		if (kept.length !== list.length) node.hierarchies = kept;
+		if (node.shownHierarchyId && !kept.some((h) => h.id === node.shownHierarchyId)) delete node.shownHierarchyId;
+	});
+}
+
+const STORED_TYPES: readonly string[] = ["meta", "folder", "api", "markdown-table", "csv"];
+
+/** Load-time repair of a row's hierarchy list, which comes from free-form JSON: a non-array list, entries
+ * that are not objects or lack an id, a name, a stored type (`disk` is never stored, so it counts as
+ * unknown) or a `children` array, and repeated ids are dropped or defaulted rather than thrown on. A row
+ * left with no hierarchy loses the key; a shown id that names nothing is dropped. Unknown extra fields on
+ * the row and on its hierarchies are kept. */
+export function sanitizeHierarchyShape(node: ViewNode): void {
+	if (node.hierarchies === undefined) {
+		if (node.shownHierarchyId !== undefined && typeof node.shownHierarchyId !== "string") delete node.shownHierarchyId;
+		return;
+	}
+	if (!Array.isArray(node.hierarchies)) {
+		delete node.hierarchies;
+		delete node.shownHierarchyId;
+		return;
+	}
+	const ids = new Set<string>();
+	const kept: Hierarchy[] = [];
+	for (const raw of node.hierarchies as unknown[]) {
+		if (!raw || typeof raw !== "object") continue;
+		const h = raw as Partial<Hierarchy>;
+		if (typeof h.id !== "string" || h.id === "" || ids.has(h.id)) continue;
+		if (typeof h.type !== "string" || !STORED_TYPES.includes(h.type)) continue;
+		if (!Array.isArray(h.children)) h.children = [];
+		if (typeof h.name !== "string" || h.name === "") h.name = h.type === "meta" ? META_HIERARCHY_NAME : SOURCE_HIERARCHY_NAMES[h.type as keyof typeof SOURCE_HIERARCHY_NAMES];
+		ids.add(h.id);
+		kept.push(h as Hierarchy);
+	}
+	if (kept.length === 0) {
+		delete node.hierarchies;
+		delete node.shownHierarchyId;
+		return;
+	}
+	node.hierarchies = kept;
+	if (node.shownHierarchyId !== undefined && !ids.has(node.shownHierarchyId)) delete node.shownHierarchyId;
+}
+
+/** Every source field a hierarchy (or a legacy row) can carry. */
+export const SOURCE_KEYS = [
+	"apiSource",
+	"apiCache",
+	"apiItemState",
+	"apiItemOrder",
+	"apiAwaitingConfirmation",
+	"folderSource",
+	"csvSource",
+	"markdownTableSource",
+] as const satisfies readonly (keyof SourceFields)[];
+
+/** Removes every source field from `holder`: what a copy needs before it takes its own. */
+export function stripSourceFields(holder: SourceFields): void {
+	for (const key of SOURCE_KEYS) delete holder[key];
+}
+
+/** A new, unique hierarchy id. */
+export function newHierarchyId(): string {
+	return generateHierarchyId();
+}
+
+/** Gives `clone` (made as `{ ...node }`) its own copy of `node`'s hierarchy data: each hierarchy with a new id,
+ * its children made by `cloneChild` and its source fields by `cloneFields`, and the shown id and depth map
+ * re-keyed to the new ids. A row still in the pre-hierarchies shape is copied in that shape. Nothing is shared
+ * with `node` afterwards. */
+export function cloneHierarchyData(
+	node: ViewNode,
+	clone: ViewNode,
+	cloneChild: (child: ViewNode) => ViewNode,
+	cloneFields: (fields: SourceFields) => SourceFields
+): void {
+	if (!node.hierarchies) {
+		if (!isLegacy(node)) return;
+		const holder = legacyHolder(clone);
+		holder.children = legacyHolder(node).children.map(cloneChild);
+		stripSourceFields(holder);
+		Object.assign(holder, cloneFields(legacyHolder(node)));
+		return;
+	}
+	const idMap = new Map<string, string>();
+	clone.hierarchies = node.hierarchies.map((h) => {
+		const id = generateHierarchyId();
+		idMap.set(h.id, id);
+		const copy: Hierarchy = { ...h, id, children: h.children.map(cloneChild) };
+		stripSourceFields(copy);
+		return Object.assign(copy, cloneFields(h));
+	});
+	if (node.shownHierarchyId !== undefined) {
+		const mapped = idMap.get(node.shownHierarchyId);
+		if (mapped) clone.shownHierarchyId = mapped;
+		else delete clone.shownHierarchyId;
+	}
+	if (node.depth) {
+		const depth: Record<string, Record<string, HierarchyDepth>> = {};
+		for (const [hid, byRow] of Object.entries(node.depth)) depth[idMap.get(hid) ?? hid] = { ...byRow };
+		clone.depth = depth;
+	}
+}
+
+/** The hierarchy (or legacy row) whose `apiItemState` holds the row `itemId`. Placeholder rows live on the
+ * hierarchy that shows them, so an item setter finds the holder by id rather than assuming the shown one. */
+export function itemHolderOf(node: ViewNode, itemId: string): HierarchyLike | undefined {
+	return hierarchyListOf(node).find((h) => h.apiItemState !== undefined && Object.prototype.hasOwnProperty.call(h.apiItemState, itemId));
+}
+
+/** After a source config was cleared (Remove data source): a source hierarchy that no longer holds any source
+ * config goes back to being ordinary hand-placed rows. Its children and static rows keep showing as they did,
+ * so nothing visible changes: they are merged into the row's Meta hierarchy when one exists, and the hierarchy
+ * itself becomes the Meta hierarchy otherwise. A legacy row (the row is its own hierarchy) needs nothing. */
+export function releaseSourceHierarchy(node: ViewNode): void {
+	const list = node.hierarchies;
+	if (!list) return;
+	const h = list.find((x) => isSourceType(x.type) && sourceTypeOf(x) === undefined);
+	if (!h) return;
+	const meta = list.find((x) => x.type === "meta");
+	if (!meta) {
+		h.type = "meta";
+		if (h.name === SOURCE_HIERARCHY_NAMES.api || h.name === SOURCE_HIERARCHY_NAMES.folder || h.name === SOURCE_HIERARCHY_NAMES.csv || h.name === SOURCE_HIERARCHY_NAMES["markdown-table"]) h.name = META_HIERARCHY_NAME;
+		return;
+	}
+	meta.children.push(...h.children);
+	if (h.apiItemState) {
+		meta.apiItemState = { ...(meta.apiItemState ?? {}), ...h.apiItemState };
+		meta.apiItemOrder = [...(meta.apiItemOrder ?? []), ...(h.apiItemOrder ?? []).filter((id) => !(meta.apiItemOrder ?? []).includes(id))];
+	}
+	node.hierarchies = list.filter((x) => x !== h);
+	if (node.shownHierarchyId === h.id) node.shownHierarchyId = meta.id;
+}

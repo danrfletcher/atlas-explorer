@@ -1,3 +1,4 @@
+import { sourceFieldsOf } from "./hierarchies";
 import { ViewNode } from "./types";
 
 /** PR-1 R3 fix: shared by `CsvSourceController` and `MarkdownTableSourceController` — previously
@@ -11,20 +12,21 @@ import { ViewNode } from "./types";
  * `{ ...prev, notFound: false, ... }`) — same meaning, different JSON shape, which would otherwise
  * read as a change on every second refresh. */
 export function cacheSnapshot(node: ViewNode): string {
-	const itemState = node.apiItemState;
+	const fields = sourceFieldsOf(node);
+	const itemState = fields.apiItemState;
 	const comparableItemState = itemState
 		? Object.fromEntries(
 				Object.entries(itemState).map(([id, item]) => [id, { ...item, lastSeenAt: undefined, notFound: item.notFound ?? false }])
 			)
 		: itemState;
 	return JSON.stringify([
-		node.apiCache?.ok,
-		node.apiCache?.error,
-		node.apiCache?.rows,
-		node.apiCache?.skippedCount,
-		node.apiCache?.truncated,
+		fields.apiCache?.ok,
+		fields.apiCache?.error,
+		fields.apiCache?.rows,
+		fields.apiCache?.skippedCount,
+		fields.apiCache?.truncated,
 		comparableItemState,
-		node.apiItemOrder,
-		node.apiAwaitingConfirmation,
+		fields.apiItemOrder,
+		fields.apiAwaitingConfirmation,
 	]);
 }

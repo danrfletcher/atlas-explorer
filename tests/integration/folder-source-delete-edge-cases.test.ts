@@ -5,6 +5,7 @@ import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig } from "../../src/types";
 import { YamlFilterRule } from "../../src/folder-filter";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 /** PR-1.F2 integration, E4: a note deleted while it is hidden or "filtered out" follows the mode's
  * existing delete rule, unchanged by the filter. Merge keeps a "not found, last seen" placeholder,
  * append keeps the row as a placeholder, and overwrite removes it. The file is really removed from the
@@ -54,7 +55,7 @@ async function setup(mode: Mode, cause: Cause) {
 		vm.onMetadataResolved();
 	}
 
-	const subject = () => vm.getNode(viewId, folder.id)!.children.find((c) => c.ref?.path === subjectPath);
+	const subject = () => childrenOf(vm.getNode(viewId, folder.id)).find((c) => c.ref?.path === subjectPath);
 	return { app, vm, viewId, folderId: folder.id, subjectPath, subject, cache };
 }
 
@@ -67,7 +68,7 @@ async function deleteSubject(f: Awaited<ReturnType<typeof setup>>): Promise<void
 
 function placeholderFor(f: Awaited<ReturnType<typeof setup>>, label: string) {
 	const folder = f.vm.getNode(f.viewId, f.folderId)!;
-	return Object.values(folder.apiItemState ?? {}).find((item) => item.label === label);
+	return Object.values(sourceFieldsOf(folder).apiItemState ?? {}).find((item) => item.label === label);
 }
 
 describe("E4: deleting a hidden or filtered-out note follows the existing mode delete rule", () => {
@@ -108,7 +109,7 @@ describe("E4: deleting a hidden or filtered-out note follows the existing mode d
 			const f = await setup(mode, "live-drop-out");
 			await deleteSubject(f);
 			const folder = f.vm.getNode(f.viewId, f.folderId)!;
-			expect(folder.folderSource?.removedRefs ?? []).toEqual([]);
+			expect(sourceFieldsOf(folder).folderSource?.removedRefs ?? []).toEqual([]);
 		}
 	});
 

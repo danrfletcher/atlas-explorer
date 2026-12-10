@@ -4,6 +4,8 @@ import { ViewsManager } from "../../src/views";
 import { ApiSourceConfig, View, ViewNode } from "../../src/types";
 import type { App } from "obsidian";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 /** G3: `mappingMode`/`jsSource` persistence through `ViewsManager`'s load-save round-trip — the JS
  * source lives in synced `data.json` `source` (not device-local, unlike headers, per the spec's own
  * "not a secret" call). Mirrors `api-source-storage.test.ts`'s own conventions/helpers. */
@@ -36,8 +38,8 @@ describe("Persisted view data — G3: mappingMode/jsSource are plain fields on t
 		vm.setApiSource(view.id, folder.id, jsSource());
 
 		const node = vm.getNode(view.id, folder.id)!;
-		expect(node.apiSource?.mappingMode).toBe("js");
-		expect(node.apiSource?.jsSource).toBe(jsSource().jsSource);
+		expect(sourceFieldsOf(node).apiSource?.mappingMode).toBe("js");
+		expect(sourceFieldsOf(node).apiSource?.jsSource).toBe(jsSource().jsSource);
 
 		const persistedJson = JSON.stringify(vm.getViews());
 		expect(persistedJson).toContain("\"mappingMode\":\"js\"");
@@ -51,8 +53,8 @@ describe("Persisted view data — G3: mappingMode/jsSource are plain fields on t
 		vm.setApiSource(view.id, folder.id, jsSource({ mappingMode: undefined, jsSource: undefined }));
 
 		const node = vm.getNode(view.id, folder.id)!;
-		expect(node.apiSource?.mappingMode).toBeUndefined();
-		expect(node.apiSource?.jsSource).toBeUndefined();
+		expect(sourceFieldsOf(node).apiSource?.mappingMode).toBeUndefined();
+		expect(sourceFieldsOf(node).apiSource?.jsSource).toBeUndefined();
 	});
 });
 
@@ -69,8 +71,8 @@ describe("Loading a persisted js-mode source (sanitizeApiFields) — G3: valid o
 
 	it("a well-formed js-mode source round-trips unchanged", () => {
 		const sanitized = loadedNode(nodeWithApiSource());
-		expect(sanitized.apiSource?.mappingMode).toBe("js");
-		expect(sanitized.apiSource?.jsSource).toBe(jsSource().jsSource);
+		expect(sourceFieldsOf(sanitized).apiSource?.mappingMode).toBe("js");
+		expect(sourceFieldsOf(sanitized).apiSource?.jsSource).toBe(jsSource().jsSource);
 	});
 
 	it("a js-mode source is kept even though its drag `mapping` was never touched (defaulted to empty fields)", () => {
@@ -78,9 +80,9 @@ describe("Loading a persisted js-mode source (sanitizeApiFields) — G3: valid o
 			apiSource: { url: "https://api.example.com", mappingMode: "js", jsSource: "(response) => []" } as unknown as ApiSourceConfig,
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toBeDefined();
-		expect(sanitized.apiSource?.mappingMode).toBe("js");
-		expect(sanitized.apiSource?.mapping).toEqual({ idField: "", labelField: "", secondaryField: undefined, arrayField: undefined });
+		expect(sourceFieldsOf(sanitized).apiSource).toBeDefined();
+		expect(sourceFieldsOf(sanitized).apiSource?.mappingMode).toBe("js");
+		expect(sourceFieldsOf(sanitized).apiSource?.mapping).toEqual({ idField: "", labelField: "", secondaryField: undefined, arrayField: undefined });
 	});
 
 	it("a js-mode source with a non-string jsSource is dropped entirely (not usable)", () => {
@@ -88,7 +90,7 @@ describe("Loading a persisted js-mode source (sanitizeApiFields) — G3: valid o
 			apiSource: { url: "https://api.example.com", mapping: { idField: "id", labelField: "name" }, mappingMode: "js", jsSource: 12345 } as unknown as ApiSourceConfig,
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiSource).toBeUndefined();
 	});
 
 	it("switching mappingMode back to drag on load keeps whatever drag mapping was last set, jsSource retained as-is", () => {
@@ -96,10 +98,10 @@ describe("Loading a persisted js-mode source (sanitizeApiFields) — G3: valid o
 			apiSource: { ...jsSource(), mappingMode: undefined, mapping: { idField: "id", labelField: "name" } },
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource?.mappingMode).toBeUndefined();
-		expect(sanitized.apiSource?.mapping).toEqual({ idField: "id", labelField: "name", secondaryField: undefined, arrayField: undefined });
+		expect(sourceFieldsOf(sanitized).apiSource?.mappingMode).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiSource?.mapping).toEqual({ idField: "id", labelField: "name", secondaryField: undefined, arrayField: undefined });
 		// jsSource is retained (not cleared) so switching back to js in the modal restores it.
-		expect(sanitized.apiSource?.jsSource).toBe(jsSource().jsSource);
+		expect(sourceFieldsOf(sanitized).apiSource?.jsSource).toBe(jsSource().jsSource);
 	});
 
 	it("a drag-mode source (no mappingMode) with no mapping object at all is still dropped, same as before PR-4", () => {
@@ -107,7 +109,7 @@ describe("Loading a persisted js-mode source (sanitizeApiFields) — G3: valid o
 			apiSource: { url: "https://api.example.com" } as unknown as ApiSourceConfig,
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiSource).toBeUndefined();
 	});
 });
 
@@ -119,7 +121,7 @@ describe("Cache shape is unchanged by JS mode — G3: fetchedAt/ok/error/rows/sk
 		vm.setApiSource(view.id, folder.id, jsSource());
 
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiCache = {
+		ensureSourceFields(node, "api").apiCache = {
 			fetchedAt: 123,
 			ok: true,
 			error: null,
@@ -150,10 +152,10 @@ describe("PR-1 GP5a/F2 — a sourced node keeps its rows through Create (meta ->
 		vm.setApiSource(view.id, folder.id, seededSource());
 		const node = vm.getNode(view.id, folder.id)!;
 		const ids = Array.from({ length: 40 }, (_, i) => `row-${i}`);
-		node.apiItemState = Object.fromEntries(
+		ensureSourceFields(node, "api").apiItemState = Object.fromEntries(
 			ids.map((id, i) => [id, { id, label: `Issue ${i}`, explicitStatusId: i % 2 ? "doing" : "todo", noteRef: { kind: "file" as const, path: `Notes/${id}.md` } }])
 		);
-		node.apiItemOrder = [...ids];
+		ensureSourceFields(node, "api").apiItemOrder = [...ids];
 
 		expect(vm.replaceMetaNodeWithUnit(view.id, folder.id, { kind: "file", path: "Linear issues.md" })).toBe(true);
 
@@ -161,10 +163,10 @@ describe("PR-1 GP5a/F2 — a sourced node keeps its rows through Create (meta ->
 		expect(after.id).toBe(folder.id);
 		expect(after.type).toBe("unit");
 		expect(after.label).toBeUndefined();
-		expect(after.apiSource).toEqual(seededSource());
-		expect(after.apiItemOrder).toEqual(ids);
-		expect(Object.keys(after.apiItemState!)).toHaveLength(40);
-		expect(after.apiItemState!["row-3"]).toMatchObject({ explicitStatusId: "doing", noteRef: { kind: "file", path: "Notes/row-3.md" } });
+		expect(sourceFieldsOf(after).apiSource).toEqual(seededSource());
+		expect(sourceFieldsOf(after).apiItemOrder).toEqual(ids);
+		expect(Object.keys(sourceFieldsOf(after).apiItemState!)).toHaveLength(40);
+		expect(sourceFieldsOf(after).apiItemState!["row-3"]).toMatchObject({ explicitStatusId: "doing", noteRef: { kind: "file", path: "Notes/row-3.md" } });
 	});
 
 	it("a refresh of the converted unit still reaches it: its managed folder-source children are rebuilt from the vault", () => {
@@ -177,7 +179,7 @@ describe("PR-1 GP5a/F2 — a sourced node keeps its rows through Create (meta ->
 		vm.setFolderSource(view.id, folder.id, { location: "inside", path: "Projects", showFiles: true, showFolders: true, refreshOnViewLoad: false });
 		expect(vm.replaceMetaNodeWithUnit(view.id, folder.id, { kind: "file", path: "Folder source.md" })).toBe(true);
 		vm.refreshFolderSource(view.id, folder.id);
-		expect(vm.getNode(view.id, folder.id)!.children.some((c) => c.folderSourceManaged && c.ref.kind === "file" && c.ref.path === "Projects/a.md")).toBe(true);
+		expect(childrenOf(vm.getNode(view.id, folder.id)!).some((c) => c.folderSourceManaged && c.ref.kind === "file" && c.ref.path === "Projects/a.md")).toBe(true);
 	});
 
 	it("duplicating a sourced unit copies its source to the clone, with a new id", () => {
@@ -188,6 +190,6 @@ describe("PR-1 GP5a/F2 — a sourced node keeps its rows through Create (meta ->
 		vm.replaceMetaNodeWithUnit(view.id, folder.id, { kind: "file", path: "Linear issues.md" });
 		const clone = vm.duplicateNode(view.id, folder.id)!;
 		expect(clone.id).not.toBe(folder.id);
-		expect(clone.apiSource).toEqual(seededSource());
+		expect(sourceFieldsOf(clone).apiSource).toEqual(seededSource());
 	});
 });

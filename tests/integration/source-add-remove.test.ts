@@ -22,6 +22,8 @@ import { startFakeTephra } from "../fixtures/fake-tephra-server.mjs";
 import { button, flush, inputEl, key, modals } from "../helpers";
 import { indexLikeObsidian, wirePluginVaultEvents } from "../sources-plugin-wiring";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 /**
  * PR-5 (G3, G5, F2, F3, R3-4): Add source, then Remove source, then Add it again, end to end over real files.
  *
@@ -261,8 +263,8 @@ describe("PR-5 Add source → Remove source → Add it again, end to end", () =>
 		views.getNode(view.id, plan.id)!.explicitStatusId = "in-progress";
 		const holder = views.addMetaFolder(view.id, null, "Holder")!;
 		const holderNode = views.getNode(view.id, holder.id)!;
-		holderNode.apiItemState = { "1": { id: "1", label: "Workout Plan", kind: "placeholder", noteRef: planRef } as never };
-		holderNode.apiItemOrder = ["1"];
+		ensureSourceFields(holderNode, "api").apiItemState = { "1": { id: "1", label: "Workout Plan", kind: "placeholder", noteRef: planRef } as never };
+		ensureSourceFields(holderNode, "api").apiItemOrder = ["1"];
 		const viewsBefore = JSON.stringify(views.getViews());
 		expect(await h.resolveRow(planRef)).toMatchObject({ missing: false });
 
@@ -297,7 +299,7 @@ describe("PR-5 Add source → Remove source → Add it again, end to end", () =>
 		expect(JSON.stringify(views.getViews())).toBe(viewsBefore); // nodes, children, statuses and the placeholder's noteRef: all still in the data
 		expect(views.getNode(view.id, leg.id)).not.toBeNull();
 		expect(views.getNode(view.id, plan.id)!.explicitStatusId).toBe("in-progress");
-		expect(holderNode.apiItemState!["1"].noteRef).toEqual(planRef);
+		expect(sourceFieldsOf(holderNode).apiItemState!["1"].noteRef).toEqual(planRef);
 		expect(await h.resolveRow(planRef)).toMatchObject({ missing: true }); // greyed as missing, not deleted
 		expect(await h.resolveRow(legRef)).toMatchObject({ missing: true });
 		// The links in other notes stay in the text and are unresolved; clicking one gives PR-1's notice and makes no note.
@@ -332,14 +334,14 @@ describe("PR-5 Add source → Remove source → Add it again, end to end", () =>
 		const ref: UnitRef = { kind: "file", path: "Sources/whoop/Leg Day.md" };
 		const holder = h.wiring.viewsManager.addMetaFolder(h.wiring.viewsManager.getViews()[0].id, null, "Holder")!;
 		const holderNode = h.wiring.viewsManager.getNode(h.wiring.viewsManager.getViews()[0].id, holder.id)!;
-		holderNode.apiItemState = { "1": { id: "1", label: "Leg Day", kind: "placeholder", noteRef: ref } as never };
-		holderNode.apiItemOrder = ["1"];
+		ensureSourceFields(holderNode, "api").apiItemState = { "1": { id: "1", label: "Leg Day", kind: "placeholder", noteRef: ref } as never };
+		ensureSourceFields(holderNode, "api").apiItemOrder = ["1"];
 
 		rmSync(join(h.whoop, "Leg Day.md")); // Dan deletes the note in the source; the link is still there
 		const events = indexLikeObsidian(h.app, h.vault);
 
 		expect(events.deleted).toEqual(["Sources/whoop/Leg Day.md"]);
 		expect(h.wiring.graduationDeletes).toEqual(["Sources/whoop/Leg Day.md"]); // an ordinary delete: every handler ran
-		expect(holderNode.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(holderNode).apiItemState!["1"].noteRef).toBeUndefined();
 	});
 });

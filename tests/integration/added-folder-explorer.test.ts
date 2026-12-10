@@ -8,6 +8,7 @@ import { seedRoot, flush } from "../helpers";
 import { unitRefKey, unitToRef } from "../../src/types";
 import type { UnitRef, View, ViewNode } from "../../src/types";
 
+import { childrenOf } from "../../src/hierarchies";
 // The Obsidian mock DOM has no `hasClass` (the real API does); the module-row wiring calls it.
 if (!(HTMLElement.prototype as { hasClass?: unknown }).hasClass) {
 	(HTMLElement.prototype as unknown as { hasClass: (cls: string) => boolean }).hasClass = function (cls: string) {
@@ -336,7 +337,7 @@ describe("G10 — a deleted added folder shows a greyed '(missing)' row with a r
 describe("Atlas #13 PR-2 — module-icon drop keeps a placed file where it was placed; blocks are still un-placed", () => {
 	const CONFIRM_TEXT =
 		'Add "Note" to "Mod"? This moves the file on disk into that folder — Atlas doesn\'t otherwise touch a module\'s internal organization.';
-	const flat = (nodes: ViewNode[]): ViewNode[] => nodes.flatMap((n) => [n, ...flat(n.children)]);
+	const flat = (nodes: ViewNode[]): ViewNode[] => nodes.flatMap((n) => [n, ...flat(childrenOf(n))]);
 	const refsOf = (view: View): string[] => flat(view.root).map((n) => unitRefKey(n.ref));
 
 	/** Wires the two events the plugin's own `main.ts` wires, in the same order: the vault `rename`
@@ -381,9 +382,9 @@ describe("Atlas #13 PR-2 — module-icon drop keeps a placed file where it was p
 			const after = ctx.views.getViews()[0];
 			const parentAfter = after.root[0];
 			expect(parentAfter.id).toBe(parent.id);
-			expect(parentAfter.children).toHaveLength(1);
-			expect(parentAfter.children[0].id).toBe(placed.id);
-			expect(parentAfter.children[0].ref).toEqual(file("Mod/Note.md"));
+			expect(childrenOf(parentAfter)).toHaveLength(1);
+			expect(childrenOf(parentAfter)[0].id).toBe(placed.id);
+			expect(childrenOf(parentAfter)[0].ref).toEqual(file("Mod/Note.md"));
 			// The exact case the old clean-up removed: no longer a unit (no backlink, no manual promotion).
 			expect(unitKeys(ctx)).not.toContain(unitRefKey(file("Mod/Note.md")));
 			expect(ctx.index.getManualPromotions()).toEqual([]);

@@ -5,6 +5,7 @@ import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig, ViewNode } from "../../src/types";
 import { YamlFilterRule } from "../../src/folder-filter";
 
+import { childrenOf } from "../../src/hierarchies";
 /** PR-1.F2 integration: the persisted hidden-at-save flag and the render-time filter state, driven
  * through the real `ViewsManager`. Frontmatter comes from a fake `metadataCache` keyed by path. */
 type CacheEntry = { frontmatter?: Record<string, unknown> } | null;
@@ -54,7 +55,7 @@ function live(f: Fixture, node: ViewNode): ViewNode {
 }
 
 function rowFor(f: Fixture, node: ViewNode, path: string): ViewNode {
-	const row = live(f, node).children.find((c) => c.ref?.path === path);
+	const row = childrenOf(live(f, node)).find((c) => c.ref?.path === path);
 	if (!row) throw new Error(`no row for ${path}`);
 	return row;
 }
@@ -81,7 +82,7 @@ describe("G4: hidden-at-save is set only for non-matching rows when rules change
 		const f = setup();
 		const node = addUnfiltered(f, "append");
 		applyRules(f, node, "append", ACTIVE);
-		for (const row of live(f, node).children) expect(row.folderSourceHiddenAtSave).toBeUndefined();
+		for (const row of childrenOf(live(f, node))) expect(row.folderSourceHiddenAtSave).toBeUndefined();
 	});
 
 	it("overwrite: non-matching rows are flagged, the same as merge", () => {
@@ -107,7 +108,7 @@ describe("G4: a flag is cleared when its row starts to match, and all flags clea
 		const node = addUnfiltered(f, "merge");
 		applyRules(f, node, "merge", ACTIVE);
 		applyRules(f, node, "merge", undefined);
-		for (const row of live(f, node).children) expect(row.folderSourceHiddenAtSave).toBeUndefined();
+		for (const row of childrenOf(live(f, node))) expect(row.folderSourceHiddenAtSave).toBeUndefined();
 	});
 });
 
@@ -130,7 +131,7 @@ describe("G5/G6: a row that stops matching on a metadata change drops out on res
 		f.app.vault.seedFile("Jobs/delta.md");
 		f.live.set("Jobs/delta.md", { frontmatter: { status: "done" } });
 		f.vm.onMetadataResolved();
-		expect(live(f, node).children.map((c) => c.ref?.path)).not.toContain("Jobs/delta.md");
+		expect(childrenOf(live(f, node)).map((c) => c.ref?.path)).not.toContain("Jobs/delta.md");
 	});
 });
 
@@ -141,7 +142,7 @@ describe("G7: a removed filtered-out row is not re-added until it matches", () =
 		applyRules(f, node, "merge", ACTIVE);
 		f.vm.unplaceNode(f.viewId, rowFor(f, node, "Jobs/beta.md").id);
 		f.vm.onMetadataResolved();
-		expect(live(f, node).children.map((c) => c.ref?.path)).not.toContain("Jobs/beta.md");
+		expect(childrenOf(live(f, node)).map((c) => c.ref?.path)).not.toContain("Jobs/beta.md");
 	});
 });
 
@@ -155,7 +156,7 @@ describe("G4: the flag survives a save and reload", () => {
 		const vm2 = new ViewsManager(f.app as unknown as App, reloaded, "", () => {});
 		vm2.onMetadataResolved();
 		const node2 = vm2.getViews()[0].root.find((n) => n.id === node.id)!;
-		const beta = node2.children.find((c) => c.ref?.path === "Jobs/beta.md")!;
+		const beta = childrenOf(node2).find((c) => c.ref?.path === "Jobs/beta.md")!;
 		expect(beta.folderSourceHiddenAtSave).toBe(true);
 		expect(vm2.managedRowFilterState(f.viewId, beta)).toBe("hidden");
 	});
@@ -168,9 +169,9 @@ describe("C25: a duplicated Folder source owns its own rows, so each source's ru
 		applyRules(f, node, "merge", ACTIVE);
 		const clone = f.vm.duplicateNode(f.viewId, node.id)!;
 
-		expect(clone.children.length).toBe(4);
-		for (const row of clone.children) expect(row.folderSourceOwnerId).toBe(clone.id);
-		for (const row of live(f, node).children) expect(row.folderSourceOwnerId).toBe(node.id);
+		expect(childrenOf(clone).length).toBe(4);
+		for (const row of childrenOf(clone)) expect(row.folderSourceOwnerId).toBe(clone.id);
+		for (const row of childrenOf(live(f, node))) expect(row.folderSourceOwnerId).toBe(node.id);
 	});
 
 	it("setting the copy's rule to done flags only the copy's rows, and leaves the original's flags as they were", () => {
@@ -180,7 +181,7 @@ describe("C25: a duplicated Folder source owns its own rows, so each source's ru
 		const clone = f.vm.duplicateNode(f.viewId, node.id)!;
 		applyRules(f, live(f, clone), "merge", [{ key: "status", value: "done" }]);
 
-		const copyRow = (path: string) => live(f, clone).children.find((c) => c.ref?.path === path)!;
+		const copyRow = (path: string) => childrenOf(live(f, clone)).find((c) => c.ref?.path === path)!;
 		expect(copyRow("Jobs/beta.md").folderSourceHiddenAtSave).toBeUndefined();
 		expect(copyRow("Jobs/acme.md").folderSourceHiddenAtSave).toBe(true);
 		expect(rowFor(f, node, "Jobs/beta.md").folderSourceHiddenAtSave).toBe(true);
@@ -195,7 +196,7 @@ describe("C25: a duplicated Folder source owns its own rows, so each source's ru
 		applyRules(f, live(f, clone), "merge", [{ key: "status", value: "done" }]);
 		f.vm.onMetadataResolved();
 
-		const copyBeta = live(f, clone).children.find((c) => c.ref?.path === "Jobs/beta.md")!;
+		const copyBeta = childrenOf(live(f, clone)).find((c) => c.ref?.path === "Jobs/beta.md")!;
 		const origBeta = rowFor(f, node, "Jobs/beta.md");
 		expect(f.vm.managedRowFilterState(f.viewId, copyBeta)).toBe("shown");
 		expect(f.vm.managedRowFilterState(f.viewId, origBeta)).toBe("hidden");
@@ -207,9 +208,9 @@ describe("G4/T2: saving the same rules again, or saving with no change, leaves t
 		const f = setup();
 		const node = addUnfiltered(f, "merge");
 		applyRules(f, node, "merge", ACTIVE);
-		const before = live(f, node).children.map((c) => [c.ref?.path, c.folderSourceHiddenAtSave]);
+		const before = childrenOf(live(f, node)).map((c) => [c.ref?.path, c.folderSourceHiddenAtSave]);
 		applyRules(f, node, "merge", ACTIVE);
-		expect(live(f, node).children.map((c) => [c.ref?.path, c.folderSourceHiddenAtSave])).toEqual(before);
+		expect(childrenOf(live(f, node)).map((c) => [c.ref?.path, c.folderSourceHiddenAtSave])).toEqual(before);
 		expect(rowFor(f, node, "Jobs/beta.md").folderSourceHiddenAtSave).toBe(true);
 		expect(rowFor(f, node, "Jobs/acme.md").folderSourceHiddenAtSave).toBeUndefined();
 	});
@@ -229,9 +230,9 @@ describe("G4/T2: saving the same rules again, or saving with no change, leaves t
 		const f = setup();
 		const node = addUnfiltered(f, "merge");
 		applyRules(f, node, "merge", ACTIVE);
-		const before = live(f, node).children.map((c) => [c.ref?.path, c.folderSourceHiddenAtSave]);
+		const before = childrenOf(live(f, node)).map((c) => [c.ref?.path, c.folderSourceHiddenAtSave]);
 		f.vm.setFolderSource(f.viewId, node.id, source("merge", ACTIVE));
-		expect(live(f, node).children.map((c) => [c.ref?.path, c.folderSourceHiddenAtSave])).toEqual(before);
+		expect(childrenOf(live(f, node)).map((c) => [c.ref?.path, c.folderSourceHiddenAtSave])).toEqual(before);
 	});
 });
 
@@ -260,7 +261,7 @@ describe("PR-1 (F2 R2): the owner-map cache is invalidated after setFolderSource
 
 		f.vm.setFolderSource(f.viewId, node.id, source("merge"));
 
-		for (const row of live(f, node).children) {
+		for (const row of childrenOf(live(f, node))) {
 			expect(f.vm.managedRowFilterState(f.viewId, row)).toBe("shown");
 		}
 	});

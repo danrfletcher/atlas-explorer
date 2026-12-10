@@ -2,6 +2,7 @@ import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
+import { childrenOf, itemHolderOf, shownFieldsOf, sourceFieldsOf } from "./hierarchies";
 import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
@@ -915,7 +916,7 @@ function addSourceAndStatusItems(
 	node: ViewNode,
 	separatorAlreadyAdded = false
 ): void {
-	const hasStatuses = node.children.length > 0 || nodeHasApiRows(node);
+	const hasStatuses = childrenOf(node).length > 0 || nodeHasApiRows(node);
 	if (hasStatuses) {
 		menu.addItem((item) => item.setTitle("Statuses").setIcon("circle-dot").onClick(() => host.openStatusesModal(view, node.id)));
 	}
@@ -928,7 +929,7 @@ function addSourceAndStatusItems(
 			.setIcon("plug-zap")
 			.onClick(() => host.openApiSourceModal(view, node))
 	);
-	if (node.apiSource) {
+	if (sourceFieldsOf(node).apiSource) {
 		menu.addItem((item) =>
 			item
 				.setTitle("Refresh now")
@@ -962,7 +963,7 @@ function addSourceAndStatusItems(
 					).open();
 				})
 		);
-	} else if (node.folderSource) {
+	} else if (sourceFieldsOf(node).folderSource) {
 		// PR-4 (G10): reuses the exact same menu actions as an API source — "Refresh now" re-runs
 		// the (synchronous, disk-read-only) reconciliation; "Remove data source" just stops it,
 		// since the children it already placed are ordinary real units with nowhere else to go.
@@ -992,7 +993,7 @@ function addSourceAndStatusItems(
 					).open();
 				})
 		);
-	} else if (node.csvSource) {
+	} else if (sourceFieldsOf(node).csvSource) {
 		// PR-7: reuses the exact same menu actions as an API source — "Refresh now" re-reads+parses
 		// the file (no mobile guard, see `refreshCsvSource`'s own doc comment); "Remove data source"
 		// just stops it, same as an API source's own Remove (rows stay in place). CSV has no
@@ -1016,7 +1017,7 @@ function addSourceAndStatusItems(
 					).open();
 				})
 		);
-	} else if (node.markdownTableSource) {
+	} else if (sourceFieldsOf(node).markdownTableSource) {
 		// PR-8: reuses the exact same menu actions as a CSV source — "Refresh now" re-reads+parses
 		// the file (no mobile guard, see `refreshMarkdownTableSource`'s own doc comment); "Remove
 		// data source" just stops it, same as a CSV source's own Remove (rows stay in place).
@@ -1072,7 +1073,7 @@ function liveApiRow(
 	item: ApiItemState
 ): { folderNode: ViewNode; item: ApiItemState } | null {
 	const liveFolder = viewsManager.getNode(view.id, folderNode.id);
-	const liveItem = liveFolder?.apiItemState?.[item.id];
+	const liveItem = liveFolder ? itemHolderOf(liveFolder, item.id)?.apiItemState?.[item.id] : undefined;
 	return liveFolder && liveItem ? { folderNode: liveFolder, item: liveItem } : null;
 }
 
@@ -1081,11 +1082,11 @@ function liveApiRow(
  * row (`{}` when the row is not found or the cache has been cleared). The debounce shares the runner and key
  * of an Item override (E9) and is claimed before the function is called. */
 function clickFunctionLayerFor(folderNode: ViewNode, runner: ClickActionRunner) {
-	const source = folderNode.apiSource?.clickFunction;
+	const source = sourceFieldsOf(folderNode).apiSource?.clickFunction;
 	if (!source?.trim()) return undefined;
 	return createClickFunctionLayer({
 		source,
-		buildItem: (row) => buildClickFunctionItem(row, folderNode.apiCache?.rows.find((r) => r.id === row.id)?.extra),
+		buildItem: (row) => buildClickFunctionItem(row, sourceFieldsOf(folderNode).apiCache?.rows.find((r) => r.id === row.id)?.extra),
 		claim: (row) => runner.tryStart(`${folderNode.id}:${row.id}`),
 		run: (outcome) => runner.runFunctionOutcome(outcome),
 		notify: (message) => new Notice(message),
@@ -1692,7 +1693,7 @@ export class AtlasExplorerView extends ItemView {
 	notifyCsvFileModified(path: string): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectCsvSourceNodes(view.root)) {
-			if (node.csvSource?.path === path) this.refreshCsvSource(view, node, "automatic");
+			if (sourceFieldsOf(node).csvSource?.path === path) this.refreshCsvSource(view, node, "automatic");
 		}
 	}
 
@@ -1702,7 +1703,7 @@ export class AtlasExplorerView extends ItemView {
 	notifyMarkdownTableFileModified(path: string): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectMarkdownTableSourceNodes(view.root)) {
-			if (node.markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic");
+			if (sourceFieldsOf(node).markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic");
 		}
 	}
 
@@ -1715,7 +1716,7 @@ export class AtlasExplorerView extends ItemView {
 	private refreshApiSourcesOnViewLoad(): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectApiSourceNodes(view.root)) {
-			if (node.apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic");
+			if (sourceFieldsOf(node).apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic");
 		}
 		for (const node of this.collectFolderSourceNodes(view.root)) {
 			this.refreshFolderSource(view, node);
@@ -1739,7 +1740,7 @@ export class AtlasExplorerView extends ItemView {
 		this.plugin.outsideFolderWatchers.retry();
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectFolderSourceNodes(view.root)) {
-			if (node.folderSource?.location === "outside") this.refreshFolderSource(view, node);
+			if (sourceFieldsOf(node).folderSource?.location === "outside") this.refreshFolderSource(view, node);
 		}
 	}
 
@@ -1748,8 +1749,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectApiSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.apiSource) out.push(node);
-			out.push(...this.collectApiSourceNodes(node.children));
+			if (sourceFieldsOf(node).apiSource) out.push(node);
+			out.push(...this.collectApiSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1760,8 +1761,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectFolderSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.folderSource) out.push(node);
-			out.push(...this.collectFolderSourceNodes(node.children));
+			if (sourceFieldsOf(node).folderSource) out.push(node);
+			out.push(...this.collectFolderSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1772,8 +1773,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectCsvSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.csvSource) out.push(node);
-			out.push(...this.collectCsvSourceNodes(node.children));
+			if (sourceFieldsOf(node).csvSource) out.push(node);
+			out.push(...this.collectCsvSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1782,8 +1783,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectMarkdownTableSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.markdownTableSource) out.push(node);
-			out.push(...this.collectMarkdownTableSourceNodes(node.children));
+			if (sourceFieldsOf(node).markdownTableSource) out.push(node);
+			out.push(...this.collectMarkdownTableSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1795,12 +1796,12 @@ export class AtlasExplorerView extends ItemView {
 	 * next render rather than needing a dedicated call site of its own for each way that can happen. */
 	private syncRefreshTimers(view: View): void {
 		const apiNodes = this.collectApiSourceNodes(view.root)
-			.filter((node) => node.apiSource?.refreshEveryMinutesEnabled)
+			.filter((node) => sourceFieldsOf(node).apiSource?.refreshEveryMinutesEnabled)
 			.map((node) => ({
 				id: node.id,
 				enabled: true,
-				minutes: node.apiSource?.refreshEveryMinutes ?? MIN_REFRESH_MINUTES,
-				lastFetchedAt: node.apiCache?.fetchedAt ?? null,
+				minutes: sourceFieldsOf(node).apiSource?.refreshEveryMinutes ?? MIN_REFRESH_MINUTES,
+				lastFetchedAt: sourceFieldsOf(node).apiCache?.fetchedAt ?? null,
 			}));
 		this.refreshEveryTimers.sync(apiNodes, (nodeId) => {
 			const activeView = this.plugin.viewsManager.getActiveView();
@@ -1814,9 +1815,10 @@ export class AtlasExplorerView extends ItemView {
 	 * trigger a live request. `trigger` (G5/G6b) distinguishes "Refresh now" (always asks again when a
 	 * delete needs confirming) from the two automatic triggers (ask at most once per Folder). */
 	refreshApiSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.apiSource || Platform.isMobile) return;
+		const apiSource = sourceFieldsOf(node).apiSource;
+		if (!apiSource || Platform.isMobile) return;
 		const headers = this.plugin.apiHeadersStore.get(node.id);
-		void this.plugin.apiSourceController.refresh(node, node.apiSource, headers, (changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)), {
+		void this.plugin.apiSourceController.refresh(node, apiSource, headers, (changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)), {
 			requestImpl: obsidianRequestImpl,
 			trigger,
 			confirmDelete: (count) =>
@@ -1839,7 +1841,7 @@ export class AtlasExplorerView extends ItemView {
 		// PR-5: Outside-Vault reconciliation needs the device-local path, which `ViewsManager` itself
 		// never holds (same reason `apiHeadersStore` lookups live here, not in `ViewsManager`, for API
 		// sources) — looked up fresh on every call so a since-changed path is always current.
-		const outsidePath = node.folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
+		const outsidePath = sourceFieldsOf(node).folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
 		withRenderCause("folder-source-refresh", () => this.plugin.viewsManager.refreshFolderSource(view.id, node.id, outsidePath));
 	}
 
@@ -1848,13 +1850,14 @@ export class AtlasExplorerView extends ItemView {
 	 * guard: reading a file already in the vault works offline/on mobile exactly as well as it does on
 	 * desktop, there's no live request to skip. */
 	refreshCsvSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.csvSource) return;
+		const csvSource = sourceFieldsOf(node).csvSource;
+		if (!csvSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): a refresh that found nothing comparably different neither writes
 		// data.json nor notifies — this runs on every view load/switch with no toggle, so a save or a
 		// re-render here would churn for a no-op refresh.
 		void this.plugin.csvSourceController.refresh(
 			node,
-			node.csvSource,
+			csvSource,
 			(changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)),
 			{
 				vault: this.plugin.app.vault,
@@ -1875,11 +1878,12 @@ export class AtlasExplorerView extends ItemView {
 	/** PR-8 (G17-G20/G22-G24): the Markdown Table equivalent of `refreshCsvSource` — same no-mobile-
 	 * guard reasoning (a vault file read, not a live request). */
 	refreshMarkdownTableSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.markdownTableSource) return;
+		const markdownTableSource = sourceFieldsOf(node).markdownTableSource;
+		if (!markdownTableSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): same no-op guard as `refreshCsvSource` above.
 		void this.plugin.markdownTableSourceController.refresh(
 			node,
-			node.markdownTableSource,
+			markdownTableSource,
 			(changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)),
 			{
 				vault: this.plugin.app.vault,
@@ -1902,7 +1906,7 @@ export class AtlasExplorerView extends ItemView {
 		const outsidePath = this.plugin.folderSourcePathStore.get(node.id);
 		new ApiSourceModal(
 			this.plugin.app,
-			node.apiSource ?? null,
+			sourceFieldsOf(node).apiSource ?? null,
 			headers,
 			(result) => {
 				if (result.type === "folder") {
@@ -1910,7 +1914,7 @@ export class AtlasExplorerView extends ItemView {
 					// below, for switching away from API into Folder (setFolderSource's own mutual-
 					// exclusion fix clears the synced apiSource, but the device-local headers entry is
 					// this view's own store to clean up, same as every other switch-away-from-API path).
-					const hadApiSource = node.apiSource !== undefined;
+					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
 					this.plugin.viewsManager.setFolderSource(view.id, node.id, result.source);
 					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
 					// G6/acceptance: Inside<->Outside toggling (or clearing the field outright) clears
@@ -1928,10 +1932,10 @@ export class AtlasExplorerView extends ItemView {
 					// must also drop that source's device-local headers (possibly a bearer token) —
 					// otherwise they linger in ApiHeadersStore and silently pre-fill the next time the
 					// user switches back to API, same as "Remove data source" already does for them.
-					const hadApiSource = node.apiSource !== undefined;
+					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
 					// PR-4 R3 fix: same idea for a Folder source's own device-local entry, now that
 					// setCsvSource also clears folderSource.
-					const hadOutsideFolderSource = node.folderSource?.location === "outside";
+					const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
 					this.plugin.viewsManager.setCsvSource(view.id, node.id, result.source);
 					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
 					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
@@ -1941,8 +1945,8 @@ export class AtlasExplorerView extends ItemView {
 				if (result.type === "markdown-table") {
 					// PR-8: same device-local-headers cleanup as the CSV branch above, for switching away
 					// from API into Markdown Table.
-					const hadApiSource = node.apiSource !== undefined;
-					const hadOutsideFolderSource = node.folderSource?.location === "outside";
+					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
+					const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
 					this.plugin.viewsManager.setMarkdownTableSource(view.id, node.id, result.source);
 					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
 					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
@@ -1951,16 +1955,16 @@ export class AtlasExplorerView extends ItemView {
 				}
 				// PR-4 R3 fix: switching into "api" from an Outside-Vault Folder source likewise drops
 				// that source's now-orphaned device-local path entry.
-				const hadOutsideFolderSource = node.folderSource?.location === "outside";
+				const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
 				this.plugin.apiHeadersStore.set(node.id, result.headers);
 				this.plugin.viewsManager.setApiSource(view.id, node.id, result.source);
 				if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
 				this.refreshApiSource(view, node, "manual");
 			},
-			node.folderSource ?? null,
+			sourceFieldsOf(node).folderSource ?? null,
 			outsidePath,
-			node.csvSource ?? null,
-			node.markdownTableSource ?? null
+			sourceFieldsOf(node).csvSource ?? null,
+			sourceFieldsOf(node).markdownTableSource ?? null
 		).open();
 	}
 
@@ -2063,7 +2067,7 @@ export class AtlasExplorerView extends ItemView {
 		const menu = new Menu();
 		const isPlaceholder = item.kind === PLACEHOLDER_ROW_KIND;
 		// Atlas-18 (G15): API item rows only (a row of an API source), never a Table or CSV row.
-		if (folderNode.apiSource) {
+		if (sourceFieldsOf(folderNode).apiSource) {
 			menu.addItem((mi) => mi.setTitle("Click action…").setIcon("mouse-pointer-click").onClick(() => this.openClickActionModal(view, folderNode, item)));
 			// G10: only while an Item override is set (an explicit None counts); one click removes it.
 			if (item.clickAction !== undefined) {
@@ -2107,15 +2111,15 @@ export class AtlasExplorerView extends ItemView {
 		if (!live) return;
 		const { folderNode, item } = live;
 		let functionLayer: ReturnType<typeof clickFunctionLayerFor>;
-		if (allowFunction && folderNode.apiSource?.clickFunction?.trim()) {
+		if (allowFunction && sourceFieldsOf(folderNode).apiSource?.clickFunction?.trim()) {
 			functionLayer = clickFunctionLayerFor(folderNode, clickRunnerFor(this, this.plugin.app));
 		}
 		await runApiItemClick(
 			{
 				item,
 				// E16: an override runs only under a live API source, never on a Table/CSV row or a removed source.
-				overrideApplies: !!folderNode.apiSource,
-				sourceAction: resolveClickAction(folderNode.apiSource),
+				overrideApplies: !!sourceFieldsOf(folderNode).apiSource,
+				sourceAction: resolveClickAction(sourceFieldsOf(folderNode).apiSource),
 				// Only an API source has a Click function (never Table/CSV rows), and an Item override that
 				// decided first never reaches it. A modifier-click or a click on a row control never runs it.
 				functionLayer,
@@ -2142,7 +2146,7 @@ export class AtlasExplorerView extends ItemView {
 	private async runApiSourceCommand(folderNode: ViewNode, item: ApiItemState): Promise<void> {
 		// G13: Click-action commands are not available on mobile
 		if (Platform.isMobile) return;
-		const command = folderNode.apiSource?.command;
+		const command = sourceFieldsOf(folderNode).apiSource?.command;
 		if (!command || !command.trim()) return;
 
 		const tokenResult = tokenizeCommand(command);
@@ -2152,7 +2156,7 @@ export class AtlasExplorerView extends ItemView {
 		}
 
 		// Read extra fields from the cached mapped row
-		const cachedRow = folderNode.apiCache?.rows.find((r) => r.id === item.id);
+		const cachedRow = sourceFieldsOf(folderNode).apiCache?.rows.find((r) => r.id === item.id);
 		const extra = cachedRow?.extra;
 
 		const resolved = resolveArgv(tokenResult.tokens, extra);
@@ -2175,7 +2179,7 @@ export class AtlasExplorerView extends ItemView {
 	 * never draggable/nestable/reorderable/removable/renamable/duplicatable, which would otherwise
 	 * need special-casing throughout the drag/drop and context-menu code if they lived there). */
 	private pseudoNodeForApiItem(item: ApiItemState): ViewNode {
-		return { id: item.id, type: "unit", children: [], explicitStatusId: item.explicitStatusId };
+		return { id: item.id, type: "unit", explicitStatusId: item.explicitStatusId };
 	}
 
 	private renderApiItemRow(item: ApiItemState, container: HTMLElement, view: View, folderNode: ViewNode, depth: number, ancestors: StatusGovernance[]): void {
@@ -2217,7 +2221,7 @@ export class AtlasExplorerView extends ItemView {
 			// F5: once a row has an Item override, a modifier-click or a click on one of its controls never
 			// runs anything. With no override the click behaves exactly as before (F8).
 			const plain = !hasModifier(evt) && !evt.defaultPrevented && !clickHitsRowControl(evt, row, false);
-			if (!plain && hasActiveItemOverride(live.item, !!live.folderNode.apiSource)) return;
+			if (!plain && hasActiveItemOverride(live.item, !!sourceFieldsOf(live.folderNode).apiSource)) return;
 			// The Click function is an action too (F5): a modifier-click or a control click skips it and
 			// carries on with the source click action exactly as it did before the function existed.
 			void this.handleApiItemClick(view, folderNode, item, plain);
@@ -2245,9 +2249,10 @@ export class AtlasExplorerView extends ItemView {
 	 * truncation grouping, for a matching descendant — API rows are a Folder's rows too, just not
 	 * `ViewNode`s (G10), so they need the same "never hide a match behind a stale fold" treatment. */
 	private apiItemsMatchFilter(node: ViewNode): boolean {
-		if (!node.apiItemOrder) return false;
-		return node.apiItemOrder.some((itemId) => {
-			const item = node.apiItemState?.[itemId];
+		const shown = shownFieldsOf(node);
+		if (!shown.apiItemOrder) return false;
+		return shown.apiItemOrder.some((itemId) => {
+			const item = shown.apiItemState?.[itemId];
 			return item ? apiItemMatchesFilter(this.filterText, item.label, item.secondary) : false;
 		});
 	}
@@ -2355,7 +2360,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideManagedUnit(view: View, node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(view.id, node.folderSourceOwnerId);
-		return owner?.folderSource?.location === "outside";
+		return (owner ? sourceFieldsOf(owner) : undefined)?.folderSource?.location === "outside";
 	}
 
 	/** PR-5 (R1/R2 fix): true for an Outside-Vault-managed child whose owning source does not
@@ -2368,7 +2373,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideManagedAndUnresolved(view: View, node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(view.id, node.folderSourceOwnerId);
-		if (owner?.folderSource?.location !== "outside") return false;
+		if (!owner || sourceFieldsOf(owner).folderSource?.location !== "outside") return false;
 		// PR-5 (R10 fix): one stat per owner per render pass, not one per managed child row. Lazily
 		// created here too — a caller that reaches this method without going through a real `render()`
 		// (e.g. a test driving `renderNodeList` directly against a bare fake `this`) still gets a
@@ -2389,7 +2394,7 @@ export class AtlasExplorerView extends ItemView {
 		const node = this.plugin.viewsManager.getNode(viewId, nodeId);
 		if (!node || !node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(viewId, node.folderSourceOwnerId);
-		return owner?.folderSource?.location === "outside";
+		return (owner ? sourceFieldsOf(owner) : undefined)?.folderSource?.location === "outside";
 	}
 
 	// --- top-level render --------------------------------------------------------------------------
@@ -3204,7 +3209,7 @@ export class AtlasExplorerView extends ItemView {
 					if (this.matchesFilter(info.text)) bypass = true;
 				}
 				if (!bypass && this.apiItemsMatchFilter(node)) bypass = true;
-				if (!bypass && node.children.length > 0 && (await this.subtreeHasMatch(node.children, view))) bypass = true;
+				if (!bypass && childrenOf(node).length > 0 && (await this.subtreeHasMatch(childrenOf(node), view))) bypass = true;
 			}
 			resolved.push({ node, status, governor, bypass, ancestors: rowAncestors });
 		}
@@ -3219,7 +3224,7 @@ export class AtlasExplorerView extends ItemView {
 		// non-matching item is skipped entirely, before it can ever be sorted, counted, or truncated —
 		// a surviving match instead bypasses hide/truncate outright, same "a filter match is never
 		// folded away" rule real nodes already get.
-		if (apiOwner?.apiItemOrder) {
+		if (apiOwner && shownFieldsOf(apiOwner).apiItemOrder) {
 			// R3 fix: a Folder-source-demoted row (`item.folderSourceDeleted`, carrying the real index
 			// its `ViewNode` occupied among `apiOwner`'s children at the moment it was deleted) is
 			// spliced back in among those real children at (approximately) that same position, instead
@@ -3230,8 +3235,9 @@ export class AtlasExplorerView extends ItemView {
 			const realCount = resolved.length;
 			const positioned: { entry: Resolved; position: number }[] = [];
 			const trailing: Resolved[] = [];
-			for (const itemId of apiOwner.apiItemOrder) {
-				const item = apiOwner.apiItemState?.[itemId];
+			const ownerFields = shownFieldsOf(apiOwner);
+			for (const itemId of ownerFields.apiItemOrder ?? []) {
+				const item = ownerFields.apiItemState?.[itemId];
 				if (!item) continue;
 				if (filterActive && !apiItemMatchesFilter(this.filterText, item.label, item.secondary)) continue;
 				const pseudo = this.pseudoNodeForApiItem(item);
@@ -3394,7 +3400,7 @@ export class AtlasExplorerView extends ItemView {
 				continue;
 			}
 			const liftedAncestors = [...ancestors, node];
-			for (const child of node.children) {
+			for (const child of childrenOf(node)) {
 				if (this.isOutsideManagedAndUnresolved(view, child) || isHiddenRow(child)) continue;
 				rows.push({ node: child, ancestors: liftedAncestors });
 			}
@@ -3613,7 +3619,7 @@ export class AtlasExplorerView extends ItemView {
 			// R18: a Folder's API rows are its rows too, just not `ViewNode` children (G10) — a filter
 			// match among them must force-reveal the Folder the same as a matching real descendant would.
 			if (this.apiItemsMatchFilter(n)) return true;
-			if (n.children.length > 0 && (await this.subtreeHasMatch(n.children, view))) return true;
+			if (childrenOf(n).length > 0 && (await this.subtreeHasMatch(childrenOf(n), view))) return true;
 		}
 		return false;
 	}
@@ -3654,7 +3660,7 @@ export class AtlasExplorerView extends ItemView {
 		if (filterActive) {
 			if (!this.preFilterCollapsedState) this.preFilterCollapsedState = new Map();
 			if (!this.preFilterCollapsedState.has(node.id)) this.preFilterCollapsedState.set(node.id, node.collapsed);
-			if ((await this.subtreeHasMatch(node.children, view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
+			if ((await this.subtreeHasMatch(childrenOf(node), view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
 		}
 		return effectiveCollapsed;
 	}
@@ -3688,7 +3694,7 @@ export class AtlasExplorerView extends ItemView {
 		// this same list's sort/truncate pass, right behind the real children, instead of a second
 		// `renderApiItems` pass with no sort/truncate logic of its own.
 		const apiOwner = nodeHasApiRows(node) ? node : undefined;
-		await this.renderNodeList(node.children, childrenInner, view, depth + 1, [node, ...ancestors], apiOwner);
+		await this.renderNodeList(childrenOf(node), childrenInner, view, depth + 1, [node, ...ancestors], apiOwner);
 
 		// Local optimistic state, not `node.collapsed` — real bug caught in review: `node.collapsed`
 		// only updates once the delayed `setNodeCollapsed` below actually runs, so a second click
@@ -3806,30 +3812,30 @@ export class AtlasExplorerView extends ItemView {
 	 * row and a unit's row — a unit can hold the exact same kinds of data source (after Create or
 	 * Swap), and needs the same ok/grey/red/amber signal, not just a meta folder's `renderNode` branch. */
 	private renderConnectionDots(row: HTMLElement, node: ViewNode): void {
-		if (node.apiSource || node.csvSource || node.markdownTableSource) {
+		if (sourceFieldsOf(node).apiSource || sourceFieldsOf(node).csvSource || sourceFieldsOf(node).markdownTableSource) {
 			// G11/PR-7/PR-8: connection dot — green ok / grey never-refreshed / red last-refresh-failed
 			// / amber (PR-3) waiting on an unanswered automatic delete confirmation. CSV and Markdown
 			// Table both share this exact dot: their controllers write the same `apiCache`/
 			// `apiAwaitingConfirmation` fields an API source does.
 			const dot = row.createSpan({
-				cls: `atlas-api-connection-dot atlas-api-dot-${dotStateFor(node.apiCache, node.apiAwaitingConfirmation)}`,
+				cls: `atlas-api-connection-dot atlas-api-dot-${dotStateFor(sourceFieldsOf(node).apiCache, sourceFieldsOf(node).apiAwaitingConfirmation)}`,
 			});
 			// The pane carries the time-free tooltip (`data-atlas-tip`, which `paneOutput` compares). The
 			// "N m ago" form changes with the clock alone, so it is written only while the dot is hovered
 			// and read fresh from the node then, never baked into output that is compared for changes.
-			const stable = dotTooltip(node.apiCache, null, node.apiAwaitingConfirmation);
+			const stable = dotTooltip(sourceFieldsOf(node).apiCache, null, sourceFieldsOf(node).apiAwaitingConfirmation);
 			dot.dataset.atlasTip = stable;
 			setTooltip(dot, stable);
 			let shown = stable;
 			dot.addEventListener("mouseover", () => {
 				const current = this.plugin.viewsManager.getNode(this.plugin.viewsManager.getActiveView().id, node.id) ?? node;
-				const text = dotTooltip(current.apiCache, Date.now(), current.apiAwaitingConfirmation);
+				const text = dotTooltip(sourceFieldsOf(current).apiCache, Date.now(), sourceFieldsOf(current).apiAwaitingConfirmation);
 				if (text === shown) return;
 				shown = text;
 				setTooltip(dot, text);
 			});
 		}
-		if (node.folderSource?.location === "outside") {
+		if (sourceFieldsOf(node).folderSource?.location === "outside") {
 			// PR-5 (G6/G11): recomputed fresh on every render (same "no cached connection state
 			// anywhere" design as the modal's own dot) — load and focus-regain both already trigger a
 			// render via `queueRender`, so this alone satisfies the recheck-on-load/focus-regain
@@ -3878,7 +3884,7 @@ export class AtlasExplorerView extends ItemView {
 			// `effectiveCollapsed` is computed once here (not inside `renderFoldableChildren`, which
 			// now just takes it as a parameter) so both the drop zone and the fold state below agree.
 			const effectiveCollapsed = await this.computeEffectiveCollapsed(node, view);
-			const metaHasBottomZone = !((node.children.length > 0 || nodeHasApiRows(node)) && !effectiveCollapsed);
+			const metaHasBottomZone = !((childrenOf(node).length > 0 || nodeHasApiRows(node)) && !effectiveCollapsed);
 			this.makeDropZone(row, { kind: "node", nodeId: node.id, viewId: view.id }, metaHasBottomZone);
 			row.addEventListener("keydown", (evt) => this.handleRowKeydown(evt, node, view));
 			row.tabIndex = 0;
@@ -3943,7 +3949,7 @@ export class AtlasExplorerView extends ItemView {
 		// A row with no children has nothing to sort, so the status sort it would only inherit from
 		// a governor above is not shown (that would put an icon on every leaf in a sorted list); an
 		// explicitly set own mode still shows.
-		if (node.children.length > 0 || node.sortMode !== undefined) {
+		if (childrenOf(node).length > 0 || node.sortMode !== undefined) {
 			this.renderSortIndicator(row, node, this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
 		}
 		if (info.secondary) row.createSpan({ cls: "atlas-row-secondary", text: info.secondary });
@@ -3994,7 +4000,7 @@ export class AtlasExplorerView extends ItemView {
 		});
 		wireMiddleClickOpen(row, { ref, missing: info.missing, outsideManaged }, () => refTargetExists(this.plugin.app, this.plugin.settings, ref), (r, newTab) => void this.openRef(r, newTab));
 		// PR-1 (G11c): a unit holding a data source draws its rows even with an empty `children` array.
-		const hasFoldableChildren = node.children.length > 0 || nodeHasApiRows(node);
+		const hasFoldableChildren = childrenOf(node).length > 0 || nodeHasApiRows(node);
 		// PR-3 (G1/Q7): only bothers computing the real fold state (an async filter-reveal check)
 		// when this row actually has something foldable — a childless/non-sourced unit row never
 		// shows anything below it either way, so its bottom-edge zone is always the plain 25/50/25
@@ -4748,7 +4754,7 @@ export class AtlasExplorerView extends ItemView {
 				// way). Re-reading each node's real post-move position with `findNodeParent` and chaining
 				// the next index off *that* keeps the batch landing correctly regardless of which parent
 				// each row started in, or whether a given move turned out to be a no-op.
-				let index = position ?? (parentId ? (this.findNodeAnywhere(view.root, parentId)?.node.children.length ?? 0) : view.root.length);
+				let index = position ?? (parentId ? (this.findNodeAnywhere(view.root, parentId)?.node ? childrenOf(this.findNodeAnywhere(view.root, parentId)!.node).length : 0) : view.root.length);
 				for (const nodeId of toMove) {
 					if (this.plugin.viewsManager.moveNode(viewId, nodeId, parentId, index)) {
 						const landed = this.findNodeParent(view.root, nodeId, null);
@@ -4784,7 +4790,7 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	private nodeContainsDescendant(node: ViewNode, targetId: string): boolean {
-		for (const child of node.children) {
+		for (const child of childrenOf(node)) {
 			if (child.id === targetId || this.nodeContainsDescendant(child, targetId)) return true;
 		}
 		return false;
@@ -4798,7 +4804,7 @@ export class AtlasExplorerView extends ItemView {
 		const index = nodes.findIndex((n) => n.id === targetId);
 		if (index !== -1) return { parentId, index };
 		for (const node of nodes) {
-			const found = this.findNodeParent(node.children, targetId, node.id);
+			const found = this.findNodeParent(childrenOf(node), targetId, node.id);
 			if (found) return found;
 		}
 		return null;
@@ -4813,7 +4819,7 @@ export class AtlasExplorerView extends ItemView {
 	private ancestorChainFor(nodes: ViewNode[], targetId: string, aboveChain: StatusGovernance[]): StatusGovernance[] | null {
 		for (const node of nodes) {
 			if (node.id === targetId) return [node, ...aboveChain];
-			const found = this.ancestorChainFor(node.children, targetId, [node, ...aboveChain]);
+			const found = this.ancestorChainFor(childrenOf(node), targetId, [node, ...aboveChain]);
 			if (found) return found;
 		}
 		return null;
@@ -4839,7 +4845,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideSourceFolder(view: View, parentId: string | null): boolean {
 		if (parentId === null) return false;
 		const found = this.findNodeAnywhere(view.root, parentId);
-		return !!found && found.node.folderSource?.location === "outside";
+		return !!found && sourceFieldsOf(found.node).folderSource?.location === "outside";
 	}
 
 	/** PR-4 (G22): true when any node in `payload` (a live drag) is currently a child of
@@ -5009,7 +5015,7 @@ export class AtlasExplorerView extends ItemView {
 	private findNodeAnywhere(nodes: ViewNode[], nodeId: string): { node: ViewNode } | null {
 		for (const node of nodes) {
 			if (node.id === nodeId) return { node };
-			const found = this.findNodeAnywhere(node.children, nodeId);
+			const found = this.findNodeAnywhere(childrenOf(node), nodeId);
 			if (found) return found;
 		}
 		return null;
@@ -5338,7 +5344,7 @@ export class AtlasExplorerView extends ItemView {
 		const filterActive = newNode.type === "unit" && !this.matchesFilter(displayText);
 		const liveParent = this.plugin.viewsManager.getNode(view.id, parentNode.id);
 		if (!liveParent) return { filterActive };
-		const liveNode = liveParent.children.find((c) => c.id === newNode.id) ?? newNode;
+		const liveNode = childrenOf(liveParent).find((c) => c.id === newNode.id) ?? newNode;
 		const ancestors: StatusGovernance[] = [liveParent, ...this.ancestorsForNode(view, liveParent.id)];
 		const sm = this.plugin.statusesManager;
 		const governor = sm.findGoverningAncestor(ancestors, liveNode);
@@ -5348,7 +5354,7 @@ export class AtlasExplorerView extends ItemView {
 		if (hiddenBySortOrGrouping) return { filterActive, hiddenBySortOrGrouping };
 		const config = governor.truncatedStatuses?.[status.id];
 		if (!config?.enabled) return { filterActive };
-		const sameStatusSiblings = liveParent.children.filter((sibling) => sm.resolveNodeStatus(ancestors, sibling)?.id === status.id).length;
+		const sameStatusSiblings = childrenOf(liveParent).filter((sibling) => sm.resolveNodeStatus(ancestors, sibling)?.id === status.id).length;
 		if (sameStatusSiblings < 2) return { filterActive };
 		const key = (governor === view ? `view:${view.id}` : `node:${(governor as ViewNode).id}`) + `:${status.id}`;
 		if (this.expandedTruncationGroups.has(key)) return { filterActive };
@@ -5365,7 +5371,7 @@ export class AtlasExplorerView extends ItemView {
 		const walk = (nodes: ViewNode[], chain: StatusGovernance[]): StatusGovernance[] | null => {
 			for (const candidate of nodes) {
 				if (candidate.id === targetId) return chain;
-				const found = walk(candidate.children, [candidate, ...chain]);
+				const found = walk(childrenOf(candidate), [candidate, ...chain]);
 				if (found) return found;
 			}
 			return null;
@@ -5509,7 +5515,8 @@ export class AtlasExplorerView extends ItemView {
 		const { viewsManager } = this.plugin;
 		const target: ClickActionTarget = item ? "api-item" : node.type === "meta" ? "folder" : "module";
 		// Read live at open time, not at menu-build time: the row may have changed since the menu was drawn.
-		const stored = item ? viewsManager.getNode(view.id, node.id)?.apiItemState?.[item.id]?.clickAction : viewsManager.getNode(view.id, node.id)?.clickAction;
+		const liveNode = viewsManager.getNode(view.id, node.id);
+		const stored = item ? (liveNode ? itemHolderOf(liveNode, item.id)?.apiItemState?.[item.id]?.clickAction : undefined) : liveNode?.clickAction;
 		const modal: ClickActionModal = new ClickActionModal(
 			this.plugin.app,
 			target,
@@ -6249,7 +6256,7 @@ export class AtlasExplorerView extends ItemView {
 		if (evt.key === "Enter" && node.type === "unit" && node.ref && !this.isOutsideManagedUnit(view, node)) {
 			evt.preventDefault();
 			void this.openRef(node.ref);
-		} else if (evt.key === " " && (node.type === "meta" || node.children.length > 0 || nodeHasApiRows(node))) {
+		} else if (evt.key === " " && (node.type === "meta" || childrenOf(node).length > 0 || nodeHasApiRows(node))) {
 			// PR 12: keyboard parity for the new unit-node chevrons — same fold/unfold toggle meta
 			// folders already had, now also reachable without a mouse for a unit that's gained
 			// meta-nested children. PR-1 R5: a unit with source rows but no children is foldable too,

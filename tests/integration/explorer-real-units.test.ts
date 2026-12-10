@@ -6,6 +6,7 @@ import { UnitRef, View, ViewNode } from "../../src/types";
 import { callRenderNodeList, folderGovernor, makeFakeExplorer, makeStatusesManager, rowOrder } from "../unit/explorer-view-sort-truncate-helpers";
 import { fileUnits, keyAt, makeHarness, stubLayout } from "../unit/explorer-view-scroll-helpers";
 
+import { childrenOf } from "../../src/hierarchies";
 /** G7/G9: Inside-Vault Folder-source children (`folderSourceManaged: true`) are ordinary real
  * `ViewNode` units — place/nest/reorder, status assign, sort/truncate, and remove-from-view must
  * behave identically for them as for any other real unit, because nothing in `ViewsManager` or
@@ -60,8 +61,8 @@ describe.each(KINDS)("G7 — place/nest/reorder behave identically for $label", 
 
 		const result = vm.getViews()[0];
 		expect(result.root).toHaveLength(1);
-		expect(result.root[0].children).toHaveLength(1);
-		expect(result.root[0].children[0].ref).toEqual({ kind: "file", path: "child.md" });
+		expect(childrenOf(result.root[0])).toHaveLength(1);
+		expect(childrenOf(result.root[0])[0].ref).toEqual({ kind: "file", path: "child.md" });
 	});
 
 	it("refuses nesting a node into its own descendant, same as any other unit", () => {
@@ -70,7 +71,7 @@ describe.each(KINDS)("G7 — place/nest/reorder behave identically for $label", 
 		place(vm, view.id, { kind: "file", path: "parent.md" }, null);
 		const parent = vm.getViews()[0].root[0];
 		place(vm, view.id, { kind: "file", path: "child.md" }, parent.id);
-		const child = vm.getNode(view.id, parent.id)!.children[0];
+		const child = childrenOf(vm.getNode(view.id, parent.id)!)[0];
 
 		expect(vm.moveNode(view.id, parent.id, child.id, 0)).toBe(false);
 	});
@@ -153,7 +154,7 @@ describe("E2 — a file both inside a Folder source's target AND separately dupl
 function findByRef(nodes: ViewNode[], ref: UnitRef): ViewNode | null {
 	for (const node of nodes) {
 		if (node.ref && node.ref.kind === ref.kind && node.ref.path === ref.path) return node;
-		const found = findByRef(node.children, ref);
+		const found = findByRef(childrenOf(node), ref);
 		if (found) return found;
 	}
 	return null;

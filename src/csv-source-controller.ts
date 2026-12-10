@@ -7,6 +7,7 @@ import { parseCsv } from "./csv-parsing";
 import { ConfirmDeleteAnswer } from "./api-source-controller";
 import { cacheSnapshot } from "./api-cache-snapshot";
 import { ApiCache, CsvSourceConfig, ViewNode } from "./types";
+import { sourceFieldsOf } from "./hierarchies";
 
 export interface CsvRefreshDeps {
 	vault: Vault;
@@ -67,11 +68,11 @@ export class CsvSourceController {
 		// Same race-guard `ApiSourceController.doRefresh` uses: re-checked after every await so a
 		// refresh that started against a source no longer in place (Remove data source, a later save,
 		// Delete folder) never writes its cache/rows/itemState back onto the node.
-		const startingCsvSource = node.csvSource;
+		const startingCsvSource = sourceFieldsOf(node).csvSource;
 		const sourceChanged = (): boolean => {
-			if (node.csvSource === startingCsvSource) return false;
-			if (node.csvSource === undefined || startingCsvSource === undefined) return true;
-			return JSON.stringify(node.csvSource) !== JSON.stringify(startingCsvSource);
+			if (sourceFieldsOf(node).csvSource === startingCsvSource) return false;
+			if (sourceFieldsOf(node).csvSource === undefined || startingCsvSource === undefined) return true;
+			return JSON.stringify(sourceFieldsOf(node).csvSource) !== JSON.stringify(startingCsvSource);
 		};
 		// PR-1 R4 fix: this now runs on every view load/switch with no toggle (PR-1 removed CSV's
 		// refresh-every setting), so persisting unconditionally would write data.json on every one of
@@ -85,7 +86,7 @@ export class CsvSourceController {
 			const file = deps.vault.getAbstractFileByPath(source.path);
 			if (!(file instanceof TFile)) {
 				// G23/E4: the source file is missing — reported the same way a dead API URL would be.
-				node.apiCache = emptyCache(node.apiCache, now(), `File not found: ${source.path}`);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), `File not found: ${source.path}`);
 				persistIfChanged();
 				return;
 			}
@@ -96,7 +97,7 @@ export class CsvSourceController {
 
 			const parsed = parseCsv(text);
 			if (!parsed.ok) {
-				node.apiCache = emptyCache(node.apiCache, now(), parsed.error);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), parsed.error);
 				persistIfChanged();
 				return;
 			}
@@ -110,7 +111,7 @@ export class CsvSourceController {
 			if (sourceChanged()) return;
 
 			if (isMapError(mapped)) {
-				node.apiCache = emptyCache(node.apiCache, now(), mapped.error);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), mapped.error);
 				persistIfChanged();
 				return;
 			}
@@ -124,7 +125,7 @@ export class CsvSourceController {
 			// PR-6 (R7 fix): see `splitFolderSourceDeleted`'s doc comment — a Folder-source-demoted
 			// placeholder can be sitting on this same node (switching source types leaves
 			// `apiItemState`/`apiItemOrder` as-is), and must not be reconciled by this refresh.
-			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(node.apiItemState, node.apiItemOrder);
+			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(sourceFieldsOf(node).apiItemState, sourceFieldsOf(node).apiItemOrder);
 			const plan = planApiRefresh({
 				prevState: apiState,
 				prevOrder: apiOrder,
@@ -137,7 +138,7 @@ export class CsvSourceController {
 			});
 
 			const applyCacheSuccess = () => {
-				node.apiCache = {
+				sourceFieldsOf(node).apiCache = {
 					fetchedAt,
 					ok: true,
 					error: null,
@@ -150,15 +151,15 @@ export class CsvSourceController {
 
 			if (!plan.needsConfirmation) {
 				const merged = applyMergeResult(plan.result, deletedState, deletedOrder);
-				node.apiItemState = merged.itemState;
-				node.apiItemOrder = merged.order;
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiItemState = merged.itemState;
+				sourceFieldsOf(node).apiItemOrder = merged.order;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
-			if (trigger === "automatic" && node.apiAwaitingConfirmation) {
+			if (trigger === "automatic" && sourceFieldsOf(node).apiAwaitingConfirmation) {
 				return;
 			}
 
@@ -168,25 +169,25 @@ export class CsvSourceController {
 
 			if (answer === "confirmed") {
 				const merged = applyMergeResult(plan.result, deletedState, deletedOrder);
-				node.apiItemState = merged.itemState;
-				node.apiItemOrder = merged.order;
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiItemState = merged.itemState;
+				sourceFieldsOf(node).apiItemOrder = merged.order;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
 			if (answer === "cancelled" || trigger === "manual") {
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
-			node.apiAwaitingConfirmation = true;
+			sourceFieldsOf(node).apiAwaitingConfirmation = true;
 			persistIfChanged();
 		} catch (err) {
-			node.apiCache = emptyCache(node.apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
+			sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
 			persistIfChanged();
 		}
 	}

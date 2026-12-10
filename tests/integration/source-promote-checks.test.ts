@@ -8,6 +8,7 @@ import { createMoveNodeTool, createCreateFolderTool, createRemoveNodeTool } from
 import { makeSourcesRig, sectionEl, sectionRows, sectionTitles, type SourcesRig } from "../sources-explorer-fixture";
 import { sourcesVaultPaths } from "../sources-vault";
 
+import { childrenOf } from "../../src/hierarchies";
 // PR-12, tester round 1: the checklist lines that were not exercised live, pinned at the level a test can reach.
 // C13 (Return to parent offline), C20 (a vault folder promoted), C22 (Sources/ unchanged on disk), C23 (F1: no index
 // of a promoted source), C25 (F10: views, MCP tools and data.json unchanged). Same rig as source-promote-flow.test.ts:
@@ -154,7 +155,7 @@ describe("C22 (F2): Sources/ is the same before and after a promote and after a 
 	it("the vault's Sources/ folder and the real fixture directory list the same entries at each step, and a promote never changes the link set", async () => {
 		await promotingRig();
 		const real = join(__dirname, "..", "fixtures", "sources-vault", "Sources");
-		const mock = () => (rig!.app.vault.getAbstractFileByPath("Sources") as unknown as { children: Array<{ name: string }> }).children.map((c) => c.name).sort();
+		const mock = () => childrenOf((rig!.app.vault.getAbstractFileByPath("Sources") as unknown as { children: Array<{ name: string }> })).map((c) => c.name).sort();
 		const disk = () => readdirSync(real).sort();
 		const before = { mock: mock(), disk: disk() };
 
@@ -186,7 +187,7 @@ describe("C23 (F1): Atlas keeps no index of the promoted source", () => {
 });
 
 describe("C25 (F10): free blocks, modules, statuses, views and the MCP arrange tools behave the same", () => {
-	const flat = (nodes: Array<{ children?: unknown[] }>): Array<Record<string, unknown>> => nodes.flatMap((n) => [n as Record<string, unknown>, ...flat((n.children ?? []) as Array<{ children?: unknown[] }>)]);
+	const flat = (nodes: Array<{ children?: unknown[] }>): Array<Record<string, unknown>> => nodes.flatMap((n) => [n as Record<string, unknown>, ...flat((childrenOf(n) ?? []) as Array<{ children?: unknown[] }>)]);
 
 	it("move_node, create_folder and remove_node on a view that holds a promoted folder's unit give the same results before and after a promote; the views hold no source name", async () => {
 		await promotingRig();

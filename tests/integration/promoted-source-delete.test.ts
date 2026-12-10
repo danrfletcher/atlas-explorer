@@ -12,6 +12,8 @@ import type { ViewsManager } from "../../src/views";
 import { seedPaths } from "../sources-vault";
 import { wirePluginVaultEvents } from "../sources-plugin-wiring";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 // PR-12 (E5, R3-4): a promoted source's folder deleted or unplugged. Deletes under it arrive as vault `delete`
 // events; the real `AtlasPlugin.onVaultDeleteEvent` must treat them as "missing", not as the user deleting notes:
 // the view node's placeholder `noteRef` and the graduation state stay, and nothing pairs a later create as a move.
@@ -51,9 +53,9 @@ function setup() {
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, `Holder ${path}`)!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": { id: "1", label: "x", kind: "placeholder", noteRef: { kind: "file", path } } as never };
-		node.apiItemOrder = ["1"];
-		return () => vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef;
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "x", kind: "placeholder", noteRef: { kind: "file", path } } as never };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
+		return () => sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef;
 	};
 	/** Obsidian's delete events for a vanished folder: children first. */
 	const deleteAll = async (...paths: string[]) => {

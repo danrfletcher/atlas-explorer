@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf } from "../../src/hierarchies";
 /** PR-1 T5: removing a Folder-source owner (via "Remove from view", the Delete key or drag-to-inbox,
  * all of which end up in `ViewsManager.unplaceNode`) used to promote its managed children up one
  * level along with any ordinary ones — exactly the same rule `deleteMetaFolder` uses for a meta
@@ -21,7 +22,7 @@ describe("PR-1 T5 — removing a Folder-source owner drops its own managed child
 		vm.setFolderSource(view.id, owner.id, { location: "outside", path: "", showFiles: true, showFolders: true });
 
 		vm.placeUnit(view.id, { kind: "file", path: "ExternalNote.md" }, owner.id);
-		const managedChild = vm.getNode(view.id, owner.id)!.children[0];
+		const managedChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		managedChild.folderSourceManaged = true;
 		managedChild.folderSourceOwnerId = owner.id;
 
@@ -62,7 +63,7 @@ describe("PR-1 T5 — removing a Folder-source owner drops its own managed child
 		vm.setFolderSource(view.id, owner.id, { location: "outside", path: "", showFiles: true, showFolders: true });
 
 		vm.placeUnit(view.id, { kind: "file", path: "ExternalNote.md" }, owner.id);
-		const managedChild = vm.getNode(view.id, owner.id)!.children[0];
+		const managedChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		managedChild.folderSourceManaged = true;
 		managedChild.folderSourceOwnerId = owner.id;
 

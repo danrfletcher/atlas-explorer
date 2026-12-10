@@ -8,6 +8,7 @@ import { buildFolderSourceChildren, collectManagedRefKeys, folderToRows, reconci
 import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig, UnitRef, ViewNode, unitRefKey } from "../../src/types";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 function source(overrides: Partial<FolderSourceConfig> = {}): FolderSourceConfig {
 	return {
 		location: "inside",
@@ -377,7 +378,7 @@ describe("buildFolderSourceChildren — location 'outside', R1/R2 (PR-5)", () =>
 			expect(managedFile.collapsed).toBe(true);
 			expect(afterRecovery).toContain(managedFolder);
 			expect(managedFolder.explicitStatusId).toBe("done");
-			expect(managedFolder.children).toEqual([nestedChild]);
+			expect(childrenOf(managedFolder)).toEqual([nestedChild]);
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
@@ -400,7 +401,7 @@ describe("vault-relative path storage round-trip — G5", () => {
 		expect(persistedJson).not.toMatch(/"path":"\/|"path":"[A-Za-z]:\\/);
 
 		const reloaded = new ViewsManager({} as App, JSON.parse(persistedJson), "", () => {});
-		const reloadedSource = reloaded.getNode(view.id, folder.id)!.folderSource!;
+		const reloadedSource = sourceFieldsOf(reloaded.getNode(view.id, folder.id)!).folderSource!;
 		expect(reloadedSource.location).toBe("inside");
 		expect(reloadedSource.path).toBe("Projects/Sub");
 		expect(reloadedSource.showFiles).toBe(true);
@@ -417,7 +418,7 @@ describe("ref-rewrite-on-rename — G5", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		expect(vm.getNode(view.id, folder.id)!.folderSource!.path).toBe("Renamed");
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!.path).toBe("Renamed");
 	});
 
 	it("onVaultRename rewrites folderSource.path when an ancestor folder is renamed/moved (descendant path)", () => {
@@ -428,7 +429,7 @@ describe("ref-rewrite-on-rename — G5", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		expect(vm.getNode(view.id, folder.id)!.folderSource!.path).toBe("Renamed/Sub");
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!.path).toBe("Renamed/Sub");
 	});
 
 	it("onVaultRename leaves an unrelated folderSource.path untouched", () => {
@@ -439,7 +440,7 @@ describe("ref-rewrite-on-rename — G5", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		expect(vm.getNode(view.id, folder.id)!.folderSource!.path).toBe("Unrelated");
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!.path).toBe("Unrelated");
 	});
 });
 
@@ -474,7 +475,7 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		const rewritten = vm.getNode(view.id, folder.id)!.folderSource!;
+		const rewritten = sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!;
 		expect(rewritten.path).toBe("Renamed");
 		expect(rewritten.removedRefs).toEqual(["file:Renamed/a.md"]);
 	});
@@ -487,7 +488,7 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 
 		vm.onVaultRename("Projects/a.md", "Projects/renamed.md");
 
-		const rewritten = vm.getNode(view.id, folder.id)!.folderSource!;
+		const rewritten = sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!;
 		expect(rewritten.path).toBe("Projects");
 		expect(rewritten.removedRefs).toEqual(["file:Projects/renamed.md"]);
 	});
@@ -504,7 +505,7 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		const rewritten = vm.getNode(view.id, folder.id)!.folderSource!;
+		const rewritten = sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!;
 		expect(rewritten.removedRefs).toEqual(["folder:Renamed/Sub", "block:Renamed/a.md#^abc"]);
 	});
 
@@ -516,7 +517,7 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 
 		vm.onVaultRename("Projects", "Renamed");
 
-		const rewritten = vm.getNode(view.id, folder.id)!.folderSource!;
+		const rewritten = sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!;
 		expect(rewritten.removedRefs).toEqual(["file:Unrelated/a.md"]);
 	});
 
@@ -528,7 +529,7 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 
 		vm.onVaultRename("Projects/Ideas.md", "Projects/Renamed.md");
 
-		const rewritten = vm.getNode(view.id, folder.id)!.folderSource!;
+		const rewritten = sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!;
 		// Splitting at the last '#' (the R4 fix) would misread the path as 'Projects/Ideas.md#H1' and
 		// leave this key unrewritten; splitting at the first would misread a '#'-in-path case (R4).
 		// Only matching the known `oldPath` by prefix gets both right.
@@ -545,13 +546,13 @@ describe("removedRefs-rewrite-on-rename — R8", () => {
 		vm.setFolderSource(view.id, folder.id, source({ path: "Proj" }));
 		vm.refreshFolderSource(view.id, folder.id);
 
-		const aNode = vm.getNode(view.id, folder.id)!.children.find((n) => n.ref && n.ref.path === "Proj/a.md")!;
+		const aNode = childrenOf(vm.getNode(view.id, folder.id)!).find((n) => n.ref && n.ref.path === "Proj/a.md")!;
 		vm.unplaceNode(view.id, aNode.id);
-		expect(vm.getNode(view.id, folder.id)!.folderSource!.removedRefs).toEqual(["file:Proj/a.md"]);
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!.removedRefs).toEqual(["file:Proj/a.md"]);
 
 		return app.vault.rename(aFile, "Proj/renamed.md").then(() => {
 			vm.onVaultRename("Proj/a.md", "Proj/renamed.md");
-			expect(vm.getNode(view.id, folder.id)!.folderSource!.removedRefs).toEqual(["file:Proj/renamed.md"]);
+			expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).folderSource!.removedRefs).toEqual(["file:Proj/renamed.md"]);
 
 			vm.refreshFolderSource(view.id, folder.id);
 
@@ -566,7 +567,7 @@ function countRef(nodes: ViewNode[], ref: UnitRef): number {
 	let count = 0;
 	for (const node of nodes) {
 		if (node.ref && node.ref.kind === ref.kind && node.ref.path === ref.path) count += 1;
-		count += countRef(node.children, ref);
+		count += countRef(childrenOf(node), ref);
 	}
 	return count;
 }
@@ -588,7 +589,7 @@ describe("R1 end-to-end — a managed row survives refresh after being moved or 
 	it("nesting a managed child under another managed child, then refreshing, does not duplicate it", () => {
 		const { vm, view, folder } = makeRealViewsManager();
 		const aRef: UnitRef = { kind: "file", path: "Projects/a.md" };
-		const children = vm.getNode(view.id, folder.id)!.children;
+		const children = childrenOf(vm.getNode(view.id, folder.id)!);
 		const aNode = children.find((n) => n.ref && n.ref.path === "Projects/a.md")!;
 		const bNode = children.find((n) => n.ref && n.ref.path === "Projects/b.md")!;
 
@@ -596,13 +597,13 @@ describe("R1 end-to-end — a managed row survives refresh after being moved or 
 		vm.refreshFolderSource(view.id, folder.id);
 
 		expect(countRef(view.root, aRef)).toBe(1);
-		expect(vm.getNode(view.id, bNode.id)!.children.some((n) => n.id === aNode.id)).toBe(true);
+		expect(childrenOf(vm.getNode(view.id, bNode.id)!).some((n) => n.id === aNode.id)).toBe(true);
 	});
 
 	it("dragging a managed child out to the view's top level, then refreshing, does not duplicate it", () => {
 		const { vm, view, folder } = makeRealViewsManager();
 		const aRef: UnitRef = { kind: "file", path: "Projects/a.md" };
-		const children = vm.getNode(view.id, folder.id)!.children;
+		const children = childrenOf(vm.getNode(view.id, folder.id)!);
 		const aNode = children.find((n) => n.ref && n.ref.path === "Projects/a.md")!;
 
 		expect(vm.moveNode(view.id, aNode.id, null, view.root.length)).toBe(true);
@@ -615,7 +616,7 @@ describe("R1 end-to-end — a managed row survives refresh after being moved or 
 	it("removing a managed child via unplaceNode, then refreshing, does not resurrect it", () => {
 		const { vm, view, folder } = makeRealViewsManager();
 		const aRef: UnitRef = { kind: "file", path: "Projects/a.md" };
-		const children = vm.getNode(view.id, folder.id)!.children;
+		const children = childrenOf(vm.getNode(view.id, folder.id)!);
 		const aNode = children.find((n) => n.ref && n.ref.path === "Projects/a.md")!;
 
 		vm.unplaceNode(view.id, aNode.id);
@@ -664,7 +665,7 @@ describe("R1 fix — removing a folder-source owner lifts a hand-nested grandchi
 		expect(view.root.some((n) => n.id === "managed")).toBe(true);
 		const promoted = vm.getNode(view.id, "managed")!;
 		expect(promoted).toBeDefined();
-		expect(promoted.children.some((n) => n.id === "grandchild")).toBe(true);
+		expect(childrenOf(promoted).some((n) => n.id === "grandchild")).toBe(true);
 		expect(vm.getNode(view.id, "grandchild")).toBeDefined();
 	});
 
@@ -790,7 +791,7 @@ describe("PR-1.F2 — reconcile widens the desired set, and never drops a non-ma
 		try {
 			const second = reconcileJobs(first, jobsSource(ACTIVE_RULES));
 			expect(pathsOf(second)).toEqual(["Jobs/acme.md", "Jobs/gamma.md", "Jobs/beta.md"]);
-			expect(second[second.length - 1].children).toEqual([]);
+			expect(childrenOf(second[second.length - 1])).toEqual([]);
 		} finally {
 			FRONTMATTER["Jobs/beta.md"] = { status: "done" };
 		}
@@ -820,7 +821,7 @@ describe("PR-1.F2 — the hidden-at-save flag per mode, set on Save and cleared 
 		vm.setFolderSource(viewId, folder.id, { ...jobsSource(), mode });
 		vm.refreshFolderSource(viewId, folder.id);
 		vm.onMetadataResolved();
-		const rowOf = (path: string) => vm.getNode(viewId, folder.id)!.children.find((c) => c.ref?.path === path)!;
+		const rowOf = (path: string) => childrenOf(vm.getNode(viewId, folder.id)!).find((c) => c.ref?.path === path)!;
 		return { vm, viewId, folder, rowOf };
 	}
 
@@ -850,6 +851,6 @@ describe("PR-1.F2 — the hidden-at-save flag per mode, set on Save and cleared 
 		expect(rowOf("Jobs/beta.md").folderSourceHiddenAtSave).toBeUndefined();
 		expect(rowOf("Jobs/acme.md").folderSourceHiddenAtSave).toBe(true);
 		vm.setFolderSource(viewId, folder.id, { ...jobsSource(), mode: "merge" });
-		expect(vm.getNode(viewId, folder.id)!.children.some((c) => c.folderSourceHiddenAtSave)).toBe(false);
+		expect(childrenOf(vm.getNode(viewId, folder.id)!).some((c) => c.folderSourceHiddenAtSave)).toBe(false);
 	});
 });
