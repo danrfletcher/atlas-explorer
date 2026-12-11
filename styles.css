@@ -755,6 +755,17 @@ input.atlas-yaml-key-invalid[type="text"]:not(:disabled) {
 	opacity: 0.45;
 }
 
+/* PR-8 (G17): the "N more. Show 500 more" row that closes a capped Disk folder. A modifier class on the row and one on
+ * its text; the shared `.atlas-row-text` rule is untouched. It has no chevron or icon slot, so its text is pushed past
+ * the two (14px chevron + 18px icon + two 6px gaps) to line up with the text of the rows above it. */
+.atlas-row-disk-more {
+	color: var(--text-muted);
+}
+
+.atlas-row-disk-more .atlas-disk-more-text {
+	margin-left: 44px;
+}
+
 /* PR-4 (G21): the Show hidden / Hide hidden control at the top of Module Contents. It stays in view while
  * the tree scrolls under it. */
 .atlas-module-show-hidden-bar {

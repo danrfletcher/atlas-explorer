@@ -48,6 +48,8 @@ import { StatusDefinition, pluralizeStatusLabel } from "./statuses";
 import { openStatusPickerPopup } from "./status-popup";
 import { createInterfaceNote, findInterfaceNote } from "./interface-notes";
 import { type DiskListingRules, listDiskRows, listModuleEntries } from "./module-listing";
+import { capRows, nextLimit, revealKey, revealStoreOf } from "./row-cap";
+import { renderDiskMoreRow } from "./disk-more-row";
 import { refTargetExists, suppressMiddleButtonAutoscroll, wireMiddleClickOpen } from "./middle-click-open";
 import { addBlock } from "./commands";
 import { addCreateModuleItem, startCreateModule, unitForRef } from "./create-module";
@@ -2456,12 +2458,23 @@ export class AtlasExplorerView extends ItemView {
 			rows.sort((a, b) => compareSortKeys(directMode, !!directGovernor.sortReverse, keyOf(a), keyOf(b)));
 		}
 
-		for (const { entry, pseudo, hidden } of rows) {
+		// PR-8 (G17): the cut comes last, after the hide filter above and the sort just applied, so a different sort
+		// shows a different first 500 and a hidden row never takes a slot or counts toward N. Each unfolded folder has
+		// its own limit; the "N more" row closes this folder's rows, after the rows of any folder unfolded inside it.
+		const reveals = revealStoreOf(this);
+		const scope = `${view.id}|${node.id}`;
+		const capKey = revealKey(scope, listPath);
+		const capped = capRows(rows, { limit: reveals.limitFor(capKey) });
+		for (const { entry, pseudo, hidden } of capped.shown) {
 			this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors, hidden);
 			// PR-7 (G7): the rows under a folder that lists its children, drawn straight after it in the same container.
 			const state = diskFolderState(this.plugin, filterActive, entry, view, node);
 			if (state.listsChildren && !state.folded) await this.renderDiskRows(node, container, view, depth + 1, ancestors, entry.path);
 		}
+		if (capped.more > 0) renderDiskMoreRow(container, depth, capped.more, () => {
+			reveals.set(capKey, nextLimit(capped.limit));
+			this.queueRender();
+		});
 		// PR-6 (G9): a Disk row is a mirror, never a drop target; a drop on the rows is refused with a Notice naming Disk.
 		// Wired once per module's list: a nested folder's rows sit inside the same container, so they are covered.
 		if (isTopLevel) wireReadOnlyDropRefusal(container, readOnlyShownHierarchy(node) ?? { type: "disk", name: DISK_HIERARCHY_NAME }, {
@@ -2513,6 +2526,8 @@ export class AtlasExplorerView extends ItemView {
 				setIcon(chevron, folded ? "chevron-right" : "chevron-down");
 				chevron.addEventListener("click", (evt) => {
 					evt.stopPropagation();
+					// PR-8: a refold and re-unfold starts again from the first 500, here and for every folder under it.
+					revealStoreOf(this).reset(`${view.id}|${moduleNode.id}`, entry.path);
 					vm.setDiskRowCollapsed(view.id, moduleNode.id, entry.path, !folded);
 				});
 			}
@@ -4008,6 +4023,8 @@ export class AtlasExplorerView extends ItemView {
 		let pendingPersist: number | undefined;
 		chevron.addEventListener("click", (evt) => {
 			evt.stopPropagation();
+			// PR-8: folding or unfolding a row drops the "Show 500 more" reveals of its Disk (a module's own list).
+			revealStoreOf(this).resetScope(`${view.id}|${node.id}`);
 			localCollapsed = !localCollapsed;
 			setIcon(chevron, localCollapsed ? "chevron-right" : "chevron-down");
 			childrenWrap.toggleClass("is-collapsed", localCollapsed);
