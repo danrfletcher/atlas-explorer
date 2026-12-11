@@ -216,7 +216,7 @@ export function folderSourceOf(node: ViewNode): SourceFields["folderSource"] {
 
 /** The device-local key (API headers) of a data-source hierarchy. A hierarchy made with the + modal is `deviceKeyed`
  * and has its own key (the row's id plus its own), so two sourced hierarchies on one row never share a token and
- * the key survives another hierarchy leaving the row. Any other (a migrated one, or one the row menu's Data source…
+ * the key survives another hierarchy leaving the row. Any other (a migrated one, or one the old row-level data-source modal
  * made) keeps the row's id, which is what its headers were stored under before hierarchies. Never synced. */
 export function sourceStoreKey(node: ViewNode, holder: HierarchyLike): string {
 	if (isLegacy(node)) return node.id;
@@ -306,7 +306,7 @@ export function shownFieldsOf(node: ViewNode): SourceFields {
 
 /** The row's data-source hierarchy for a write, created when absent as a `type` hierarchy and made
  * shown (the user just set a source on it, and it is the only way to see its rows). Rows left behind as
- * static source rows on the row's Meta hierarchy (a source was removed earlier) move across with it, so a
+ * static source rows on the row's Meta hierarchy (older data with no source) move across with it, so a
  * re-added source keeps them. A legacy row is its own. */
 export function ensureSourceFields(node: ViewNode, type: "folder" | "api" | "markdown-table" | "csv"): SourceFields {
 	if (isLegacy(node)) return legacyHolder(node);
@@ -544,7 +544,8 @@ export function itemHolderOf(node: ViewNode, itemId: string): HierarchyLike | un
 	return hierarchyListOf(node).find((h) => h.apiItemState !== undefined && Object.prototype.hasOwnProperty.call(h.apiItemState, itemId));
 }
 
-/** After a source config was cleared (Remove data source): a source hierarchy that no longer holds any source
+/** After load-time sanitising dropped an unusable source config (there is no user action that clears one: a data
+ * source goes only with its hierarchy): a source hierarchy that no longer holds any source
  * config goes back to being ordinary hand-placed rows. Its children and static rows keep showing as they did,
  * so nothing visible changes: they are merged into the row's Meta hierarchy when one exists, and the hierarchy
  * itself becomes the Meta hierarchy otherwise. A legacy row (the row is its own hierarchy) needs nothing. */

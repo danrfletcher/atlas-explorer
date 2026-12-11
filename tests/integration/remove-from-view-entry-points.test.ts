@@ -90,7 +90,6 @@ function harness() {
 		duplicateFolder: vi.fn(),
 		placeInViewFlow: vi.fn(),
 		openStatusesModal: vi.fn(),
-		openApiSourceModal: vi.fn(),
 		refreshApiSource: vi.fn(),
 		refreshFolderSource: vi.fn(),
 		refreshCsvSource: vi.fn(),

@@ -160,8 +160,8 @@ describe("F1 no row-menu entry for hierarchies (a snapshot of the titles, before
 	/** Captured by running these same three right-clicks on the slice's base commit (1c1b2cc), before this PR changed
 	 * anything; the run on this PR's code gave the same lists. */
 	const BASE = {
-		unit: ["Open", "Open in new tab", "Reveal in native explorer", "Copy link", "Sort children…", "Data source…", "Add under…", "Duplicate (Meta)", "Swap with…", "Swap for Atlas folder", "Remove from view", "Place in view…", "Create Module"],
-		meta: ["Click action…", "Duplicate (Meta)", "Rename folder", "Add under…", "Replace with…", "Swap with…", "Sort children…", "Data source…", "Delete folder"],
+		unit: ["Open", "Open in new tab", "Reveal in native explorer", "Copy link", "Sort children…", "Add under…", "Duplicate (Meta)", "Swap with…", "Swap for Atlas folder", "Remove from view", "Place in view…", "Create Module"],
+		meta: ["Click action…", "Duplicate (Meta)", "Rename folder", "Add under…", "Replace with…", "Swap with…", "Sort children…", "Delete folder"],
 		api: ["Click action…", "Add note", "Add block", "Add module"],
 	};
 

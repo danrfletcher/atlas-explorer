@@ -7,7 +7,8 @@ import type { HierarchyDepth } from "./types";
  * The hierarchy popup (PR-2 of "Hierarchies per item"): opened by right-clicking an item's chevron. It lists the
  * item's hierarchies, Disk first on a module, then in creation order, and a + button. Picking an entry shows that
  * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click, and a data-source
- * one (API, Folder, Markdown Table, CSV) Edit... as well (PR-10), never Meta or Disk; Disk's right-click has
+ * one (API, Folder, Markdown Table, CSV) Edit... (PR-10) and Refresh now (PR-11) as well, never Meta or Disk; Disk's
+ * right-click has
  * no Rename, Delete or Edit: it offers the depth choices (PR-7: One level and All levels on a module's Disk; Off,
  * One level, All levels and Reset on a folder row's), then Show hidden / Hide hidden (PR-6) on a module.
  *
@@ -40,8 +41,12 @@ export interface HierarchyPopupOptions {
 	/** PR-10: Edit... was chosen. The popup closes while the modal is open; resolve `true` when it was saved and the
 	 * popup comes back. */
 	onEdit?: (id: string) => Promise<boolean>;
-	/** Whether an entry has Delete (only a Meta hierarchy does in this PR; a sourced one's wording is a later PR's). */
+	/** Whether an entry has Delete: a Meta hierarchy and (PR-11) a data-source one. Never Disk. */
 	canDelete: (entry: HierarchyEntry) => boolean;
+	/** PR-11: whether an entry has Refresh now (a data-source hierarchy has it; Meta and Disk never do). Absent: none does. */
+	canRefresh?: (entry: HierarchyEntry) => boolean;
+	/** PR-11: Refresh now was chosen. The popup closes; the refresh itself is the caller's. */
+	onRefresh?: (id: string) => void;
 	/** The Disk entry's Show hidden / Hide hidden item, after the depth choices. Absent: no such item. */
 	diskShowHidden?: DiskShowHiddenMenu;
 	/** PR-7 (G7/G18): the Disk entry's depth choices. Absent: Disk's right-click has no depth items. */
@@ -268,6 +273,19 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 								void onEdit(entry.id).then((edited) => {
 									if (edited) openHierarchyPopup({ ...opts, position: anchorRect });
 								});
+							})
+					);
+				}
+				if (opts.canRefresh?.(entry) && opts.onRefresh) {
+					const onRefresh = opts.onRefresh;
+					menu.addItem((item) =>
+						item
+							.setTitle("Refresh now")
+							.setIcon("refresh-cw")
+							.onClick(() => {
+								editing?.cancel();
+								close();
+								onRefresh(entry.id);
 							})
 					);
 				}

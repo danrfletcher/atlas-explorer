@@ -673,7 +673,7 @@ export function cloneApiItemState(state: Record<string, ApiItemState>): Record<s
 }
 
 /** G4/T2: a Folder has API rows to show — either a live source (even before its first refresh
- * fills any rows) or static rows left behind by "Remove data source" — gated on this, never on
+ * fills any rows) or static rows left on a row by older data with no source — gated on this, never on
  * `apiSource` alone, so removing the source doesn't also hide the rows it leaves behind. PR-7:
  * `csvSource` is the same kind of live source as `apiSource` for this purpose. PR-8: so is
  * `markdownTableSource`. */
@@ -1290,6 +1290,25 @@ export class ViewsManager {
 				for (const row of group.rows) inboxRows.add(row);
 			}
 		}
+		this.tallyRemoval(view, impact, { selected, sourceRows, synthetic, inboxRows, names, lifted });
+		return impact;
+	}
+
+	/** The counting half of `describeRemoval`, shared with `describeHierarchyDelete`: fills `impact` for the rows
+	 * that would leave `view` (`selected`, the source rows and everything under them, the rows going to the inbox). */
+	private tallyRemoval(
+		view: View,
+		impact: RemovalImpact,
+		parts: {
+			selected: Set<ViewNode>;
+			sourceRows: Set<ViewNode>;
+			synthetic: Set<ApiItemState>;
+			inboxRows: Set<ViewNode>;
+			names: Set<string>;
+			lifted: Set<ViewNode>;
+		}
+	): void {
+		const { selected, sourceRows, synthetic, inboxRows, names, lifted } = parts;
 		const sourceTops = hier.subtreeOf([...sourceRows]);
 		const gone = new Set<ViewNode>([...selected, ...sourceTops, ...hier.subtreeOf([...inboxRows])]);
 		// A unit still placed somewhere that stays is not sent to the inbox.
@@ -1325,6 +1344,39 @@ export class ViewsManager {
 		impact.inboxHierarchyNames = [...names];
 		impact.lifted = lifted.size;
 		impact.needsConfirm = impact.rows > 0 || sourceRows.size > 0 || inboxRows.size > 0;
+	}
+
+	/** PR-11 (G4): what deleting the sourced hierarchy `hierarchyId` of a row would do, for its confirmation
+	 * (nothing is changed): the rows deleted (a Folder source's managed rows plus the API, CSV and Markdown Table
+	 * rows that have no node), how many carry a status or a note, and how many items placed under those rows go back
+	 * to the inbox (an item that is also placed elsewhere in the view stays placed, so it is not counted). `null` for
+	 * a hierarchy that is not a stored data-source hierarchy of the row. Always `needsConfirm` (it holds a source);
+	 * `holdsLiveSource` says whether API headers or an Outside-Vault path on this device go with it. */
+	describeHierarchyDelete(viewId: string, nodeId: string, hierarchyId: string): RemovalImpact | null {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const holder = host ? (hier.storedHierarchyOf(host.node, hierarchyId) as Hierarchy | undefined) : undefined;
+		if (!host || !holder || !hier.isSourceType(holder.type)) return null;
+		const impact: RemovalImpact = {
+			rows: 0,
+			rowsWithStatus: 0,
+			rowsWithNote: 0,
+			placedItems: 0,
+			inboxItems: 0,
+			inboxFolders: 0,
+			inboxHierarchyNames: [],
+			lifted: 0,
+			holdsLiveSource: holder.apiSource !== undefined || holder.folderSource?.location === "outside",
+			needsConfirm: true,
+		};
+		this.tallyRemoval(host.view, impact, {
+			selected: new Set(),
+			sourceRows: new Set(holder.children),
+			synthetic: new Set(Object.values(holder.apiItemState ?? {})),
+			inboxRows: new Set(),
+			names: new Set(),
+			lifted: new Set(),
+		});
+		impact.needsConfirm = true;
 		return impact;
 	}
 
@@ -1775,22 +1827,35 @@ export class ViewsManager {
 		return { items, folders };
 	}
 
-	/** Deletes a stored Meta hierarchy with everything under it. Its items are then placed nowhere, so they are
-	 * back in the inbox (unless placed elsewhere too). The row then shows the first remaining hierarchy; with none
-	 * left it has no hierarchy again. Returns the ids of every row that left the view, so the caller can drop the
-	 * device-local state (headers, paths) that was keyed by them. A sourced hierarchy is not deletable here. */
-	deleteHierarchy(viewId: string, nodeId: string, hierarchyId: string): { removedNodeIds: string[] } | null {
+	/** Deletes a stored hierarchy with everything under it: a Meta one (its items are then placed nowhere, so they
+	 * are back in the inbox unless placed elsewhere too) or, as of PR-11, a data-source one (Folder, API, CSV,
+	 * Markdown Table), whose rows, statuses and notes go with it and whose placed items go back to the inbox. There
+	 * is no way to keep a sourced hierarchy's rows as plain rows. The row then shows the first remaining hierarchy;
+	 * with none left it has no hierarchy again. Disk is never stored, so it cannot be deleted here. Returns the ids
+	 * of every row that left the view and, for a sourced hierarchy, the device-local keys its data source used (API
+	 * headers, Outside-Vault path), so the caller can drop that state. A refresh already in flight for the deleted
+	 * hierarchy finds no source on it afterwards (its source fields are cleared) and writes nothing back. */
+	deleteHierarchy(viewId: string, nodeId: string, hierarchyId: string): { removedNodeIds: string[]; headersKey?: string; pathKey?: string } | null {
 		const host = this.hierarchyHost(viewId, nodeId);
 		const target = host ? hier.storedHierarchyOf(host.node, hierarchyId) : undefined;
-		if (!host || !target || hier.storedTypeOf(host.node, hierarchyId) !== "meta") return null;
+		const type = host ? hier.storedTypeOf(host.node, hierarchyId) : undefined;
+		if (!host || !target || !type || type === "disk") return null;
+		const sourced = hier.isSourceType(type);
+		// Read before the hierarchy leaves the row: the key depends on where it sits.
+		const headersKey = sourced && (target as Hierarchy).apiSource ? hier.sourceStoreKey(host.node, target) : undefined;
+		const pathKey = sourced && (target as Hierarchy).folderSource?.location === "outside" ? host.node.id : undefined;
 		const { nodes } = hier.hierarchyContents(target);
 		// Same bookkeeping as removing each row from the view: a Folder-source row is remembered as removed so a
 		// refresh does not bring it back, and rows the removed ones managed lose their managed marks.
 		for (const removed of nodes) this.rememberFolderSourceRemoval(host.view, removed);
-		hier.removeStoredHierarchy(host.node, hierarchyId);
+		const removedHierarchy = hier.removeStoredHierarchy(host.node, hierarchyId);
 		for (const removed of nodes) this.releaseManagedChildren(host.view, removed);
+		// A sourced hierarchy's own managed rows were just deleted with it; any other row that still names the row as
+		// its Folder-source owner is released too, so nothing is left managed by a source that is gone.
+		if (type === "folder") this.releaseManagedChildren(host.view, host.node);
+		if (sourced && removedHierarchy) hier.stripSourceFields(removedHierarchy);
 		this.save();
-		return { removedNodeIds: nodes.map((n) => n.id) };
+		return { removedNodeIds: nodes.map((n) => n.id), headersKey, pathKey };
 	}
 
 	/** PR-4 (G4/G5): `unitIndex` is optional only so existing callers/tests that predate dismiss state
@@ -2016,12 +2081,9 @@ export class ViewsManager {
 		return true;
 	}
 
-	/** G1/G4/E6: sets a Folder's API data source, or removes it (passing `undefined` — "Remove data
-	 * source", G4). Removing drops the cache and the awaiting-confirmation flag (meaningless without a
-	 * live source, and it stops refreshing entirely — no more dot at all) but deliberately keeps
-	 * `apiItemState`/`apiItemOrder` untouched: the rows themselves, with whatever status/notes they
-	 * already had, survive as plain static rows. The device-local headers entry is a separate store the
-	 * caller owns (see `ApiHeadersStore`); this method only ever touches the synced view data.
+	/** G1/E6: sets a Folder's API data source. There is no removal here: a data source is a hierarchy, and it goes
+	 * only with its hierarchy (`deleteHierarchy`), which deletes its rows too. The device-local headers entry is a
+	 * separate store the caller owns (see `ApiHeadersStore`); this method only ever touches the synced view data.
 	 *
 	 * R1 fix: `apiSource`, `csvSource`, and (PR-8) `markdownTableSource` share the same `apiCache`/
 	 * `apiAwaitingConfirmation` fields (all three produce the same kind of placeholder row), so setting
@@ -2032,119 +2094,101 @@ export class ViewsManager {
 	 * Folder the user switches from "Folder" to "API" kept reconciling its old folderSource children
 	 * alongside the new API placeholder rows, and the modal's own `initial ? "api" : ...` precedence in
 	 * its constructor would misread the stale `apiSource` as still current on next open. */
-	setApiSource(viewId: string, nodeId: string, source: ApiSourceConfig | undefined, hierarchyId?: string): void {
+	setApiSource(viewId: string, nodeId: string, source: ApiSourceConfig, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const target = this.sourceTarget(found.node, "api", source !== undefined, hierarchyId);
+		const target = this.sourceTarget(found.node, "api", hierarchyId);
 		if (!target) return;
-		const fields = target.fields;
+		const fields = target;
 		const hadOtherSource = fields.csvSource !== undefined || fields.markdownTableSource !== undefined;
 		fields.apiSource = source;
-		if (source) {
-			fields.csvSource = undefined;
-			fields.markdownTableSource = undefined;
-			fields.folderSource = undefined;
-		}
-		if (!source || hadOtherSource) {
+		fields.csvSource = undefined;
+		fields.markdownTableSource = undefined;
+		fields.folderSource = undefined;
+		if (hadOtherSource) {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
 	}
 
-	/** PR-7 (G17-G19/G22-G23): sets a Folder's CSV data source, or removes it (passing `undefined`) —
-	 * exact mirror of `setApiSource`, since a CSV source produces the same kind of placeholder rows and
-	 * the same "removal keeps the rows as static, drops only cache/confirmation" rule applies.
+	/** PR-7 (G17-G19/G22-G23): sets a Folder's CSV data source — exact mirror of `setApiSource` (a CSV source produces
+	 * the same kind of placeholder rows), and like it never removes one: the source goes only with its hierarchy.
 	 *
 	 * R1 fix: mirrors `setApiSource`'s clearing of the other source types — see its doc comment.
 	 * PR-4 R3 fix: also mirrors its clearing of `folderSource` — see `setApiSource`'s doc comment. */
-	setCsvSource(viewId: string, nodeId: string, source: CsvSourceConfig | undefined, hierarchyId?: string): void {
+	setCsvSource(viewId: string, nodeId: string, source: CsvSourceConfig, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const target = this.sourceTarget(found.node, "csv", source !== undefined, hierarchyId);
-		if (!target) return;
-		const fields = target.fields;
+		const fields = this.sourceTarget(found.node, "csv", hierarchyId);
+		if (!fields) return;
 		const hadOtherSource = fields.apiSource !== undefined || fields.markdownTableSource !== undefined;
 		fields.csvSource = source;
-		if (source) {
-			fields.apiSource = undefined;
-			fields.markdownTableSource = undefined;
-			fields.folderSource = undefined;
-		}
-		if (!source || hadOtherSource) {
+		fields.apiSource = undefined;
+		fields.markdownTableSource = undefined;
+		fields.folderSource = undefined;
+		if (hadOtherSource) {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
 	}
 
-	/** PR-8 (G17-G20/G22-G24): sets a Folder's Markdown Table data source, or removes it (passing
-	 * `undefined`) — exact mirror of `setApiSource`/`setCsvSource`, since a Markdown Table source
-	 * produces the same kind of placeholder rows and the same "removal keeps the rows as static, drops
-	 * only cache/confirmation" rule applies.
+	/** PR-8 (G17-G20/G22-G24): sets a Folder's Markdown Table data source — exact mirror of `setApiSource`/`setCsvSource`
+	 * (the same kind of placeholder rows), and like them never removes one: the source goes only with its hierarchy.
 	 *
 	 * R1 fix: mirrors `setApiSource`'s clearing of the other source types — see its doc comment.
 	 * PR-4 R3 fix: also mirrors its clearing of `folderSource` — see `setApiSource`'s doc comment. */
-	setMarkdownTableSource(viewId: string, nodeId: string, source: MarkdownTableSourceConfig | undefined, hierarchyId?: string): void {
+	setMarkdownTableSource(viewId: string, nodeId: string, source: MarkdownTableSourceConfig, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const target = this.sourceTarget(found.node, "markdown-table", source !== undefined, hierarchyId);
-		if (!target) return;
-		const fields = target.fields;
+		const fields = this.sourceTarget(found.node, "markdown-table", hierarchyId);
+		if (!fields) return;
 		const hadOtherSource = fields.apiSource !== undefined || fields.csvSource !== undefined;
 		fields.markdownTableSource = source;
-		if (source) {
-			fields.apiSource = undefined;
-			fields.csvSource = undefined;
-			fields.folderSource = undefined;
-		}
-		if (!source || hadOtherSource) {
+		fields.apiSource = undefined;
+		fields.csvSource = undefined;
+		fields.folderSource = undefined;
+		if (hadOtherSource) {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
 	}
 
-	/** PR-10: where a source setter writes. With `hierarchyId` it is that stored data-source hierarchy and only
-	 * that one (Edit… on the popup entry), and it only ever changes the config of a hierarchy that already holds a
-	 * source of this `kind`: the type is fixed, and a removal is not done here (`explicit` marks the case so the
-	 * caller never releases a hierarchy). Without it, the row's one source hierarchy, made when absent, as the row
-	 * menu's Data source… has always done. `undefined` when the target is refused. */
-	private sourceTarget(node: ViewNode, kind: hier.SourceKind, setting: boolean, hierarchyId: string | undefined): { fields: SourceFields; explicit: boolean } | undefined {
-		if (hierarchyId === undefined) return { fields: setting ? hier.ensureSourceFields(node, kind) : hier.sourceFieldsOf(node), explicit: false };
+	/** PR-10: where a source setter writes. With `hierarchyId` it is that stored data-source hierarchy and only that
+	 * one (Edit… on the popup entry), and it only ever changes the config of a hierarchy that already holds a source of
+	 * this `kind`: the type is fixed. Without it, the row's one source hierarchy, made when absent. `undefined` when the
+	 * target is refused. */
+	private sourceTarget(node: ViewNode, kind: hier.SourceKind, hierarchyId: string | undefined): SourceFields | undefined {
+		if (hierarchyId === undefined) return hier.ensureSourceFields(node, kind);
 		const holder = hier.storedHierarchyOf(node, hierarchyId) as Hierarchy | undefined;
-		if (!holder || !setting || holder.type !== kind) return undefined;
-		return { fields: holder, explicit: true };
+		return holder && holder.type === kind ? holder : undefined;
 	}
 
-	/** PR-4 (G4/G5/G10): sets a Folder's Folder data source, or removes it (passing `undefined` —
-	 * "Remove data source"). Unlike `setApiSource`, removal needs no special-case cleanup: Folder-
-	 * source children are ordinary real `ViewNode` units (not placeholder rows tied to a live source),
-	 * so they simply stop being managed/refreshed and stay exactly where they are, like any other
-	 * manually-placed unit.
+	/** PR-4 (G4/G5/G10): sets a Folder's Folder data source. It never removes one: the source goes only with its
+	 * hierarchy (`deleteHierarchy`), which deletes the rows it manages too, so no managed row is ever left behind
+	 * by a source that is gone.
 	 *
 	 * PR-4 R3 fix: mirrors `setApiSource`'s mutual exclusion the other direction — a live Folder source
 	 * clears `apiSource`/`csvSource`/`markdownTableSource` (and their shared cache/confirmation fields)
 	 * the same way setting one of those already clears `folderSource`. Without this, a Folder the user
 	 * switched from "API" to "Folder" kept fetching and rendering its old API placeholder rows next to
 	 * the new real children. */
-	setFolderSource(viewId: string, nodeId: string, source: FolderSourceConfig | undefined, hierarchyId?: string): void {
+	setFolderSource(viewId: string, nodeId: string, source: FolderSourceConfig, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		// PR-10: a row has one Folder source (its managed rows are tied to the row's id), so the row menu's Data
-		// source… never turns another source hierarchy into a Folder one beside an existing Folder hierarchy.
+		// PR-10: a row has one Folder source (its managed rows are tied to the row's id), so a save never turns
+		// another source hierarchy into a Folder one beside an existing Folder hierarchy.
 		const existingFolder = hier.folderSourceHierarchyOf(found.node);
 		const writesTo = hierarchyId !== undefined ? hier.storedHierarchyOf(found.node, hierarchyId) : hier.sourceHierarchyOf(found.node);
-		if (source && existingFolder && existingFolder !== writesTo) return;
-		const target = this.sourceTarget(found.node, "folder", source !== undefined, hierarchyId);
-		if (!target) return;
+		if (existingFolder && existingFolder !== writesTo) return;
+		const fields = this.sourceTarget(found.node, "folder", hierarchyId);
+		if (!fields) return;
 		// PR-1.F2 (G4): only a change to the rules is a definition that flags rows. An unchanged save, or a
 		// mode change alone, leaves every flag as it was.
 		const rulesBefore = JSON.stringify(hier.folderSourceOf(found.node)?.filters ?? null);
@@ -2154,20 +2198,15 @@ export class ViewsManager {
 		// a user who removed a row from one folder and later repoints the same source elsewhere would
 		// find rows silently missing there too, with no way back short of deleting and recreating the
 		// source.
-		const fields = target.fields;
 		const previous = fields.folderSource;
-		const retargeted = !!previous && !!source && (previous.path !== source.path || previous.location !== source.location);
+		const retargeted = !!previous && (previous.path !== source.path || previous.location !== source.location);
 		fields.folderSource = retargeted ? { ...source, removedRefs: undefined } : source;
-		if (source) {
-			fields.apiSource = undefined;
-			fields.csvSource = undefined;
-			fields.markdownTableSource = undefined;
-			fields.apiCache = undefined;
-			fields.apiAwaitingConfirmation = undefined;
-		} else if (!target.explicit) {
-			hier.releaseSourceHierarchy(found.node);
-		}
-		if (view && rulesBefore !== JSON.stringify(source?.filters ?? null)) this.applyRulesToHiddenAtSave(view, nodeId, source);
+		fields.apiSource = undefined;
+		fields.csvSource = undefined;
+		fields.markdownTableSource = undefined;
+		fields.apiCache = undefined;
+		fields.apiAwaitingConfirmation = undefined;
+		if (view && rulesBefore !== JSON.stringify(source.filters ?? null)) this.applyRulesToHiddenAtSave(view, nodeId, source);
 		this.save();
 	}
 

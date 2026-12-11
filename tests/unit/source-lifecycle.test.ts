@@ -4,8 +4,8 @@ import { App as MockApp } from "../../tests/mocks/obsidian";
 import { ViewsManager, nodeHasApiRows } from "../../src/views";
 import { ApiSourceConfig, CsvSourceConfig, FolderSourceConfig, SourceFields, ViewNode } from "../../src/types";
 
-import { childrenOf, ensureSourceFields, shownFieldsOf, sourceFieldsOf } from "../../src/hierarchies";
-/** G4/G7/E6/E7: exercises `ViewsManager`'s source-lifecycle operations — "Remove data source" (G4),
+import { childrenOf, ensureSourceFields, shownFieldsOf, sourceFieldsOf, sourceHierarchyOf } from "../../src/hierarchies";
+/** G4/G7/E6/E7: exercises `ViewsManager`'s source-lifecycle operations — deleting a sourced hierarchy (PR-11 G4),
  * "Duplicate Folder" (G7), Folder deletion's itemState cleanup (E6), and E7's promotion carry-over
  * invariant (documented-only, per `types.ts` — the actual conversion code doesn't exist anywhere in
  * this repo yet, matching PR-2's own precedent). */
@@ -33,40 +33,39 @@ function makeManager() {
 	return new ViewsManager({} as App, [], "", () => {});
 }
 
-describe("G4 — Remove data source keeps rows as static, drops source+cache, stops refreshing", () => {
-	it("setApiSource(undefined) clears apiSource/apiCache/apiAwaitingConfirmation but keeps itemState/order", () => {
+describe("PR-11 G4 — deleting a sourced hierarchy deletes its rows; a data source never outlives its hierarchy", () => {
+	const hierarchyIdOf = (vm: ViewsManager, viewId: string, nodeId: string): string => sourceHierarchyOf(vm.getNode(viewId, nodeId)!)!.id;
+
+	it("deleteHierarchy drops the source, its cache and confirmation flag, and every row with its status and note", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		vm.setApiSource(view.id, folder.id, makeSource());
 		const node = vm.getNode(view.id, folder.id)!;
-		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "One", explicitStatusId: "done" } };
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "One", explicitStatusId: "done", noteRef: { kind: "file", path: "Notes/x.md" } } };
 		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 		ensureSourceFields(node, "api").apiCache = { fetchedAt: 1, ok: true, error: null, rows: [], skippedCount: 0, truncated: false };
 		ensureSourceFields(node, "api").apiAwaitingConfirmation = true;
+		const id = hierarchyIdOf(vm, view.id, folder.id);
 
-		vm.setApiSource(view.id, folder.id, undefined);
+		expect(vm.deleteHierarchy(view.id, folder.id, id)).not.toBeNull();
 
 		const after = vm.getNode(view.id, folder.id)!;
+		expect(after.hierarchies).toBeUndefined();
 		expect(sourceFieldsOf(after).apiSource).toBeUndefined();
-		expect(sourceFieldsOf(after).apiCache).toBeUndefined();
-		expect(sourceFieldsOf(after).apiAwaitingConfirmation).toBeUndefined();
-		expect(shownFieldsOf(after).apiItemState).toEqual({ "1": { id: "1", label: "One", explicitStatusId: "done" } });
-		expect(shownFieldsOf(after).apiItemOrder).toEqual(["1"]);
+		expect(nodeHasApiRows(after)).toBe(false);
 	});
 
-	it("a removed source's leftover static rows keep whatever status/note they already had", () => {
+	it("a refresh already in flight for the deleted hierarchy finds no source on it afterwards", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		vm.setApiSource(view.id, folder.id, makeSource());
-		const before = vm.getNode(view.id, folder.id)!;
-		ensureSourceFields(before, "api").apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "Notes/x.md" } } };
-		ensureSourceFields(before, "api").apiItemOrder = ["1"];
-
-		vm.setApiSource(view.id, folder.id, undefined);
-
-		expect(shownFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState?.["1"].noteRef).toEqual({ kind: "file", path: "Notes/x.md" });
+		const holder = sourceHierarchyOf(vm.getNode(view.id, folder.id)!)!;
+		vm.deleteHierarchy(view.id, folder.id, holder.id);
+		// The in-flight refresh holds the hierarchy object itself; its source is gone, so it writes nothing.
+		expect(holder.apiSource).toBeUndefined();
+		expect(holder.apiCache).toBeUndefined();
 	});
 
 	it("setApiSource accepts a unit node (G11a: the old meta-only refusal is gone)", () => {
@@ -246,13 +245,13 @@ describe("R1 — setApiSource/setCsvSource are mutually exclusive on the same no
 		expect(sourceFieldsOf(after).apiItemOrder).toEqual(["1"]);
 	});
 
-	it("removing a CSV source untouched by any prior API source does not disturb apiSource (stays undefined, no-op clear)", () => {
+	it("deleting a CSV hierarchy untouched by any prior API source leaves apiSource undefined", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "Folder")!;
 		vm.setCsvSource(view.id, folder.id, makeCsvSource());
 
-		vm.setCsvSource(view.id, folder.id, undefined);
+		vm.deleteHierarchy(view.id, folder.id, sourceHierarchyOf(vm.getNode(view.id, folder.id)!)!.id);
 
 		const after = vm.getNode(view.id, folder.id)!;
 		expect(sourceFieldsOf(after).csvSource).toBeUndefined();
@@ -312,7 +311,7 @@ describe("PR-4 R3 — setFolderSource is mutually exclusive with api/csv/markdow
 		expect(sourceFieldsOf(vm.getNode(view.id, folderForMd.id)!).folderSource).toBeUndefined();
 	});
 
-	it("a Folder-source's managed children survive switching to API as ordinary units, same as 'Remove data source'", () => {
+	it("a Folder-source's managed children survive switching to API as ordinary units, as ordinary units", () => {
 		const app = new MockApp();
 		app.vault.seedFolder("Projects");
 		app.vault.seedFile("Projects/a.md");
@@ -328,13 +327,13 @@ describe("PR-4 R3 — setFolderSource is mutually exclusive with api/csv/markdow
 		expect(childrenOf(vm.getNode(view.id, folder.id)!).length).toBe(1);
 	});
 
-	it("removing a Folder source untouched by any prior API source does not disturb apiSource (stays undefined, no-op clear)", () => {
+	it("deleting a Folder hierarchy untouched by any prior API source leaves apiSource undefined", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "Folder")!;
 		vm.setFolderSource(view.id, folder.id, folderSource());
 
-		vm.setFolderSource(view.id, folder.id, undefined);
+		vm.deleteHierarchy(view.id, folder.id, sourceHierarchyOf(vm.getNode(view.id, folder.id)!)!.id);
 
 		const after = vm.getNode(view.id, folder.id)!;
 		expect(sourceFieldsOf(after).folderSource).toBeUndefined();
@@ -482,7 +481,7 @@ describe("G7 — Duplicate Folder deep-copies source, never cache, with no share
 		const before = vm.getNode(view.id, folder.id)!;
 		ensureSourceFields(before, "api").apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "x.md" } } };
 		ensureSourceFields(before, "api").apiItemOrder = ["1"];
-		vm.setApiSource(view.id, folder.id, undefined); // now a plain Folder with leftover static rows
+		sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiSource = undefined; // a plain Folder with leftover static rows (older data)
 
 		vm.duplicateNode(view.id, folder.id);
 		const clone = view.root.find((n) => n.id !== folder.id)!;
@@ -599,7 +598,7 @@ describe("T2 — a Folder's row-rendering gate must not go false the instant its
 		expect(nodeHasApiRows({ apiSource: undefined, apiItemOrder: undefined })).toBe(false);
 	});
 
-	it("a removed source's leftover static rows still count, exactly the G4 regression explorer-view.ts hit", () => {
+	it("leftover static rows with no source (older data) still count, exactly the G4 regression explorer-view.ts hit", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
@@ -609,7 +608,7 @@ describe("T2 — a Folder's row-rendering gate must not go false the instant its
 		ensureSourceFields(before, "api").apiItemOrder = ["1"];
 		expect(nodeHasApiRows(before)).toBe(true);
 
-		vm.setApiSource(view.id, folder.id, undefined);
+		sourceFieldsOf(before).apiSource = undefined;
 		const after = vm.getNode(view.id, folder.id)!;
 
 		// This is the exact condition explorer-view.ts gates rendering on (T2): before the fix it used

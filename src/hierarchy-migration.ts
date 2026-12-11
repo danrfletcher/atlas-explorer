@@ -14,7 +14,7 @@ import { sanitizeSourceFields } from "./views";
  *    its managed rows (a Folder source's), config, cache and per-row state.
  *  - A row with both shows its Meta hierarchy; a row with only one gets only that hierarchy; a row with
  *    neither stores nothing ("rows with no children store nothing").
- *  - Static rows left by a removed source (G4) have no source to belong to, so they stay with the Meta
+ *  - Static rows left by a source that was already gone (G4, pre-PR-11 data) have no source to belong to, so they stay with the Meta
  *    hierarchy they were shown beside.
  *  - A managed Folder-source row that sits somewhere other than directly under its owner (it was dragged
  *    out, E23) is a plain row from now on: it lands in the Meta hierarchy of the row it sits under and its

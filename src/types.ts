@@ -338,7 +338,7 @@ export interface SourceFields {
 /** One named child list of a row (PR-1 of Hierarchies per item). Its `children` are the rows shown
  * under the item while it is the shown hierarchy; a data-source hierarchy also holds that source's
  * config, cache and per-row state. A Meta hierarchy holds hand-placed rows (and, for a row that
- * only has static source rows left from a removed data source, those rows' state). */
+ * only has static source rows left by older data with no source, those rows' state). */
 export interface Hierarchy extends SourceFields, SortFields {
 	id: string;
 	name: string;
@@ -347,7 +347,7 @@ export interface Hierarchy extends SourceFields, SortFields {
 	/** PR-10: true on a data-source hierarchy made with the + modal. Its device-local state (API headers) is keyed by
 	 * the row's id and this hierarchy's id, so two sourced hierarchies on one row never share a token and the key does
 	 * not change when another hierarchy leaves the row. Absent on a hierarchy that came from the one-time migration or
-	 * from the row menu's Data source…: those keep the row's id as their key, as before. Not a secret. */
+	 * from the old row-level data-source modal: those keep the row's id as their key, as before. Not a secret. */
 	deviceKeyed?: true;
 }
 

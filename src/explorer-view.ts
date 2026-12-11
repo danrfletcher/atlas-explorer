@@ -4,7 +4,7 @@ import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, HierarchyDepth, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
 import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, type HierarchyLike, childrenOf, draftSourceFacet, folderSourceOf, isDiskShown, isLegacyRow, isSourceType, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, newSourceHierarchy, showsHierarchy, sortFieldsOf, sourceFacet, sourceFieldsOf, sourceHierarchiesOf, sourceHierarchyOf, sourceStoreKey, subtreeOf, withShownSort } from "./hierarchies";
 import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
-import { removalConfirmMessage } from "./removal-confirm";
+import { hierarchyDeleteConfirmMessage, removalConfirmMessage } from "./removal-confirm";
 import { disposeChevronHoldsIn, disposeDetachedChevronHolds, wireHierarchyChevron } from "./hierarchy-chevron";
 import { depthChoicesFor } from "./hierarchy-depth";
 import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
@@ -844,16 +844,16 @@ export class ModuleContentsModal extends Modal {
  * (Add block/file/folder) and `createInterfaceNote`, both already on Part 7's allowed list. Every
  * drag/promote/placement path below is plugin-data only.
  */
+/** PR-11: hierarchy deletions whose confirmation is open (`view:row:hierarchy`), so a second Delete on the same
+ * hierarchy does not open a second dialog. Module-level because a confirmation belongs to the app, not the leaf: it
+ * clears on confirm and on any other close of the dialog. */
+const hierarchyDeletesPending = new Set<string>();
+
 /** The explorer methods the shared source/status menu items call. Passed in as `host` rather than read
  * off `this`, so the helper is a plain function — every call is made from inside a menu click, never while
  * the menu is being built. */
 interface SourceMenuHost {
 	openStatusesModal(view: View, nodeId: string | null): void;
-	openApiSourceModal(view: View, node: ViewNode): void;
-	refreshApiSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
-	refreshFolderSource(view: View, node: ViewNode): void;
-	refreshCsvSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
-	refreshMarkdownTableSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
 }
 
 /** Runs one removal (PR-3 of "Hierarchies per item") and then clears the device-local source state (headers,
@@ -975,149 +975,14 @@ function addSortMenuItem(
 	);
 }
 
-/** PR-1 (G11e): the Statuses, Data source…, Refresh now and Remove data source items, shared by the
- * Atlas-folder menu and the unit menu so a sourced unit offers exactly what a sourced folder does.
- * Statuses shows when the node has children or source rows; Refresh now and Remove data source
- * show only when that kind of source exists. Adds no trailing separator — the caller owns it.
- * PR-1 R2: always separates the preceding group from Data source…, even when Statuses doesn't show —
- * unless the caller already placed its own separator immediately before this call (`separatorAlreadyAdded`),
- * in which case skipping avoids a doubled-up separator. */
-function addSourceAndStatusItems(
-	menu: Menu,
-	plugin: AtlasPlugin,
-	host: SourceMenuHost,
-	view: View,
-	node: ViewNode,
-	separatorAlreadyAdded = false
-): void {
+/** The Statuses item of the Atlas-folder menu and the unit menu, shared so a unit and a folder offer the same one.
+ * Statuses shows when the node has children or source rows. PR-11 (G11): `Data source…`, `Refresh now` and
+ * `Remove data source` are not row-menu entries any more: a data source is a hierarchy, made with the popup's +,
+ * edited, refreshed and deleted from that hierarchy's own right-click. Adds no separator: the caller owns it. */
+function addSourceAndStatusItems(menu: Menu, host: SourceMenuHost, view: View, node: ViewNode): void {
 	const hasStatuses = childrenOf(node).length > 0 || nodeHasApiRows(node);
 	if (hasStatuses) {
 		menu.addItem((item) => item.setTitle("Statuses").setIcon("circle-dot").onClick(() => host.openStatusesModal(view, node.id)));
-	}
-	if (hasStatuses || !separatorAlreadyAdded) {
-		menu.addSeparator();
-	}
-	menu.addItem((item) =>
-		item
-			.setTitle("Data source…")
-			.setIcon("plug-zap")
-			.onClick(() => host.openApiSourceModal(view, node))
-	);
-	if (sourceFieldsOf(node).apiSource) {
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => {
-					// R8/G13: mobile shows cached rows only — say so rather than silently doing nothing.
-					if (Platform.isMobile) {
-						new Notice("Refreshing isn't available on mobile — showing cached rows.");
-						return;
-					}
-					host.refreshApiSource(view, node, "manual");
-				})
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => {
-							// PR-10: read before the removal, which can take the hierarchy off the row.
-							const firstSource = sourceHierarchyOf(node);
-							const headersKey = firstSource ? sourceFacet(node, firstSource).id : node.id;
-							plugin.viewsManager.setApiSource(view.id, node.id, undefined);
-							// R4/G4: the source config itself includes headers (device-local, in
-							// ApiHeadersStore) — Remove drops those too, same as Delete folder already
-							// does, so a bearer token doesn't linger on the device or silently reappear
-							// if a source is added back to this Folder later.
-							plugin.apiHeadersStore.delete(headersKey);
-						}
-					).open();
-				})
-		);
-	} else if (folderSourceOf(node)) {
-		// PR-4 (G10): reuses the exact same menu actions as an API source — "Refresh now" re-runs
-		// the (synchronous, disk-read-only) reconciliation; "Remove data source" just stops it,
-		// since the children it already placed are ordinary real units with nowhere else to go.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshFolderSource(view, node))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current children stay in place as plain units — it just stops refreshing.`,
-						"Remove",
-						() => {
-							plugin.viewsManager.setFolderSource(view.id, node.id, undefined);
-							// PR-5 R5: an Outside-Vault source's absolute path lives in
-							// FolderSourcePathStore (device-local, keyed by node id, never synced) — same
-							// reason Remove already drops an API source's headers above. Without this a
-							// stale absolute path piles up in localStorage once the source is removed.
-							plugin.folderSourcePathStore.delete(node.id);
-						}
-					).open();
-				})
-		);
-	} else if (sourceFieldsOf(node).csvSource) {
-		// PR-7: reuses the exact same menu actions as an API source — "Refresh now" re-reads+parses
-		// the file (no mobile guard, see `refreshCsvSource`'s own doc comment); "Remove data source"
-		// just stops it, same as an API source's own Remove (rows stay in place). CSV has no
-		// device-local headers store to clean up on removal.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshCsvSource(view, node, "manual"))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => plugin.viewsManager.setCsvSource(view.id, node.id, undefined)
-					).open();
-				})
-		);
-	} else if (sourceFieldsOf(node).markdownTableSource) {
-		// PR-8: reuses the exact same menu actions as a CSV source — "Refresh now" re-reads+parses
-		// the file (no mobile guard, see `refreshMarkdownTableSource`'s own doc comment); "Remove
-		// data source" just stops it, same as a CSV source's own Remove (rows stay in place).
-		// Markdown Table has no device-local headers store to clean up on removal.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshMarkdownTableSource(view, node, "manual"))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => plugin.viewsManager.setMarkdownTableSource(view.id, node.id, undefined)
-					).open();
-				})
-		);
 	}
 }
 
@@ -2095,74 +1960,6 @@ export class AtlasExplorerView extends ItemView {
 					}),
 			}
 		);
-	}
-
-	openApiSourceModal(view: View, node: ViewNode): void {
-		const headersKey = headersKeyOf(node);
-		const headers = this.plugin.apiHeadersStore.get(headersKey);
-		const outsidePath = this.plugin.folderSourcePathStore.get(node.id);
-		new ApiSourceModal(
-			this.plugin.app,
-			sourceFieldsOf(node).apiSource ?? null,
-			headers,
-			(result) => {
-				if (result.type === "folder") {
-					// PR-4 R3 fix: same device-local-headers cleanup as the CSV/Markdown Table branches
-					// below, for switching away from API into Folder (setFolderSource's own mutual-
-					// exclusion fix clears the synced apiSource, but the device-local headers entry is
-					// this view's own store to clean up, same as every other switch-away-from-API path).
-					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
-					this.plugin.viewsManager.setFolderSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
-					// G6/acceptance: Inside<->Outside toggling (or clearing the field outright) clears
-					// the previously stored path rather than leaving a stale device-local entry behind.
-					if (result.source.location === "outside" && result.outsidePath) {
-						this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
-					} else {
-						this.plugin.folderSourcePathStore.delete(node.id);
-					}
-					this.refreshFolderSource(view, node);
-					return;
-				}
-				if (result.type === "csv") {
-					// R8/G4: switching API->CSV drops the API source (R1's mutual-exclusion fix), so it
-					// must also drop that source's device-local headers (possibly a bearer token) —
-					// otherwise they linger in ApiHeadersStore and silently pre-fill the next time the
-					// user switches back to API, same as "Remove data source" already does for them.
-					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
-					// PR-4 R3 fix: same idea for a Folder source's own device-local entry, now that
-					// setCsvSource also clears folderSource.
-					const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
-					this.plugin.viewsManager.setCsvSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
-					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-					this.refreshCsvSource(view, node, "manual");
-					return;
-				}
-				if (result.type === "markdown-table") {
-					// PR-8: same device-local-headers cleanup as the CSV branch above, for switching away
-					// from API into Markdown Table.
-					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
-					const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
-					this.plugin.viewsManager.setMarkdownTableSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
-					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-					this.refreshMarkdownTableSource(view, node, "manual");
-					return;
-				}
-				// PR-4 R3 fix: switching into "api" from an Outside-Vault Folder source likewise drops
-				// that source's now-orphaned device-local path entry.
-				const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
-				this.plugin.apiHeadersStore.set(headersKey, result.headers);
-				this.plugin.viewsManager.setApiSource(view.id, node.id, result.source);
-				if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-				this.refreshApiSource(view, node, "manual");
-			},
-			folderSourceOf(node) ?? null,
-			outsidePath,
-			sourceFieldsOf(node).csvSource ?? null,
-			sourceFieldsOf(node).markdownTableSource ?? null
-		).open();
 	}
 
 	/** R3/G7: `duplicateNode` deep-copies `apiSource` itself, but the device-local headers for it (and
@@ -5494,13 +5291,12 @@ export class AtlasExplorerView extends ItemView {
 		// PR 15 fix (Dan-found): status assignment governs this item's own *children*, not the item
 		// itself — an item with no children has nothing for the option to apply to, so it's hidden
 		// entirely rather than offered and doing nothing when toggled.
-		// PR-1 (G11e): same Statuses / Data source… / Refresh now / Remove data source items as an Atlas folder.
-		// The separator above is already in place, so tell the helper not to double it up.
+		// PR-1 (G11e): the same Statuses item as an Atlas folder (PR-11: no data-source entries on a row any more).
 		// PR-1 (G6): "Sort children…" on every bucket row that can hold children — a unit row too,
 		// not just a Folder, since any row can be nested under (F6).
 		const unitStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
 		addSortMenuItem(menu, evt, withShownSort(node), unitStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
-		addSourceAndStatusItems(menu, this.plugin, this, view, node, true);
+		addSourceAndStatusItems(menu, this, view, node);
 		menu.addSeparator();
 		// PR-2.F1 (G6/G7): "Add under…" sits directly above "Duplicate (Meta)". Eligibility is judged
 		// fresh here from the live node, never from render-time state — `missing`/`filteredOut` may
@@ -6272,7 +6068,7 @@ export class AtlasExplorerView extends ItemView {
 		// PR-1 (G6): "Sort children…" on every Folder, any depth, whether it has children yet or not.
 		const folderStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
 		addSortMenuItem(menu, evt, withShownSort(node), folderStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
-		addSourceAndStatusItems(menu, this.plugin, this, view, node);
+		addSourceAndStatusItems(menu, this, view, node);
 		menu.addSeparator();
 		menu.addItem((item) =>
 			item
@@ -6557,7 +6353,9 @@ export class AtlasExplorerView extends ItemView {
 			onRename: (id, name) => {
 				if (vm.renameHierarchy(view.id, node.id, id, name).ok) void this.plugin.flushSave();
 			},
-			canDelete: (entry) => entry.type === "meta",
+			canDelete: (entry) => entry.type !== "disk",
+			canRefresh: (entry) => isSourceType(entry.type),
+			onRefresh: (id) => this.refreshHierarchyNow(view, node, id),
 			// PR-6 (G21): Show hidden / Hide hidden on the Disk entry's right-click, per module per view. Plugin data only;
 			// the tree is repainted because the plugin's setter only schedules the save.
 			// PR-7 (G7): the module's own Disk offers One level (the default) and All levels, never Off, and no Reset.
@@ -6570,22 +6368,61 @@ export class AtlasExplorerView extends ItemView {
 						},
 					} : undefined,
 			onDelete: (id) => {
+				const entry = vm.getHierarchyEntries(view.id, node.id).find((e) => e.id === id);
+				if (!entry || entry.type === "disk") return;
+				// A second Delete on the same hierarchy while its confirmation is open does nothing.
+				const pendingKey = `${view.id}:${node.id}:${id}`;
+				if (hierarchyDeletesPending.has(pendingKey)) return;
+				const sourceImpact = isSourceType(entry.type) ? vm.describeHierarchyDelete(view.id, node.id, id) : null;
 				const impact = vm.hierarchyDeleteImpact(view.id, node.id, id);
 				if (!impact) return;
 				const run = (): void => {
+					hierarchyDeletesPending.delete(pendingKey);
 					const result = vm.deleteHierarchy(view.id, node.id, id);
 					for (const removedId of result?.removedNodeIds ?? []) this.plugin.forgetDeviceLocalSourceState(removedId);
+					// PR-11 (G4): the deleted data source's own device-local leftovers go with it.
+					if (result?.headersKey !== undefined) this.plugin.apiHeadersStore.delete(result.headersKey);
+					if (result?.pathKey !== undefined) this.plugin.folderSourcePathStore.delete(result.pathKey);
 					void this.plugin.flushSave();
 				};
+				if (sourceImpact) {
+					// PR-11 (G4): a sourced hierarchy always asks, with the counts. Cancel (or closing the dialog) changes nothing.
+					hierarchyDeletesPending.add(pendingKey);
+					new ConfirmModal(this.plugin.app, hierarchyDeleteConfirmMessage(entryName(id), sourceImpact), "Delete", run, () => hierarchyDeletesPending.delete(pendingKey)).open();
+					return;
+				}
 				if (impact.items + impact.folders === 0) {
 					run();
 					return;
 				}
 				const parts = [`${impact.items} ${impact.items === 1 ? "item goes" : "items go"} back to the inbox`];
 				if (impact.folders > 0) parts.push(`${impact.folders} ${impact.folders === 1 ? "Folder is" : "Folders are"} removed with it`);
-				new ConfirmModal(this.plugin.app, `Delete the hierarchy '${entryName(id)}'? ${parts.join(", and ")}.`, "Delete", run).open();
+				hierarchyDeletesPending.add(pendingKey);
+				new ConfirmModal(this.plugin.app, `Delete the hierarchy '${entryName(id)}'? ${parts.join(", and ")}.`, "Delete", run, () => hierarchyDeletesPending.delete(pendingKey)).open();
 			},
 		});
+	}
+
+	/** PR-11 (G11): Refresh now on a data-source hierarchy's right-click in the popup, for all four types. The same
+	 * refresh the row menu's entry ran, with the hierarchy itself as the holder, so another source hierarchy of the row is
+	 * not touched. On mobile an API refresh shows the notice instead of fetching (cached rows only). */
+	private refreshHierarchyNow(view: View, node: ViewNode, hierarchyId: string): void {
+		const found = this.plugin.viewsManager.getSourceHierarchy(view.id, node.id, hierarchyId);
+		if (!found) return;
+		const { holder } = found;
+		if (holder.type === "api") {
+			if (Platform.isMobile) {
+				new Notice("Refreshing isn't available on mobile — showing cached rows.");
+				return;
+			}
+			this.refreshApiSource(view, found.node, "manual", holder);
+		} else if (holder.type === "csv") {
+			this.refreshCsvSource(view, found.node, "manual", holder);
+		} else if (holder.type === "markdown-table") {
+			this.refreshMarkdownTableSource(view, found.node, "manual", holder);
+		} else {
+			this.refreshFolderSource(view, found.node);
+		}
 	}
 
 	/** PR-10: the modal behind the popup's + and its Edit... entry. It resolves `true` when a hierarchy was made or

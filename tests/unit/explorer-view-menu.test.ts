@@ -216,9 +216,10 @@ describe("G29 — existing API-item behavior is unchanged", () => {
 	});
 });
 
-// PR-1 (G11e): Statuses, Data source…, Refresh now and Remove data source come from one shared helper,
-// so an Atlas-folder menu and a unit menu list them with the same labels, order and conditions.
-describe("PR-1 G11e — shared source/status menu items on a meta and a unit menu", () => {
+// PR-1 (G11e), reworked by PR-11 (G11): Statuses comes from one shared helper, so an Atlas-folder menu and a unit
+// menu list it with the same label, order and condition. Data source…, Refresh now and Remove data source are no
+// longer row-menu entries for any row: a data source is a hierarchy, edited, refreshed and deleted from the popup.
+describe("PR-11 G11 — the row menus offer no data-source entries", () => {
 	const SOURCE_TITLES = ["Data source…", "Refresh now", "Remove data source"];
 	const apiSource = { url: "https://x", method: "GET" as const, mapping: { idField: "id", labelField: "name" }, mode: "merge" as const, refreshOnViewLoad: false };
 
@@ -242,43 +243,30 @@ describe("PR-1 G11e — shared source/status menu items on a meta and a unit men
 	}
 
 	const sourceOf = (titles: string[]) => titles.filter((t) => SOURCE_TITLES.includes(t));
-
-	it("a unit with no source offers Data source… and no Refresh now or Remove data source", () => {
-		const unit: ViewNode = { id: "u", type: "unit", ref: { kind: "file", path: "U.md" }, children: [] };
-		const titles = menuTitles("showUnitMenu", unit);
-		expect(titles).toContain("Data source…");
-		expect(titles).not.toContain("Refresh now");
-		expect(titles).not.toContain("Remove data source");
-	});
-
-	it("a unit with an API source lists Data source…, Refresh now, Remove data source in the same order as an Atlas folder", () => {
-		const unit: ViewNode = { id: "u", type: "unit", ref: { kind: "file", path: "U.md" }, children: [], apiSource };
-		const folder: ViewNode = { id: "f", type: "meta", label: "Linear issues", children: [], apiSource };
-		expect(sourceOf(menuTitles("showUnitMenu", unit))).toEqual(SOURCE_TITLES);
-		expect(sourceOf(menuTitles("showMetaFolderMenu", folder))).toEqual(SOURCE_TITLES);
-	});
+	const unitNode = (extra: Partial<ViewNode> = {}): ViewNode => ({ id: "u", type: "unit", ref: { kind: "file", path: "U.md" }, children: [], ...extra });
+	const folderNode = (extra: Record<string, unknown> = {}): ViewNode => ({ id: "f", type: "meta", label: "Folder", children: [], ...extra }) as ViewNode;
 
 	it.each([
+		["no source", {}],
 		["an API source", { apiSource }],
 		["a CSV source", { csvSource: { url: "https://x/y.csv", mapping: { idField: "id", labelField: "name" } } }],
+		["a Markdown Table source", { markdownTableSource: { path: "T.md", tableIndex: 0, mapping: { idField: "id", labelField: "name" }, mode: "merge" } }],
 		["an Inside Vault folder source", { folderSource: { location: "inside", path: "Notes" } }],
 		["an Outside Vault folder source", { folderSource: { location: "outside", path: "/tmp/notes" } }],
-	])("a Folder row with %s configured still gets 'Replace with…', once, above the source items", (_name, source) => {
-		const folder = { id: "f", type: "meta", label: "Sourced", children: [], ...source } as unknown as ViewNode;
-		const titles = menuTitles("showMetaFolderMenu", folder);
+	])("a unit and an Atlas folder with %s list no Data source…, Refresh now or Remove data source", (_name, source) => {
+		expect(sourceOf(menuTitles("showUnitMenu", unitNode(source as Partial<ViewNode>)))).toEqual([]);
+		expect(sourceOf(menuTitles("showMetaFolderMenu", folderNode(source)))).toEqual([]);
+	});
+
+	it("an Atlas folder with a source still gets 'Replace with…' once, and Statuses once it has children", () => {
+		const titles = menuTitles("showMetaFolderMenu", folderNode({ apiSource, children: [unitNode()] }));
 		expect(titles.filter((t) => t === "Replace with…")).toHaveLength(1);
-		expect(titles.indexOf("Replace with…")).toBeLessThan(titles.indexOf("Data source…"));
+		expect(titles.filter((t) => t === "Statuses")).toHaveLength(1);
+		expect(titles.indexOf("Sort children…")).toBeLessThan(titles.indexOf("Statuses"));
 	});
 
 	it("a Folder row with no source gets 'Replace with…' too (the unchanged baseline)", () => {
 		expect(menuTitles("showMetaFolderMenu", { id: "f", type: "meta", label: "Plain", children: [] })).toContain("Replace with…");
-	});
-
-	it("an Atlas folder without a source offers the same single Data source… item as a unit does", () => {
-		const folder: ViewNode = { id: "f", type: "meta", label: "Plain", children: [] };
-		const unit: ViewNode = { id: "u", type: "unit", ref: { kind: "file", path: "U.md" }, children: [] };
-		expect(sourceOf(menuTitles("showMetaFolderMenu", folder))).toEqual(["Data source…"]);
-		expect(sourceOf(menuTitles("showUnitMenu", unit))).toEqual(["Data source…"]);
 	});
 });
 

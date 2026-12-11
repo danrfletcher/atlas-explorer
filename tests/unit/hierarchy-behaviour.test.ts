@@ -134,11 +134,13 @@ describe("sources reconcile into their own hierarchy and never create a second o
 		expect(sourceFieldsOf(node).folderSource).toBeUndefined();
 	});
 
-	it("removing the source of a row with both leaves Meta's rows in place", () => {
+	it("deleting the Folder hierarchy of a row with both deletes its managed rows and leaves Meta's rows in place", () => {
 		const vm = load();
-		vm.setFolderSource("v", "both", undefined);
+		const folder = vm.getNode("v", "both")!.hierarchies!.find((h) => h.type === "folder")!;
+		vm.deleteHierarchy("v", "both", folder.id);
 		const node = vm.getNode("v", "both")!;
-		expect(ids(childrenOf(node))).toContain("b-m");
+		expect(ids(childrenOf(node))).toEqual(["b-m"]);
+		expect(sourceFieldsOf(node).folderSource).toBeUndefined();
 	});
 });
 

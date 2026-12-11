@@ -150,11 +150,11 @@ export class ApiSourceController {
 	private async doRefresh(node: ViewNode, source: ApiSourceConfig, headers: ApiHeader[], persist: (changed: boolean) => void, deps: RefreshDeps): Promise<void> {
 		const now = deps.now ?? (() => Date.now());
 		const trigger = deps.trigger ?? "manual";
-		// R5/R8: `node` is a live reference into the view tree, so another call (Remove data source, a
+		// R5/R8: `node` is a live reference into the view tree, so another call (deleting its hierarchy, a
 		// later save, Delete folder) can mutate `sourceFieldsOf(node).apiSource` out from under this refresh while it's
 		// awaiting the fetch or a confirm-delete answer. Re-checked after every await below — a refresh
 		// that started against a source no longer in place must never write its cache/rows/itemState
-		// back onto the node, or "Remove data source" (G4: rows survive as static, source+cache dropped)
+		// back onto the node, or deleting its hierarchy (PR-11: the rows go with it and the source is cleared)
 		// could be silently undone by a refresh that was already in flight when it ran.
 		//
 		// R8: a *different reference* is not necessarily a *changed* source. Saving the Data source

@@ -20,6 +20,7 @@ import { ViewsManager } from "../../src/views";
 import type { ViewNode } from "../../src/types";
 import { openRepaintRig, RepaintRig } from "./repaint-rig";
 import { buildFixture, inboxKeys, keysOf } from "../auto-promotion-fixtures";
+import { BOATS_CSV, SOURCE_KINDS, SourceKind, addSourced, crewNote, dialogButton, dialogText, node, popupAction, requestMock as popupRequestMock, SAMPLE_API as POPUP_SAMPLE_API, setupPopupRig, settle as popupSettle, teardownPopupRig, PopupRig } from "../popup-source-rig";
 import type { Fixture } from "../auto-promotion-fixtures";
 
 /** PR-1 (F1): the auto-promotion switch never writes to the vault. Every mutating call the mock
@@ -438,6 +439,120 @@ describe("fence F2 (hierarchies): Create (each type) and Edit... Save make no va
 		modalButton("Cancel").click();
 		await settle();
 		expect(JSON.stringify(vm.getViews())).toBe(before);
+		expectNoWrite();
+	});
+});
+
+
+/** Hierarchies per item (PR-11, F2): Delete and Refresh now on a sourced hierarchy only change Atlas's own data. The
+ * real popup (`openHierarchyPopupFor`: right-click Refresh now / Delete and the counted confirmation), the real
+ * `ViewsManager`, controllers and device-local stores, over the in-memory vault, guarded as above: no `create`,
+ * `createFolder`, `modify`, `delete`, `rename`, `fileManager.renameFile`, none of the unimplemented writes, and the
+ * vault's file list and every file's content stay as they were. Reads (the CSV, a note's table, a folder) are allowed.
+ * HTTP is mocked at `api-request-obsidian`: no network. */
+describe("fence F2 (hierarchies): Delete and Refresh now leave the vault's files untouched", () => {
+	let rig: PopupRig;
+	let g: ReturnType<typeof guard>;
+	let filesBefore: string[];
+	let contentsBefore: [string, string][];
+
+	const contents = (): [string, string][] => [...rig.app.vault.contents.entries()].sort(([a], [b]) => a.localeCompare(b));
+	/** Snapshots the vault now: call after the test has set the scene (a changed CSV, a new file in the folder). */
+	const snapshot = (): void => {
+		filesBefore = rig.vaultFiles();
+		contentsBefore = contents();
+		g = guard({ app: rig.app } as unknown as Fixture);
+	};
+	const expectNoWrite = (): void => {
+		expect(g.mutatingCalls()).toEqual([]);
+		expect(g.fired()).toEqual([]);
+		expect(rig.vaultFiles()).toEqual(filesBefore);
+		expect(contents()).toEqual(contentsBefore);
+	};
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		rig = setupPopupRig();
+	});
+	afterEach(() => teardownPopupRig());
+
+	/** Changes what the source reads, so the refresh really has something to do. */
+	const changeSource: Record<SourceKind, () => void> = {
+		api: () => popupRequestMock.mockImplementation(async () => ({ status: 200, text: JSON.stringify([...JSON.parse(POPUP_SAMPLE_API), { id: "new", name: "Newcomer" }]) })),
+		csv: () => rig.vaultContents().set("Notes/boats.csv", `${BOATS_CSV.trimEnd()}\nb99,Brand new\n`),
+		"markdown-table": () => rig.vaultContents().set("Notes/crew.md", crewNote(["c1", "Ada"], ["c2", "Bo"], ["c3", "Cy"])),
+		folder: () => rig.app.vault.seedFile("Projects/Gamma.md"),
+	};
+
+	it.each(SOURCE_KINDS)("Refresh now on a %s hierarchy, with new data and then without, writes nothing to the vault", async (kind) => {
+		await addSourced(rig, kind);
+		changeSource[kind]();
+		snapshot();
+		await popupAction(rig, "Src", "Refresh now");
+		await popupAction(rig, "Src", "Refresh now");
+		expect(JSON.stringify(rig.vm.getViews())).toMatch(/Newcomer|Brand new|Cy|Gamma/); // it did refresh
+		expectNoWrite();
+	});
+
+	it("Refresh now of a CSV hierarchy whose file is gone writes nothing either", async () => {
+		await addSourced(rig, "csv");
+		await rig.app.vault.delete(rig.app.vault.getAbstractFileByPath("Notes/boats.csv")!); // the scene's own delete
+		snapshot();
+		const sceneCalls = g.mutatingCalls();
+		expect(sceneCalls).toEqual(["delete"]);
+		await popupAction(rig, "Src", "Refresh now");
+		expect(g.mutatingCalls()).toEqual(sceneCalls); // the refresh added no write
+		expect(g.fired()).toEqual([]);
+		expect(rig.vaultFiles()).toEqual(filesBefore);
+		expect(contents()).toEqual(contentsBefore);
+	});
+
+	it.each(SOURCE_KINDS)("Delete on a %s hierarchy, confirmed, removes its rows and writes nothing to the vault", async (kind) => {
+		await addSourced(rig, kind);
+		snapshot();
+		await popupAction(rig, "Src", "Delete");
+		expect(dialogText()).toContain("Delete"); // the counted confirmation is open
+		dialogButton("Delete")!.click();
+		await popupSettle();
+		expect(node(rig).hierarchies).toBeUndefined(); // it did delete
+		expectNoWrite();
+	});
+
+	it("Delete on a Folder hierarchy that lists vault files leaves every one of them in the vault", async () => {
+		await addSourced(rig, "folder");
+		const listed = rig.vaultFiles().filter((p) => p.startsWith("Projects/"));
+		expect(listed).toEqual(["Projects/Alpha.md", "Projects/Beta.md"]);
+		snapshot();
+		await popupAction(rig, "Src", "Delete");
+		dialogButton("Delete")!.click();
+		await popupSettle();
+		expect(rig.vaultFiles().filter((p) => p.startsWith("Projects/"))).toEqual(listed);
+		expectNoWrite();
+	});
+
+	it("Delete on an Outside-Vault Folder hierarchy drops only the stored path and writes nothing to the vault", async () => {
+		const made = rig.vm.createSourcedHierarchy(rig.view.id, rig.row.id, { id: "h-out", name: "Out", type: "folder", children: [], folderSource: { location: "outside", path: "", showFiles: true, showFolders: true } });
+		expect(made.ok).toBe(true);
+		rig.paths.set(rig.row.id, "/Volumes/External/Notes");
+		snapshot();
+		await popupAction(rig, "Out", "Delete");
+		dialogButton("Delete")!.click();
+		await popupSettle();
+		expect(rig.paths.get(rig.row.id)).toBe("");
+		expect(node(rig).hierarchies).toBeUndefined();
+		expectNoWrite();
+	});
+
+	it("Delete cancelled, and Delete on a Meta hierarchy, write nothing to the vault", async () => {
+		await addSourced(rig, "csv");
+		rig.vm.createHierarchy(rig.view.id, rig.row.id, "Plain", "meta");
+		snapshot();
+		await popupAction(rig, "Src", "Delete");
+		dialogButton("Cancel")!.click();
+		await popupSettle();
+		expect(node(rig).hierarchies).toHaveLength(2); // nothing deleted
+		await popupAction(rig, "Plain", "Delete"); // empty Meta: no confirmation
+		expect(node(rig).hierarchies).toHaveLength(1);
 		expectNoWrite();
 	});
 });

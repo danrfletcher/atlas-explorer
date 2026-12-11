@@ -66,7 +66,7 @@ export class CsvSourceController {
 		const now = deps.now ?? (() => Date.now());
 		const trigger = deps.trigger ?? "manual";
 		// Same race-guard `ApiSourceController.doRefresh` uses: re-checked after every await so a
-		// refresh that started against a source no longer in place (Remove data source, a later save,
+		// refresh that started against a source no longer in place (its hierarchy deleted, a later save,
 		// Delete folder) never writes its cache/rows/itemState back onto the node.
 		const startingCsvSource = sourceFieldsOf(node).csvSource;
 		const sourceChanged = (): boolean => {

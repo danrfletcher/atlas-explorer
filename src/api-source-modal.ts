@@ -95,7 +95,7 @@ const MAPPING_TARGETS: { key: "idField" | "labelField" | "secondaryField"; label
 ];
 
 /**
- * G1/PR-3/PR-5: "Data source…" modal on a Folder. URL + device-local headers + GET-only fetch, a sample
+ * G1/PR-3/PR-5: the data-source modal (since PR-10, the + modal's source settings). URL + device-local headers + GET-only fetch, a sample
  * fetch that lists the response's fields as draggable chips (G2), drop targets (id/label
  * required, secondary optional, plus extra named fields), Merge/Append/Overwrite fill modes, Overwrite's two guards (G6b, greyed
  * out and their values retained unless Overwrite is selected), two independent refresh toggles

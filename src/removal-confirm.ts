@@ -83,3 +83,18 @@ export function removalConfirmMessage(input: RemovalConfirmInput): string | null
 function capitalize(text: string): string {
 	return text.charAt(0).toUpperCase() + text.slice(1);
 }
+
+/** The confirmation for deleting a sourced hierarchy from the hierarchy popup (PR-11, G4). It always asks, and says
+ * what goes with the hierarchy by counts: "12 rows, 3 with statuses; 1 placed item goes to the inbox". The
+ * `with notes` count and the placed-item clause are left out when they are zero. The last sentences say that the
+ * data source stops (and, when it keeps API headers or an Outside-Vault folder path on this device, that those are
+ * dropped), and that nothing on disk changes. */
+export function hierarchyDeleteConfirmMessage(name: string, impact: RemovalImpact): string {
+	const details: string[] = [];
+	if (impact.rowsWithStatus > 0) details.push(`${impact.rowsWithStatus} with ${plural(impact.rowsWithStatus, "a status", "statuses")}`);
+	if (impact.rowsWithNote > 0) details.push(`${impact.rowsWithNote} with ${plural(impact.rowsWithNote, "a note", "notes")}`);
+	let counts = `${impact.rows} ${plural(impact.rows, "row", "rows")}`;
+	if (details.length > 0) counts += `, ${details.join(", ")}`;
+	if (impact.placedItems > 0) counts += `; ${impact.placedItems} placed ${plural(impact.placedItems, "item goes", "items go")} to the inbox`;
+	return `Delete the hierarchy '${name}'? This deletes ${counts}. Its data source stops refreshing${impact.holdsLiveSource ? ", and its saved headers and folder path on this device are deleted" : ""}. Nothing on disk changes.`;
+}
