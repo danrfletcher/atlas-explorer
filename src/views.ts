@@ -1117,7 +1117,7 @@ export class ViewsManager {
 	/** PR-1 T5: a folder-source owner's own managed children (`folderSourceManaged` with
 	 * `folderSourceOwnerId` pointing at `node`) have no identity once that owner is gone — an
 	 * Outside-Vault one's `ref.path` isn't even a real vault path without the owner to keep its
-	 * "never open/drag/rename this" protections active (see `isOutsideManagedNodeId`), so promoting
+	 * "never open/drag/rename this" protections active (see `isSourceManagedNodeId`), so promoting
 	 * it to a plain top-level row the same way an ordinary child is promoted would leave it broken
 	 * and live. Dropped along with the owner instead; a manually-placed, non-managed child is
 	 * promoted as before.

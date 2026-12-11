@@ -749,6 +749,12 @@ input.atlas-yaml-key-invalid[type="text"]:not(:disabled) {
 	opacity: 0.45;
 }
 
+/* PR-6 (G21): a hidden Disk row, shown only while the module's Show hidden is on. Same dimming as a hidden row in
+ * Module contents; a modifier class, so the shared `.atlas-row-text` rule is untouched. */
+.atlas-row-disk-hidden {
+	opacity: 0.45;
+}
+
 /* PR-4 (G21): the Show hidden / Hide hidden control at the top of Module Contents. It stays in view while
  * the tree scrolls under it. */
 .atlas-module-show-hidden-bar {

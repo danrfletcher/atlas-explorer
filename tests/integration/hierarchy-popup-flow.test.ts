@@ -23,6 +23,7 @@ let node: ViewNode;
 let flushSave: ReturnType<typeof vi.fn>;
 let fake: Record<string, unknown>;
 let menus: Menu[];
+let shownHidden: Set<string>;
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -33,7 +34,18 @@ beforeEach(() => {
 	vm.placeUnit(view.id, file("FDE Play/Weekly Review.md"), node.id);
 	vm.placeUnit(view.id, file("FDE Play/Boat.md"), node.id);
 	flushSave = vi.fn(async () => {});
-	fake = { plugin: { app, viewsManager: vm, flushSave, forgetDeviceLocalSourceState: vi.fn() } };
+	shownHidden = new Set();
+	fake = {
+		plugin: {
+			app,
+			viewsManager: vm,
+			flushSave,
+			forgetDeviceLocalSourceState: vi.fn(),
+			isShowHiddenInModule: (viewId: string, path: string) => shownHidden.has(`${viewId}|${path}`),
+			setShowHiddenInModule: (viewId: string, path: string, on: boolean) => void (on ? shownHidden.add(`${viewId}|${path}`) : shownHidden.delete(`${viewId}|${path}`)),
+		},
+		queueRender: vi.fn(),
+	};
 	menus = [];
 	vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
 		menus.push(this);
@@ -210,10 +222,25 @@ describe("G4: delete", () => {
 		expect(vm.getHierarchyEntries(view.id, node.id).map((e) => e.name)).toEqual(["Disk", "Meta"]);
 	});
 
-	it("Disk has no delete: its right-click opens no menu", async () => {
+	// PR-6 (G21): Disk's right-click has one entry, Show hidden / Hide hidden, and never Rename or Delete.
+	it("Disk has no delete or rename: its right-click offers only Show hidden, and picking it switches it on for this module and view", async () => {
 		await openPopup();
 		rightClick(entry("Disk"));
-		expect(menus).toHaveLength(0);
+		expect(menus).toHaveLength(1);
+		expect(menus[0].items.map((i) => i.title)).toEqual(["Show hidden"]);
+		clickMenuItem("Show hidden");
+		expect(shownHidden.has(`${view.id}|FDE Play`)).toBe(true);
+		expect(fake.queueRender).toHaveBeenCalled();
+		expect(vm.getHierarchyEntries(view.id, node.id).map((e) => e.name)).toEqual(["Disk", "Meta"]);
+	});
+
+	it("with Show hidden on, Disk's right-click offers Hide hidden", async () => {
+		shownHidden.add(`${view.id}|FDE Play`);
+		await openPopup();
+		rightClick(entry("Disk"));
+		expect(menus[0].items.map((i) => i.title)).toEqual(["Hide hidden"]);
+		clickMenuItem("Hide hidden");
+		expect(shownHidden.size).toBe(0);
 	});
 });
 

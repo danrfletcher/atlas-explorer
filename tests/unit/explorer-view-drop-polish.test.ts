@@ -218,7 +218,7 @@ describe("PR-3 R4 / PR-4 R2 — rows with no edge zone never get a drop zone", (
 		expect(makeDropZone).toHaveBeenCalledTimes(1);
 	});
 
-	it("a manually-added child of an Outside-Vault source folder with a sort set still reorders on an edge drop — the sort gate never applies there (G22)", () => {
+	it("a manually-added child of an Outside-Vault source folder with a sort set takes no edge drop: PR-6 (G9) refuses it as read-only, and the sort gate never applies there (G22)", () => {
 		const m1 = node("m1", "m1.md");
 		const m2 = node("m2", "m2.md");
 		const owner = folderNode("owner", "Owner", [m1, m2], { folderSource: { location: "outside", path: "", showFiles: true, showFolders: true }, sortMode: "alphabetical" });
@@ -228,9 +228,12 @@ describe("PR-3 R4 / PR-4 R2 — rows with no edge zone never get a drop zone", (
 
 		const { container, row } = mountZone(fake, "m1");
 		dragOverAt(row, 5);
-		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1); // a line, not a refusal
+		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(0); // no line: the list is read-only
+		Notice.reset();
 		drop(row);
-		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["m2", "m1"]);
+		expect(Notice.instances).toHaveLength(1);
+		expect(Notice.instances[0].message).toContain("Folder is filled by its data source");
+		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["m1", "m2"]);
 	});
 
 	it("the Inbox area never carries an edge zone, whatever the pointer height", () => {

@@ -1,3 +1,4 @@
+import { Notice } from "obsidian";
 import { afterEach, describe, expect, it } from "vitest";
 import { AtlasExplorerView } from "../../src/explorer-view";
 import { closeHierarchyPopup } from "../../src/hierarchy-popup";
@@ -212,10 +213,15 @@ describe("fence — Disk rows are never placed: the inbox stays as it is", () =>
 		const row = rowFor(children, BOAT);
 		const over = new Event("dragover", { bubbles: true, cancelable: true });
 		row.dispatchEvent(over);
-		expect(over.defaultPrevented).toBe(false); // not a drop target: no drop cursor
+		// PR-6 (G9): the drag stays cancelled over a Disk row so the drop event arrives and is refused with a Notice;
+		// no highlight, nothing placed.
+		expect(over.defaultPrevented).toBe(true);
 		expect(section.classList.contains("atlas-drop-target")).toBe(false);
+		Notice.reset();
 		const evt = dropOn(row);
 		expect(evt.defaultPrevented).toBe(true);
+		expect(Notice.instances).toHaveLength(1);
+		expect(Notice.instances[0].message).toContain("Disk mirrors the folder on disk");
 		expect(placedKeys(r)).toEqual(placed);
 		expect(inboxKeys(r)).toEqual(inbox);
 		expect(inboxKeys(r)).toContain(unitRefKey(boatRef));

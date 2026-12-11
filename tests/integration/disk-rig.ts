@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import AtlasPlugin from "../../src/main";
 import { App } from "../mocks/obsidian";
 import { DEFAULT_SETTINGS } from "../../src/settings";
 import { UnitIndex } from "../../src/unit-index";
@@ -21,6 +22,8 @@ export interface Rig {
 	index: UnitIndex;
 	view: View;
 	node: () => ViewNode;
+	plugin: AtlasPlugin;
+	persistDebounced: ReturnType<typeof vi.fn>;
 	opened: string[];
 	modalsOpened: string[];
 	render: (over?: { filterText?: string }) => Promise<HTMLElement>;
@@ -28,7 +31,7 @@ export interface Rig {
 	renderInto: (container: HTMLElement) => Promise<Record<string, unknown>>;
 }
 
-export function rig(files: string[], folders: string[], opts: { hidden?: Record<string, string[]>; excluded?: string[]; module?: string; added?: AddedItem[] } = {}): Rig {
+export function rig(files: string[], folders: string[], opts: { hidden?: Record<string, string[]>; showHidden?: Record<string, Record<string, true>>; excluded?: string[]; module?: string; added?: AddedItem[] } = {}): Rig {
 	const app = new App();
 	seedRoot(app, files, folders);
 	const index = new UnitIndex(app as never, { ...DEFAULT_SETTINGS, excludedFolders: opts.excluded ?? [] }, [], {}, [], opts.added ?? [], opts.hidden ?? {});
@@ -39,18 +42,25 @@ export function rig(files: string[], folders: string[], opts: { hidden?: Record<
 	Object.assign(vm.getNode(view.id, placed.id)!, { statusEnabled: true, statusSetId: "S" });
 	vm.switchHierarchy(view.id, placed.id, DISK_HIERARCHY_ID);
 	const opened: string[] = [];
+	// PR-6: the REAL plugin object (its hide list, Show hidden and persist methods), over this rig's own index and
+	// views, so a test drives the same code a click reaches. Only the debounced write is a spy.
+	const persistDebounced = vi.fn();
+	const plugin = Object.create(AtlasPlugin.prototype) as AtlasPlugin;
+	Object.assign(plugin, {
+		app,
+		settings: { ...DEFAULT_SETTINGS, excludedFolders: opts.excluded ?? [] },
+		statusesManager: makeStatusesManager(),
+		viewsManager: vm,
+		unitIndex: index,
+		persistDebounced,
+		expandedModuleFolders: new Set<string>(),
+		showHiddenModuleItems: opts.showHidden ?? {},
+	});
 	const modalsOpened: string[] = [];
 	const node = (): ViewNode => vm.getNode(view.id, placed.id)!;
 	const makeFake = (over: { filterText?: string } = {}) => {
 		const fake = makeFakeExplorer(makeStatusesManager(), {
-			plugin: {
-				statusesManager: makeStatusesManager(),
-				settings: { ...DEFAULT_SETTINGS, excludedFolders: opts.excluded ?? [] },
-				viewsManager: vm,
-				app,
-				unitIndex: index,
-				isModuleItemHidden: (path: string) => index.isModuleItemHidden(path),
-			} as never,
+			plugin: plugin as never,
 			filterText: over.filterText ?? "",
 		});
 		Object.assign(fake, {
@@ -59,7 +69,7 @@ export function rig(files: string[], folders: string[], opts: { hidden?: Record<
 			openRef: vi.fn(async (ref: { path: string }) => void opened.push(ref.path)),
 			openModuleContentsModal: vi.fn((path: string) => void modalsOpened.push(path)),
 			revealInNativeExplorer: vi.fn(),
-			swallowDiskDrops: proto.swallowDiskDrops,
+			queueRender: vi.fn(),
 		});
 		return fake;
 	};
@@ -80,7 +90,7 @@ export function rig(files: string[], folders: string[], opts: { hidden?: Record<
 		await renderWith(fake, container);
 		return fake;
 	};
-	return { app, vm, index, view, node, opened, modalsOpened, render, renderInto };
+	return { app, vm, index, view, node, plugin, persistDebounced, opened, modalsOpened, render, renderInto };
 }
 
 export const names = (c: HTMLElement): string[] => Array.from(c.querySelectorAll(".atlas-row-disk-item .atlas-row-text")).map((el) => el.textContent ?? "");

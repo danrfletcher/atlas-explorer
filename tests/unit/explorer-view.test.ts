@@ -1097,7 +1097,7 @@ describe("PR-3 — edge-drop row wiring (dragover/drop/dragleave against the rea
 		expect(vm.getViews()[0].root.map((n) => n.id)).toEqual(["a", "b"]);
 	});
 
-	it("G22: the target's effective list being an Outside-Vault source folder behaves exactly as today, regardless of any sortMode configured on it -- no outline, no Notice", () => {
+	it("G22: the target's effective list being an Outside-Vault source folder is read-only (PR-6): the edge drop is refused with a Notice, regardless of any sortMode on it -- no outline, no line", () => {
 		const m = node("m", "M.md");
 		const n2 = node("n", "N.md");
 		const outside = folderNode("outside", "Outside", [m, n2], {
@@ -1115,13 +1115,16 @@ describe("PR-3 — edge-drop row wiring (dragover/drop/dragleave against the rea
 		container.appendChild(row);
 		fake.makeDropZone(row, { kind: "node", nodeId: "m", viewId: "v1" }, true);
 
-		dragOverAt(row, 10); // top edge of "m" -- today's plain reorder line, sort ignored for this list
-		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1);
+		// PR-6 (G9) reverses the old "plain sibling insert": a source folder's list takes no hand placement, so the
+		// edge drop is refused with a Notice naming the hierarchy and nothing moves. Still no sort outline, no line.
+		dragOverAt(row, 10);
+		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(0);
 		expect(container.querySelectorAll(".atlas-sorted-drop-outline")).toHaveLength(0);
 
 		row.dispatchEvent(new Event("drop", { bubbles: true }));
-		expect(Notice.instances).toHaveLength(0);
-		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["n", "m"]);
+		expect(Notice.instances).toHaveLength(1);
+		expect(Notice.instances[0].message).toContain("Folder is filled by its data source");
+		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["m", "n"]);
 	});
 
 	it("dragging away from a sorted folder's row without dropping clears the outline, same as the indicator line does", () => {

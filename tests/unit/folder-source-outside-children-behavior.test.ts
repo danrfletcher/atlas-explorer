@@ -73,13 +73,17 @@ describe("G8/F7 — drag-disabled rule", () => {
 		expect(row.getAttribute("draggable")).toBe("true");
 	});
 
-	it("an Inside-Vault Folder-source-managed child still renders with draggable=true (unaffected, G7)", async () => {
+	// PR-6 (G9) reverses the old G7 rule that an Inside-Vault managed row stays draggable: a row of a sourced
+	// hierarchy never leaves it, Inside or Outside the vault.
+	it("an Inside-Vault Folder-source-managed child renders with draggable=false and starts no drag (PR-6 G9)", async () => {
 		const owner = meta("owner", "Folder", [], { folderSource: { location: "inside", path: "Projects", showFiles: true, showFolders: true } });
 		const node = unit("c3", file("Projects/a.md"), { folderSourceManaged: true, folderSourceOwnerId: "owner" });
 
-		const { row } = await renderUnitRow(node, { ownerNode: owner });
+		const { row, fake } = await renderUnitRow(node, { ownerNode: owner });
 
-		expect(row.getAttribute("draggable")).toBe("true");
+		expect(row.getAttribute("draggable")).toBe("false");
+		row.dispatchEvent(new Event("dragstart"));
+		expect(fake.dragPayload).toBeNull();
 	});
 
 	it("a dragstart listener is never attached to an Outside-Vault-managed row — firing dragstart never sets dragPayload", async () => {
@@ -239,7 +243,7 @@ describe("renderNodeList — R1/R2: render-time skip for an unresolved Outside-V
 	});
 });
 
-describe("buildNodeDragPayload — R3: an Outside-Vault-managed node id never rides along in a drag payload (real isOutsideManagedNodeId)", () => {
+describe("buildNodeDragPayload — R3: an Outside-Vault-managed node id never rides along in a drag payload (real isSourceManagedNodeId, PR-6)", () => {
 	function fakeDragThis(byId: Map<string, ViewNode>, selected: string[]) {
 		const getNode = vi.fn((_viewId: string, nodeId: string) => byId.get(nodeId) ?? null);
 		return {
@@ -248,7 +252,6 @@ describe("buildNodeDragPayload — R3: an Outside-Vault-managed node id never ri
 			selectedInboxRefKeys: new Set<string>(),
 			selectionAnchor: null as string | null,
 			selectionAnchorScope: null as string | null,
-			isOutsideManagedNodeId: proto.isOutsideManagedNodeId,
 		};
 	}
 
@@ -353,7 +356,7 @@ describe("R9(c) — clicking or pressing Enter on an Outside-Vault-managed row n
 // own G22 coverage, driven here too since this is the spec's own named test file for
 // Outside-Vault source behaviour.
 describe("PR-4 G22 — an Outside-Vault source folder's own row ignores the new sorted-drop gating entirely", () => {
-	it("an edge drop onto one of its real rows shows no outline and no Notice, and lands as a plain sibling insert, even though the folder is explicitly sorted", () => {
+	it("an edge drop onto one of its real rows shows no outline and no Notice, and is refused with a Notice naming the Folder source (PR-6), even though the folder is explicitly sorted", () => {
 		const m = node("m", "M.md");
 		const n2 = node("n", "N.md");
 		const outside = folderNode("outside", "Outside", [m, n2], {
@@ -371,12 +374,15 @@ describe("PR-4 G22 — an Outside-Vault source folder's own row ignores the new 
 		container.appendChild(row);
 		fake.makeDropZone(row, { kind: "node", nodeId: "m", viewId: "v1" }, true);
 
-		dragOverAt(row, 10); // top edge of "m" -- today's plain reorder line, sort ignored for this list
-		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1);
+		// PR-6 (G9) reverses the old "plain sibling insert": a source folder's list takes no hand placement, so the
+		// edge drop is refused with a Notice naming the hierarchy and nothing moves. Still no sort outline, no line.
+		dragOverAt(row, 10);
+		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(0);
 		expect(container.querySelectorAll(".atlas-sorted-drop-outline")).toHaveLength(0);
 
 		row.dispatchEvent(new Event("drop", { bubbles: true }));
-		expect(Notice.instances).toHaveLength(0);
-		expect(vm.getViews()[0].root[0].children.map((child) => child.id)).toEqual(["n", "m"]);
+		expect(Notice.instances).toHaveLength(1);
+		expect(Notice.instances[0].message).toContain("Folder is filled by its data source");
+		expect(vm.getViews()[0].root[0].children.map((child) => child.id)).toEqual(["m", "n"]);
 	});
 });

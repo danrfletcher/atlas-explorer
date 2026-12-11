@@ -844,3 +844,50 @@ export function rewriteDiskRowPaths(node: ViewNode, oldPath: string, newPath: st
 	if (changed) node.rowState![DISK_HIERARCHY_ID] = next;
 	return changed;
 }
+
+// --- read-only hierarchies (PR-6 of "Hierarchies per item") ---
+//
+// Disk mirrors the folder on disk and a data-source hierarchy is filled by its source, so neither takes a hand
+// placement: nothing can be dropped into one, its rows cannot be dragged out of it, and "Add under…" is not
+// offered on a row showing one. Meta is the only hierarchy a user arranges by hand. These two functions are the one
+// place that rule is read, so the drop handler, the menu and the tests cannot disagree about what "read-only" means.
+
+/** A hierarchy nothing can be placed into, by the name its row shows for it. */
+export interface ReadOnlyHierarchy {
+	type: "disk" | "folder" | "api" | "markdown-table" | "csv";
+	name: string;
+}
+
+function readOnlyFromHolder(holder: HierarchyLike): ReadOnlyHierarchy | null {
+	// A stored `Hierarchy` carries a name and one of the stored types; a legacy row is its own holder, and its own
+	// `type` ("unit" or "meta") says nothing about a source, which its source fields do.
+	const stored = holder as Partial<Hierarchy>;
+	const isStored = typeof stored.name === "string" && stored.type !== undefined && STORED_TYPES.includes(stored.type);
+	const type = isStored ? stored.type : sourceTypeOf(holder);
+	if (type === undefined || !isSourceType(type)) return null;
+	return { type, name: (isStored && stored.name) || SOURCE_HIERARCHY_NAMES[type] };
+}
+
+/** The read-only hierarchy the row SHOWS (Disk, or a data-source hierarchy), or `null` when it shows a Meta
+ * hierarchy or none. A row that stores a source beside a Meta hierarchy it shows is not read-only: its own Meta
+ * takes drops and "Add under…" as any Meta does. */
+export function readOnlyShownHierarchy(node: ViewNode): ReadOnlyHierarchy | null {
+	if (isDiskShown(node)) return { type: "disk", name: DISK_HIERARCHY_NAME };
+	const shown = shownHierarchyOf(node);
+	return shown ? readOnlyFromHolder(shown) : null;
+}
+
+/** The read-only hierarchy whose child list holds `child` directly under `parent` (any stored hierarchy, shown or
+ * not), or `null` when `child` sits in a Meta list or is not a child of `parent`. This is what an edge drop beside
+ * `child` would be placed into. */
+export function readOnlyListHolding(parent: ViewNode, child: ViewNode): ReadOnlyHierarchy | null {
+	const holder = hierarchyListOf(parent).find((h) => h.children.includes(child));
+	return holder ? readOnlyFromHolder(holder) : null;
+}
+
+/** What a refused drop says: names the hierarchy and why nothing went in. */
+export function readOnlyDropNoticeText(hierarchy: ReadOnlyHierarchy): string {
+	return hierarchy.type === "disk"
+		? `Atlas: ${hierarchy.name} mirrors the folder on disk, so nothing can be dropped into it. Switch to a Meta hierarchy to arrange items.`
+		: `Atlas: ${hierarchy.name} is filled by its data source, so nothing can be dropped into it. Switch to a Meta hierarchy to arrange items.`;
+}

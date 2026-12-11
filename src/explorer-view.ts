@@ -2,7 +2,8 @@ import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
-import { childrenOf, itemHolderOf, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
+import { DISK_HIERARCHY_NAME, childrenOf, isDiskShown, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
+import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
 import { removalConfirmMessage } from "./removal-confirm";
 import { wireHierarchyChevron } from "./hierarchy-chevron";
 import { closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
@@ -44,7 +45,7 @@ import { ClickActionModal, ClickActionTarget } from "./click-action-modal";
 import { StatusDefinition, pluralizeStatusLabel } from "./statuses";
 import { openStatusPickerPopup } from "./status-popup";
 import { createInterfaceNote, findInterfaceNote } from "./interface-notes";
-import { listDiskEntries, listModuleEntries, orderDiskEntries } from "./module-listing";
+import { listDiskRows, listModuleEntries } from "./module-listing";
 import { refTargetExists, suppressMiddleButtonAutoscroll, wireMiddleClickOpen } from "./middle-click-open";
 import { addBlock } from "./commands";
 import { addCreateModuleItem, startCreateModule, unitForRef } from "./create-module";
@@ -2257,6 +2258,19 @@ export class AtlasExplorerView extends ItemView {
 		const pseudo = this.pseudoNodeForApiItem(item);
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-api-item" });
 		row.style.paddingLeft = `${depth * 16}px`;
+		// PR-6 (G9): a row of a data-source hierarchy never leaves it by drag (it has no `draggable` attribute and no
+		// dragstart listener, so it is never draggable; the pinned markup stays as it was), and nothing is dropped onto it.
+		const sourceHierarchy = readOnlyShownHierarchy(folderNode);
+		if (sourceHierarchy) wireReadOnlyDropRefusal(row, sourceHierarchy, {
+				isDragging: () => !!this.dragPayload,
+				clearIndicators: () => {
+					this.clearDropIndicator();
+					this.clearSortedDropOutline();
+				},
+				endDrag: () => {
+					this.dragPayload = null;
+				},
+		});
 		row.toggleClass("atlas-not-found", !!item.notFound);
 		// PR-1.F1 (G3): a Table/API/CSV placeholder row with a note/block/module attached (`noteRef`,
 		// always a real vault ref — see `attachApiItem`, never an Outside-Vault path) highlights the
@@ -2331,27 +2345,35 @@ export class AtlasExplorerView extends ItemView {
 		if (!modulePath) return;
 		const sm = this.plugin.statusesManager;
 		const filterActive = !!this.filterText.trim();
-		const listed = orderDiskEntries(
-			listDiskEntries(this.plugin.app.vault, modulePath, {
+		// PR-6 (G21): Show hidden is per module and per view, off by default. With it off a hidden row (and everything
+		// under a hidden folder) is not listed at all, so it never takes a slot of the row cap; with it on it is
+		// listed dimmed and its menu offers Unhide.
+		const showHidden = this.plugin.isShowHiddenInModule(view.id, modulePath);
+		const listed = listDiskRows(
+			this.plugin.app.vault,
+			modulePath,
+			{
 				isHidden: (path) => this.plugin.isModuleItemHidden(path),
 				isPromotedRoot: (path) => getPromotedRoots().some((root) => root.vaultPath === path),
 				isExcluded: (path) => this.plugin.unitIndex.isExcludedPath(path),
-			})
-		);
+			},
+			{ showHidden }
+		).rows;
 		interface DiskResolved {
 			entry: TAbstractFile;
+			hidden: boolean;
 			pseudo: ViewNode;
 			status: StatusDefinition | null;
 		}
 		const rows: DiskResolved[] = [];
-		for (const entry of listed) {
+		for (const { entry, hidden } of listed) {
 			if (filterActive && !this.matchesFilter(entry.name)) continue;
 			const pseudo = this.pseudoNodeForDiskRow(entry.path, this.plugin.viewsManager.getDiskRowState(view.id, node.id, entry.path)?.explicitStatusId);
 			const governor = sm.findGoverningAncestor(ancestors, pseudo);
 			const status = governor ? sm.resolveNodeStatus(ancestors, pseudo) : null;
 			// Hide beats everything but an active filter, same as for a placed row.
 			if (!filterActive && status && governor && ((status.isCompleted && governor.hideCompleted) || (status.isCancelled && governor.hideCancelled))) continue;
-			rows.push({ entry, pseudo, status });
+			rows.push({ entry, hidden, pseudo, status });
 		}
 
 		const directGovernor = withShownSort(node);
@@ -2374,28 +2396,29 @@ export class AtlasExplorerView extends ItemView {
 			rows.sort((a, b) => compareSortKeys(directMode, !!directGovernor.sortReverse, keyOf(a), keyOf(b)));
 		}
 
-		for (const { entry, pseudo } of rows) this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors);
-		this.swallowDiskDrops(container);
-	}
-
-	/** PR-5 (fence): a Disk row is a mirror, never a drop target. Without this a drop on one bubbles to the bucket-root
-	 * zone and places the dragged inbox file at the view root. `dragover` is stopped without `preventDefault`, so the
-	 * browser also shows no drop cursor; `drop` is stopped and ignored, so nothing moves and the inbox is unchanged.
-	 * PR-6 can turn the ignore into a refusal notice. */
-	private swallowDiskDrops(el: HTMLElement): void {
-		el.addEventListener("dragover", (evt) => evt.stopPropagation());
-		el.addEventListener("drop", (evt) => {
-			evt.preventDefault();
-			evt.stopPropagation();
-			this.dragPayload = null;
+		for (const { entry, pseudo, hidden } of rows) this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors, hidden);
+		// PR-6 (G9): a Disk row is a mirror, never a drop target; a drop on the rows is refused with a Notice naming Disk.
+		wireReadOnlyDropRefusal(container, readOnlyShownHierarchy(node) ?? { type: "disk", name: DISK_HIERARCHY_NAME }, {
+			isDragging: () => !!this.dragPayload,
+			clearIndicators: () => {
+				this.clearDropIndicator();
+				this.clearSortedDropOutline();
+			},
+			endDrag: () => {
+				this.dragPayload = null;
+			},
 		});
 	}
 
-	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, moduleNode: ViewNode, depth: number, ancestors: StatusGovernance[]): void {
+	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, moduleNode: ViewNode, depth: number, ancestors: StatusGovernance[], hidden = false): void {
 		const isFolder = entry instanceof TFolder;
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
 		row.style.paddingLeft = `${depth * 16}px`;
 		row.dataset.diskPath = entry.path;
+		// PR-6 (G9): a Disk row is a mirror of the folder, so it never leaves it by drag.
+		row.setAttr("draggable", "false");
+		// PR-6 (G21): shown only while Show hidden is on, and then dimmed. A modifier class, not a change to `.atlas-row-text`.
+		row.toggleClass("atlas-row-disk-hidden", hidden);
 		const chevron = row.createDiv({ cls: "atlas-chevron" }); // the slot keeps icons aligned; only a folder gets the hover chevron
 		const iconEl = row.createDiv({ cls: "atlas-icon" });
 		// Like an API row, the status dot goes to its own setter: the row has no `ViewNode` for `setExplicitStatus`.
@@ -2432,6 +2455,21 @@ export class AtlasExplorerView extends ItemView {
 				menu.addItem((item) => item.setTitle("View module contents").setIcon("list-tree").onClick(() => this.openModuleContentsModal(entry.path)));
 			}
 			menu.addItem((item) => item.setTitle("Reveal in native explorer").setIcon("folder-open").onClick(() => this.revealInNativeExplorer(entry.path)));
+			// PR-6 (G20): the one new entry. Hide on a visible row, Unhide on a dimmed one (never both), through the same
+			// per-module hide list Module contents uses. Plugin data only; the hide list change repaints the tree. Hiding a
+			// folder hides everything under it, and an unhide clears the item from every module's list.
+			const modulePath = moduleNode.ref?.path;
+			if (modulePath !== undefined) {
+				menu.addItem((item) =>
+					item
+						.setTitle(hidden ? "Unhide" : "Hide")
+						.setIcon(hidden ? "eye" : "eye-off")
+						.onClick(() => {
+							this.plugin.setModuleItemHidden(modulePath, entry.path, !hidden);
+							this.queueRender();
+						})
+				);
+			}
 			menu.showAtMouseEvent(evt);
 		});
 	}
@@ -2577,16 +2615,6 @@ export class AtlasExplorerView extends ItemView {
 			this.outsideResolvedCache.set(owner.id, resolved);
 		}
 		return !resolved;
-	}
-
-	/** PR-5 (R3 fix): true for any node (not just the one the caller already has in hand) that an
-	 * Outside-Vault Folder source manages — looked up by id so `buildNodeDragPayload` can filter the
-	 * rest of a multi-select by id without needing each `ViewNode` object already in scope. */
-	private isOutsideManagedNodeId(viewId: string, nodeId: string): boolean {
-		const node = this.plugin.viewsManager.getNode(viewId, nodeId);
-		if (!node || !node.folderSourceManaged || !node.folderSourceOwnerId) return false;
-		const owner = this.plugin.viewsManager.getNode(viewId, node.folderSourceOwnerId);
-		return (owner ? sourceFieldsOf(owner) : undefined)?.folderSource?.location === "outside";
 	}
 
 	// --- top-level render --------------------------------------------------------------------------
@@ -3765,12 +3793,11 @@ export class AtlasExplorerView extends ItemView {
 			this.selectionAnchor = nodeId;
 			this.selectionAnchorScope = "bucket";
 		}
-		// R3 fix: an Outside-Vault-managed child can still be part of a shift/cmd-click multi-select
-		// (its own row never starts a drag — `renderNode`'s `outsideManaged` gate — but it can tag along
-		// in someone else's selection), so it must never ride along in the payload an ordinary row's drag
-		// actually moves. Filtered out of the payload, not the selection itself, so the highlight is
-		// unaffected and only the drop/move/nest behavior changes.
-		const nodeIds = [...this.selectedBucketNodeIds].filter((id) => !this.isOutsideManagedNodeId(viewId, id));
+		// R3 fix, widened by PR-6 (G9): a row a Folder source manages (Inside or Outside the vault) can still be part of
+		// a shift/cmd-click multi-select (its own row never starts a drag, see `renderNode`'s `draggable`), but it
+		// must never ride along in the payload an ordinary row's drag moves. Filtered out of the payload, not the
+		// selection itself, so the highlight is unaffected and only the drop/move/nest behavior changes.
+		const nodeIds = [...this.selectedBucketNodeIds].filter((id) => !isSourceManagedNodeId(this.plugin.viewsManager, viewId, id));
 		return { kind: "node", nodeIds, viewId };
 	}
 
@@ -4047,7 +4074,7 @@ export class AtlasExplorerView extends ItemView {
 			row.dataset.selectKey = node.id;
 			row.toggleClass("is-selected", this.selectedBucketNodeIds.has(node.id));
 			row.style.paddingLeft = `${depth * 16}px`;
-			row.setAttr("draggable", "true");
+			row.setAttr("draggable", node.folderSourceManaged ? "false" : "true");
 			const chevron = row.createDiv({ cls: "atlas-chevron" });
 			const iconEl = row.createDiv({ cls: "atlas-icon" });
 			this.renderRowIcon(iconEl, view, node, ancestors, "layers");
@@ -4130,8 +4157,10 @@ export class AtlasExplorerView extends ItemView {
 		row.toggleClass("is-selected", this.selectedBucketNodeIds.has(node.id));
 		row.style.paddingLeft = `${depth * 16}px`;
 		// G8/F7: an Outside-Vault-managed child never drags (there is no real move/rename for it to
-		// perform — Obsidian's rename/move APIs only operate on vault paths).
-		row.setAttr("draggable", outsideManaged ? "false" : "true");
+		// perform — Obsidian's rename/move APIs only operate on vault paths). PR-6 (G9): nor does an Inside-Vault one:
+		// a row of a sourced hierarchy stays in it. It can still be dropped onto, to hold its own Meta hierarchy.
+		const sourceManaged = node.folderSourceManaged === true;
+		row.setAttr("draggable", outsideManaged || sourceManaged ? "false" : "true");
 
 		// PR 12: every row now gets a chevron slot, matching meta rows and the Module Contents modal
 		// (PR 10) — real content only if this unit has meta-nested children (a chevron appears only
@@ -4226,12 +4255,16 @@ export class AtlasExplorerView extends ItemView {
 		// shows anything below it either way, so its bottom-edge zone is always the plain 25/50/25
 		// split (`hasBottomZone` stays `true`) with no extra work.
 		const unitEffectiveCollapsed = hasFoldableChildren ? await this.computeEffectiveCollapsed(node, view) : true;
-		const unitHasBottomZone = !(hasContent && !unitEffectiveCollapsed);
+		// PR-6: an open module showing Disk has rows right under it too, so its bottom edge is part of its nest zone (which
+		// refuses), not a "place after this row" line drawn above those rows.
+		const unitHasBottomZone = !((hasContent || isDiskShown(node)) && !unitEffectiveCollapsed);
 		if (!outsideManaged) {
-			row.addEventListener("dragstart", () => {
-				this.dragPayload = this.buildNodeDragPayload(node.id, view.id);
-				this.bucketDragRowEl = row;
-			});
+			if (!sourceManaged) {
+				row.addEventListener("dragstart", () => {
+					this.dragPayload = this.buildNodeDragPayload(node.id, view.id);
+					this.bucketDragRowEl = row;
+				});
+			}
 			this.makeDropZone(row, { kind: "node", nodeId: node.id, viewId: view.id }, unitHasBottomZone);
 		}
 		row.tabIndex = 0;
@@ -4757,11 +4790,20 @@ export class AtlasExplorerView extends ItemView {
 				zone = "nest";
 				this.clearDropIndicator();
 				this.clearSortedDropOutline();
-				el.addClass("atlas-drop-target");
+				// PR-6: a read-only hierarchy shows no highlight even here; the drop is refused with its Notice.
+				el.toggleClass("atlas-drop-target", !(target.kind === "node" && readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone)));
 				return;
 			}
 			const rect = el.getBoundingClientRect();
 			zone = resolveDropZone(evt.clientY - rect.top, rect.height, hasBottomZone);
+			// PR-6 (G9): a nest or edge drop into Disk or a sourced hierarchy is refused when it lands (`handleDrop`).
+			// `dragover` stays cancelled so the drop event arrives, but nothing is highlighted, no line is drawn.
+			if (target.kind === "node" && readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone)) {
+				this.clearDropIndicator();
+				el.removeClass("atlas-drop-target");
+				this.clearSortedDropOutline();
+				return;
+			}
 			// PR-4 (G4/G5/G22): a plain edge-vs-nest zone no longer decides line-vs-nest on its own —
 			// `assessDrop` additionally weighs the target list's own effective sort and whether the
 			// drag is one of that list's own existing children (G4, refuse) or from elsewhere (G5,
@@ -4870,6 +4912,16 @@ export class AtlasExplorerView extends ItemView {
 			this.dragPayload = null;
 			if (!dragged) return;
 
+			// PR-6 (G9/E9): nothing is dropped into a shown Disk or sourced hierarchy: not onto the row that shows one
+			// (nest), not beside a row inside one (an edge drop). Whatever was dragged (a unit, a multi-select, a Folder,
+			// a node of another view, an inbox row or a Module contents item) stays where it was; the Notice names the
+			// hierarchy. No save, no render, no vault call.
+			const readOnly = target.kind === "node" ? readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone) : null;
+			if (readOnly) {
+				refuseReadOnlyDrop(readOnly);
+				return;
+			}
+
 			// PR-2 (G2): an item dragged out of Module Contents. On the Inbox it becomes an "added" unit (the
 			// same terminal state as the "+" button); anywhere in the view it is promoted and placed exactly
 			// like "Promote and place in view…", so it takes the inbox-payload placement path below.
@@ -4954,6 +5006,8 @@ export class AtlasExplorerView extends ItemView {
 				const toMove = payload.nodeIds.filter((id) => {
 					const found = this.findNodeAnywhere(view.root, id);
 					if (!found) return false;
+					// PR-6 (G9): a row of a sourced hierarchy never leaves it, whatever built this payload.
+					if (isSourceManagedNodeId(this.plugin.viewsManager, payload.viewId, id)) return false;
 					return !payload.nodeIds.some((otherId) => {
 						if (otherId === id) return false;
 						const other = this.findNodeAnywhere(view.root, otherId);
@@ -6352,6 +6406,15 @@ export class AtlasExplorerView extends ItemView {
 				if (vm.renameHierarchy(view.id, node.id, id, name).ok) void this.plugin.flushSave();
 			},
 			canDelete: (entry) => entry.type === "meta",
+			// PR-6 (G21): Show hidden / Hide hidden on the Disk entry's right-click, per module per view. Plugin data only;
+			// the tree is repainted because the plugin's setter only schedules the save.
+			diskShowHidden: node.ref?.kind === "folder" ? {
+						isOn: () => this.plugin.isShowHiddenInModule(view.id, node.ref!.path),
+						set: (show) => {
+							this.plugin.setShowHiddenInModule(view.id, node.ref!.path, show);
+							this.queueRender();
+						},
+					} : undefined,
 			onDelete: (id) => {
 				const impact = vm.hierarchyDeleteImpact(view.id, node.id, id);
 				if (!impact) return;

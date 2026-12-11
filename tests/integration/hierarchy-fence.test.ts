@@ -97,7 +97,7 @@ describe("F1: no new row-menu entry, and the menu does not change with the hiera
 	});
 });
 
-describe("F1 (PR-4): Hide / Unhide appears only on Module-contents rows", () => {
+describe("F1 (PR-4, PR-6): Hide / Unhide appears only on Module-contents rows and Disk rows", () => {
 	it("the bucket-row, module-row and Atlas-Folder menus carry no Hide, Unhide or Show hidden entry", () => {
 		const { vm, view } = rows();
 		const moduleNode = vm.placeUnit(view.id, MODULE, null)!;
@@ -143,8 +143,10 @@ describe("F1 (PR-4): Hide / Unhide appears only on Module-contents rows", () => 
 			const text = readFileSync(`src/${name}.ts`, "utf8");
 			for (const m of text.matchAll(/setTitle\(([^)]*)\)/g)) if (/hide|hidden/i.test(m[1]) && !/dismiss/i.test(m[1])) hits.push(`${name}: ${m[1]}`);
 		}
-		// The second is the dismiss menu's Unhide (a revealed-dismissed inbox row), which predates this PR.
-		expect(hits).toEqual(['explorer-view: hidden ? "Unhide" : "Hide"', 'explorer-view: "Unhide"']);
+		// PR-6 (F1): the Disk row's menu is the one new site, with the same Hide / Unhide title as Module contents. The
+		// last is the dismiss menu's Unhide (a revealed-dismissed inbox row), which predates PR-4. Show hidden lives on
+		// the hierarchy popup (`hierarchy-popup.ts`, not scanned here).
+		expect(hits).toEqual(['explorer-view: hidden ? "Unhide" : "Hide"', 'explorer-view: hidden ? "Unhide" : "Hide"', 'explorer-view: "Unhide"']);
 	});
 
 	it("no command, setting or hotkey was added for it", () => {

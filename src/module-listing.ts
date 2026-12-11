@@ -87,6 +87,44 @@ export function listDiskEntries(vault: Vault, modulePath: string, rules: DiskLis
 	}).entries.map((listed) => listed.entry);
 }
 
+/** The Disk rows of one module for one render (PR-6 of "Hierarchies per item"): the same listing as
+ * `listDiskEntries`, but with Show hidden honoured and an optional row limit.
+ *
+ *  - `showHidden` off: hidden entries (and everything under a hidden folder) are left out and counted in `hiddenOut`.
+ *    On: they stay in, flagged `hidden`, so the row can be drawn dimmed with Unhide in its menu.
+ *  - `limit`: at most that many rows, taken after the hide filter and after the Disk order. A hidden entry that is
+ *    left out was never a candidate for a slot, so with 520 children of which 30 are hidden and a limit of 500 all
+ *    490 visible rows show and `more` is 0; with Show hidden on the 30 count again and `more` is 20. The explorer's
+ *    500-row cap (a later PR) calls this with its own limit; `undefined` means no limit. */
+export interface DiskRowsOptions {
+	showHidden: boolean;
+	limit?: number;
+}
+
+export interface DiskRows {
+	rows: ListedEntry[];
+	/** Entries the hide list kept out (always 0 when `showHidden` is on). */
+	hiddenOut: number;
+	/** Rows past `limit` that were not returned. */
+	more: number;
+}
+
+export function listDiskRows(vault: Vault, modulePath: string, rules: DiskListingRules, opts: DiskRowsOptions): DiskRows {
+	const folder = vault.getAbstractFileByPath(modulePath);
+	if (!(folder instanceof TFolder)) return { rows: [], hiddenOut: 0, more: 0 };
+	const listing = listModuleEntries(folder, {
+		isHidden: rules.isHidden,
+		leaveHiddenOut: !opts.showHidden,
+		isPromotedRoot: rules.isPromotedRoot,
+		skipDotFolders: true,
+		isExcluded: rules.isExcluded,
+	});
+	const flags = new Map(listing.entries.map((listed) => [listed.entry, listed.hidden] as const));
+	const ordered = orderDiskEntries(listing.entries.map((listed) => listed.entry)).map((entry) => ({ entry, hidden: flags.get(entry) === true }));
+	const limit = opts.limit === undefined ? ordered.length : Math.max(0, Math.floor(opts.limit));
+	return { rows: ordered.slice(0, limit), hiddenOut: listing.leftOut, more: Math.max(0, ordered.length - limit) };
+}
+
 const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** Disk's default order: folders first, then case-insensitive natural name order ("Item 2" before "Item 10"; names

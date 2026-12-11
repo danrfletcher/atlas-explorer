@@ -887,6 +887,8 @@ describe("PR-1 (deferred-findings R3) — a bucket row's own dragstart tracks it
 	it("sets bucketDragRowEl alongside dragPayload, so render() can detect a mid-drag teardown", async () => {
 		const h = setup();
 		const acme = rowFor(h, "Jobs/acme.md");
+		// PR-6 (G9): a source-managed row starts no drag at all, so this checks an ordinary (hand-placed) row.
+		acme.folderSourceManaged = false;
 		(h.fake as unknown as { buildNodeDragPayload: ReturnType<typeof vi.fn> }).buildNodeDragPayload = vi.fn(() => ({
 			kind: "node",
 			nodeId: acme.id,

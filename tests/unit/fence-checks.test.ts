@@ -591,3 +591,101 @@ describe("PR-10 fence F3 — rename forwarding, its queue and the link setting n
 		expect(code).not.toMatch(/\.read\(|cachedRead|getFileCache|resolvedLinks/);
 	});
 });
+
+/** PR-6 (F13): nothing is dropped into a Disk or sourced hierarchy and no source row is dragged out. Static checks
+ * on the three code paths named by the fence, plus the behavioural checks in `disk-drop-rules.test.ts`
+ * (every payload shape, every zone) and `tests/integration/disk-drop-hide.test.ts` (real Disk rows). */
+describe("PR-6 fence F13 — no drag-out of a source row, no drop into a sourced hierarchy or Disk", () => {
+	it("handleDrop and the drop zone's dragover both ask readOnlyDropTarget before they accept a drop", () => {
+		const handleDrop = folderSourceSlice("src/explorer-view.ts", "private handleDrop(target: DropTarget", "\n\tprivate nodeContainsDescendant(");
+		expect(handleDrop).toContain("readOnlyDropTarget(");
+		const zone = folderSourceSlice("src/explorer-view.ts", "private makeDropZone(el: HTMLElement", "\n\tprivate handleDrop(");
+		expect(zone).toContain("readOnlyDropTarget(");
+	});
+
+	it("the drag payload builder drops source-managed rows by id, Inside- and Outside-Vault alike", () => {
+		const body = folderSourceSlice("src/explorer-view.ts", "private buildNodeDragPayload(", "\n\t/**");
+		expect(body).toContain("isSourceManagedNodeId(");
+		expect(body).not.toContain("isOutsideManagedNodeId");
+	});
+
+	it("a Disk row and an API item row carry no dragstart listener, and are marked draggable=false (Disk) or never draggable (API)", () => {
+		const disk = folderSourceSlice("src/explorer-view.ts", "private renderDiskRow(entry: TAbstractFile", "\n\t/** R18:");
+		expect(disk).not.toContain('addEventListener("dragstart"');
+		expect(disk).toContain('row.setAttr("draggable", "false")');
+		const api = folderSourceSlice("src/explorer-view.ts", "private renderApiItemRow(item: ApiItemState", "\n\tprivate renderDiskRow(");
+		expect(api).not.toContain('addEventListener("dragstart"');
+		expect(api).not.toMatch(/setAttr\("draggable", "true"\)/);
+	});
+
+	it("renderNode gives a source-managed row draggable=false and attaches its dragstart only to the others", () => {
+		const src = read("src/explorer-view.ts");
+		expect(src).toMatch(/const sourceManaged = node\.folderSourceManaged === true;/);
+		expect(src).toMatch(/if \(!sourceManaged\) \{[^}]*dragstart/s);
+	});
+});
+
+/** PR-6 (F1): the row menu gains one title, Hide / Unhide, and only on a Disk row; Show hidden is the one entry
+ * on the hierarchy popup's Disk right-click. Nothing else (Rename, Delete, Create) is offered on a Disk row. */
+describe("PR-6 fence F1 — the Disk row menu is today's titles plus Hide / Unhide", () => {
+	it("renderDiskRow's menu titles are exactly Open, View module contents, Reveal in native explorer and Hide / Unhide", () => {
+		const body = folderSourceSlice("src/explorer-view.ts", "private renderDiskRow(entry: TAbstractFile", "\n\t/** R18:");
+		const titles = Array.from(body.matchAll(/setTitle\(([^)]*)\)/g)).map((m) => m[1]);
+		expect(titles).toEqual(['"Open"', '"View module contents"', '"Reveal in native explorer"', 'hidden ? "Unhide" : "Hide"']);
+	});
+
+	it("the hierarchy popup's Disk right-click offers only Show hidden / Hide hidden", () => {
+		const titles = Array.from(read("src/hierarchy-popup.ts").matchAll(/setTitle\(([^)]*)\)/g)).map((m) => m[1]);
+		expect(titles.filter((t) => /hidden/i.test(t))).toHaveLength(1);
+		expect(titles.some((t) => /Show hidden/.test(t) && /Hide hidden/.test(t))).toBe(true);
+	});
+});
+
+/** PR-6 (F2): hiding, unhiding, Show hidden and a refused drop touch plugin data only, never the vault. */
+describe("PR-6 fence F2 — hide, unhide, Show hidden and refused drops record no vault write", () => {
+	it("the Disk rendering, row menu, Show hidden menu and the plugin's hide setters have no disk-write call", () => {
+		const view = read("src/explorer-view.ts");
+		const slice = (start: string, end: string) => view.slice(view.indexOf(start), view.indexOf(end, view.indexOf(start) + start.length));
+		expect(slice("private renderDiskRows(", "\n\t/** R18:")).not.toMatch(DISK_WRITE_CALL);
+		expect(slice("private diskShowHiddenMenu(", "\n\t}\n")).not.toMatch(DISK_WRITE_CALL);
+		expect(read("src/read-only-drops.ts")).not.toMatch(DISK_WRITE_CALL);
+		const main = read("src/main.ts");
+		const setters = main.slice(main.indexOf("isModuleItemHidden(itemPath: string)"), main.indexOf("isModuleItemHidden(itemPath: string)") + 3000);
+		expect(setters).not.toMatch(/vault\.|fileManager|\.adapter|renameFile/);
+	});
+
+	it("driving real refused drops (nest and edge, into Disk and into a source list) records no Vault call and moves nothing", () => {
+		const app = new MockApp();
+		app.vault.seedFile("A.md");
+		app.vault.seedFile("B.md");
+		app.vault.seedFolder("Mod");
+		app.vault.seedFile("Mod/x.md");
+		const owner: ViewNode = {
+			id: "owner",
+			type: "meta",
+			label: "Mod",
+			ref: { kind: "folder", path: "Mod" },
+			children: [],
+			hierarchies: [
+				{ id: "hm", name: "Meta", type: "meta", children: [] },
+				{ id: "hf", name: "Folder", type: "folder", children: [{ ...dropUnit("sc", "Mod/x.md"), folderSourceManaged: true, folderSourceOwnerId: "owner" }], folderSource: { location: "inside", path: "Mod", showFiles: true, showFolders: true } } as never,
+			],
+			shownHierarchyId: "hf",
+		};
+		const vm = new ViewsManager(app as unknown as App, [{ id: "v1", name: "Default", inboxMode: "view", root: [owner, dropUnit("a", "A.md")] }], "v1", () => {});
+		const fake = makeDropFake(vm, makeStatusesManager());
+		const before = JSON.stringify(vm.getViews());
+		Notice.reset();
+		for (const [nodeId, y] of [["owner", 50], ["sc", 5], ["sc", 95]] as const) {
+			fake.dragPayload = { kind: "node", nodeIds: ["a"], viewId: "v1" };
+			const row = makeRow();
+			document.body.appendChild(row);
+			fake.makeDropZone(row, { kind: "node", nodeId, viewId: "v1" }, true);
+			dragOverAt(row, y);
+			row.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+		}
+		expect(Notice.instances).toHaveLength(3); // each one really was refused
+		expect(JSON.stringify(vm.getViews())).toBe(before);
+		expect(app.vault.calls).toEqual([]);
+	});
+});

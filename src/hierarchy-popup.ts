@@ -4,8 +4,8 @@ import type { HierarchyEntry } from "./hierarchies";
 /**
  * The hierarchy popup (PR-2 of "Hierarchies per item"): opened by right-clicking an item's chevron. It lists the
  * item's hierarchies, Disk first on a module, then in creation order, and a + button. Picking an entry shows that
- * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click; Disk has no
- * menu at all.
+ * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click; Disk's right-click has
+ * one entry, Show hidden / Hide hidden (PR-6), and nothing else.
  *
  * It is an Atlas-owned DOM element (not an Obsidian `Menu`), the same kind of anchored popup the status picker
  * is, so the entries can show a check and a lock and rename can happen inline. Only one is open at a time: opening
@@ -33,6 +33,17 @@ export interface HierarchyPopupOptions {
 	onDelete: (id: string) => void;
 	/** Whether an entry has Delete (only a Meta hierarchy does in this PR; a sourced one's wording is a later PR's). */
 	canDelete: (entry: HierarchyEntry) => boolean;
+	/** The Disk entry's right-click menu (Show hidden / Hide hidden). Absent: Disk has no menu at all. */
+	diskShowHidden?: DiskShowHiddenMenu;
+}
+
+/** The Disk entry's own right-click (PR-6, G21): Show hidden / Hide hidden for the module in this view. Disk has no
+ * Rename or Delete, so this is its whole menu. */
+export interface DiskShowHiddenMenu {
+	/** Whether hidden Disk rows are shown now, read each time the menu opens so its label is never stale. */
+	isOn: () => boolean;
+	/** The choice made: switch Show hidden to `show`. */
+	set: (show: boolean) => void;
 }
 
 /** The open popup's own teardown, if any: the one way a popup shuts down, so its document listeners never leak. */
@@ -162,7 +173,24 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 			row.addEventListener("contextmenu", (evt) => {
 				evt.preventDefault();
 				evt.stopPropagation();
-				if (entry.locked) return; // Disk: a fixed name, nothing to rename, delete or edit
+				if (entry.locked) {
+					// Disk: a fixed name, nothing to rename, delete or edit. Its one entry is Show hidden / Hide hidden.
+					const showHidden = entry.type === "disk" ? opts.diskShowHidden : undefined;
+					if (!showHidden) return;
+					const on = showHidden.isOn();
+					const diskMenu = new Menu();
+					diskMenu.addItem((item) =>
+						item
+							.setTitle(on ? "Hide hidden" : "Show hidden")
+							.setIcon(on ? "eye-off" : "eye")
+							.onClick(() => {
+								close();
+								showHidden.set(!on);
+							})
+					);
+					diskMenu.showAtMouseEvent(evt);
+					return;
+				}
 				const menu = new Menu();
 				menu.addItem((item) => item.setTitle("Rename").setIcon("pencil").onClick(() => startRename(entry, row, label)));
 				if (opts.canDelete(entry)) {
