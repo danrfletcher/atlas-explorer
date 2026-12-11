@@ -242,19 +242,23 @@ The inbox lists every unit not placed in the current view. With **Auto-promote l
 - **Dismiss** hides an inbox row. Dismissing in a single view hides it in that view; dismissing while the inbox is on **Global** hides it everywhere. A dismissed row stays dismissed even if something later links to it. Right-click the inbox header and choose **Show Dismissed** (or **Hide Dismissed**) to reveal dismissed rows inline, and **Unhide** on one to bring it back. Dismissing never affects manual promotions.
 - Status dots can't be assigned to inbox rows. Place the unit in the view first.
 
-### One section per Tephra source
+### Tephra sources in the Inbox
 
-With the Tephra switch on (desktop), the Inbox becomes one section per Tephra source. The first is the one above, headed **Inbox**, with your vault's units, unchanged. After it come the other sources A to Z, each under a `[name]` header with its own count. A source section follows the same rules as the vault Inbox:
+With the Tephra switch on (desktop), the Inbox stays one section with one header (**This view / Global**, the count and **+**). Its root rows are your vault and every Tephra source, all sorted A to Z together, ignoring case. The vault's row carries the vault's own name, and its units are the ones above, unchanged. Every row starts folded; the count on a row is how many units sit under it.
 
-- Its top-level folders are modules (long-press opens Module contents) and its top-level files are units, listed by Tephra, so `.git`, ignored folders and dotfiles never appear. Rows are the `Sources/<name>/…` files in your vault.
+- Click a source's row (or its chevron, or press Enter or Space on it) to unfold one layer of its units beneath it; click again to fold. Unfolded rows are indented one level. A folder under a source is a module row and does not unfold further; use Module contents for its inside.
+- Which sources are unfolded is remembered across reloads (`expandedInboxSources` in `data.json`) and follows a rename. It is forgotten when you remove a source or return it to its parent folder, and for a source Tephra no longer lists once Tephra has answered. Nothing is forgotten while Tephra is off or unreachable.
+- **Filter.** The filter box matches a source's name (the vault's row by the vault's name) as well as the units under it. A source whose name matches shows all its units; any other source shows only the units that match, and a source with none is left out (an empty or missing source still shows when its own name matches). Every source that shows is unfolded, and its count is the matching units that aren't dismissed. With **Show Dismissed** on, a matching dismissed unit shows inside its source with the **hidden** pill and isn't counted. Clicking a source's row while a filter is on folds or unfolds it for that filter only: nothing is saved, it stays through refreshes, and it is forgotten when you change the text or clear the filter (empty it, press Escape, or close the filter box), which puts every source back as you had left it.
+- **Selecting.** Shift-click selects a range inside one source. A shift-click in another source starts a new selection of just that row. Folding a source drops its units from the selection; the other sources' stay. Source rows themselves can't be selected, dragged, placed in a view or dismissed.
+- Dropping a unit from the view, or a Module contents item, anywhere on the Inbox, a source's row included, sends it back to the source it belongs to (or adds it) and never unfolds that source.
+- A source's top-level folders are modules (long-press opens Module contents) and its top-level files are units, listed by Tephra, so `.git`, ignored folders and dotfiles never appear. Rows are the `Sources/<name>/…` files in your vault.
 - A deeper file shows up with the **promoted** pill when a note outside its own top-level folder, in the same source, links to it. A link to a block promotes only that block. Links from your vault or from other sources do not promote anything yet.
-- **+** in a source section adds a file from that source only. **+** in the vault's Inbox never offers anything under `Sources/`.
-- Rows drag into any view, select (shift-click ranges stay inside one section), dismiss and unhide like vault rows. A view stores the `Sources/<name>/…` path.
-- Each section collapses on its own and starts open on every load. The filter and sort apply inside every section; rows never mix between sections.
-- If Tephra reports a source's folder gone, its header turns grey with **(missing)** and its rows go. Rows you placed in a view stay, greyed as missing, and come back when the folder does. If Tephra itself isn't running, no source section shows and nothing is marked missing.
-- Sections appear and go when Tephra's source list changes (at the next check, every 10 seconds or when Obsidian gets focus), without a reload.
+- **+** in the header opens a menu of ways to add a source. It no longer offers **Add file…** while Tephra is on.
+- Rows drag into any view, dismiss and unhide like vault rows. A view stores the `Sources/<name>/…` path.
+- If Tephra reports a source's folder gone, its row turns grey with **(missing)**. Rows you placed in a view stay, greyed as missing, and come back when the folder does. If Tephra itself isn't running, the sources show greyed with **(Tephra offline)** and nothing is marked missing.
+- Rows appear and go when Tephra's source list changes (at the next check, every 10 seconds or when Obsidian gets focus), without a reload.
 
-With the switch off none of this exists: no Tephra calls, one Inbox.
+With the switch off, or on mobile, none of this exists: no Tephra calls, one flat Inbox.
 
 ## Module contents
 

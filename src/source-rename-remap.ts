@@ -65,6 +65,8 @@ export interface SourceRenameStores {
 	noAutoPromoteFolders: readonly string[];
 	/** `expandedModuleFolders`: vault folder paths. */
 	expandedModuleFolders: readonly string[];
+	/** `expandedInboxSources`: the fold keys of the unfolded Inbox source rows. These are source names, not paths. */
+	expandedInboxSources?: readonly string[];
 	/** `settings.tephraSourceSettings`: per-source "Show in Obsidian search & graph" (G15). */
 	sourceSettings: Readonly<Record<string, { showInSearch: boolean }>>;
 	/** `settings.tephraExcludes`: the Excluded-files entries Atlas added, by source (R3-2). */
@@ -75,6 +77,7 @@ export interface SourceRenameRemap {
 	/** Present only for a store that changed. */
 	noAutoPromoteFolders?: string[];
 	expandedModuleFolders?: string[];
+	expandedInboxSources?: string[];
 	sourceSettings?: Record<string, { showInSearch: boolean }>;
 	excludes?: Record<string, string[]>;
 	changed: boolean;
@@ -82,6 +85,17 @@ export interface SourceRenameRemap {
 
 function hasOwn(record: object, key: string): boolean {
 	return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+/** A list of source names with `oldName` replaced by `newName` in place, without creating a duplicate; null if `oldName` isn't in it. */
+export function remapNameList(names: readonly string[], oldName: string, newName: string): string[] | null {
+	if (!names.includes(oldName)) return null;
+	const out: string[] = [];
+	for (const name of names) {
+		const next = name === oldName ? newName : name;
+		if (!out.includes(next)) out.push(next);
+	}
+	return out;
 }
 
 /** The records keyed by name, with `old`'s entry under `new` (it replaces any stale `new` entry), or null if `old` has none. */
@@ -109,11 +123,13 @@ export function remapSourceStores(stores: SourceRenameStores, oldName: string, n
 	if (noAutoPromote) result.noAutoPromoteFolders = noAutoPromote;
 	const expanded = remapPathList(stores.expandedModuleFolders, oldName, newName);
 	if (expanded) result.expandedModuleFolders = expanded;
+	const inbox = stores.expandedInboxSources ? remapNameList(stores.expandedInboxSources, oldName, newName) : null;
+	if (inbox) result.expandedInboxSources = inbox;
 	const settings = moveKey(stores.sourceSettings, oldName, newName, (value) => ({ ...value }), (value) => ({ ...value }));
 	if (settings) result.sourceSettings = settings;
 	const excludes = moveKey(stores.excludes, oldName, newName, (entries) => [...entries], (entries) => remapExcludeList(entries, oldName, newName) ?? [...entries]);
 	if (excludes) result.excludes = excludes;
 
-	result.changed = noAutoPromote !== null || expanded !== null || settings !== null || excludes !== null;
+	result.changed = noAutoPromote !== null || expanded !== null || inbox !== null || settings !== null || excludes !== null;
 	return result;
 }

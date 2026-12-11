@@ -4,10 +4,10 @@ import { VAULT_SOURCE_NAME } from "./sources-links";
 
 /**
  * PR-12 (G6, E10): where "Make its own source" and "Return to parent" are offered. Pure: the explorer asks, and
- * the menus, the drop gap and the promote action all use the same answer.
+ * the menus and the promote action all use the same answer. Atlas-28 (G9): by right-click only; there is no drag.
  *
  * Only a folder can be made a source: a file, a free block, a block, an API/Folder/Table/CSV data-source row and a
- * View (bucket) row never get it. A source's own top folder (a section header) can't be promoted again, nor can
+ * View (bucket) row never get it. A source's own top folder (a source row) can't be promoted again, nor can
  * the vault itself: neither is a folder row. A folder row is offered in an Inbox section and in Module Contents.
  */
 export type PromoteRowKind = "folder" | "file" | "block" | "free-block" | "data-source" | "bucket-row" | "section-header";
@@ -56,7 +56,7 @@ export function promoteRootPath(path: string, roots: readonly SourceRootInfo[], 
 	return `${vaultPath.replace(/\/+$/, "")}/${path}`;
 }
 
-/** "Return to parent" belongs to a promoted source's header only: not the vault's, not a top-level source's. */
+/** "Return to parent" belongs to a promoted source's row only: not the vault's, not a top-level source's. */
 export function canReturnToParent(sectionName: string | null, roots: readonly SourceRootInfo[]): boolean {
 	if (sectionName === null || sectionName === VAULT_SOURCE_NAME) return false;
 	return roots.some((root) => root.name === sectionName && root.parent !== null);
@@ -72,15 +72,4 @@ export interface PromoteMenuState {
 /** The menu item's state: only an offered item is shown, and it is disabled while Tephra isn't answering. */
 export function promoteMenuState(offered: boolean, tephraOnline: boolean): PromoteMenuState {
 	return { offered, disabled: offered && !tephraOnline };
-}
-
-/**
- * Whether the gap between Inbox sections takes a drag: a single folder row that `canMakeOwnSource` allows, with
- * Tephra answering. A header, a file, a free block, a multi-item drag, a data-source row and a View row never
- * highlight it.
- */
-export function gapTakesDrag(drag: { rows: readonly PromoteRow[] } | null, context: PromoteContext, tephraOnline: boolean): PromoteRow | null {
-	if (!tephraOnline || drag === null || drag.rows.length !== 1) return null;
-	const row = drag.rows[0];
-	return canMakeOwnSource(row, context) ? row : null;
 }

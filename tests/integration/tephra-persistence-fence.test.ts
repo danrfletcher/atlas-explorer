@@ -60,6 +60,7 @@ describe("F1/F3: what Atlas persists does not change when Tephra's links are rea
 			viewsManager: new ViewsManager(app, [], "default", () => undefined),
 			statusesManager: new StatusesManager([], [], () => undefined),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => void saved.push(JSON.stringify(data)),
 		});
 		const persist = () => (plugin as unknown as { persistNow(): Promise<void> }).persistNow();

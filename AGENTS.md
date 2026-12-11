@@ -42,7 +42,7 @@ Guidance for coding agents working in this repo.
 - Free block IDs are never shown to users; display the title frontmatter or the first line instead.
 - A module's interface note defaults to `<Folder>/<Folder>.md`; `index.md`/`README.md` are optionally also accepted.
 - Keep internal/legacy names (`meta`, `folder-unit`) in code even though the UI says Folder/Module.
-- Persistent state lives in `data.json`: settings, manualPromotions, views, activeViewId, expandedModuleFolders, statusSets, colorPalette.
+- Persistent state lives in `data.json`: settings, manualPromotions, views, activeViewId, expandedModuleFolders, expandedInboxSources, statusSets, colorPalette.
 - Prefix commands with `Atlas:` (e.g. `Atlas: Add block`, `Atlas: Rebuild index`).
 - Never change the shared `.atlas-row-text` rule for one row kind; scope CSS fixes to a modifier class.
 - Keep `overflow-anchor: none` on `.atlas-explorer-scroll`; browser scroll anchoring overshoots expands.

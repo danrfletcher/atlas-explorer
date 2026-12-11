@@ -141,7 +141,7 @@ describe("Atlas #16 E7 — a held render keeps awaitRenderSettled() pending unti
 			renderQueued: false,
 			renderNow,
 		};
-		for (const name of ["render", "queueRender", "holdRender", "endPointerGesture", "awaitRenderSettled"]) fakeThis[name] = proto[name];
+		for (const name of ["render", "queueRender", "holdRender", "endPointerGesture", "stopWatchingContextMenu", "awaitRenderSettled"]) fakeThis[name] = proto[name];
 		return { fakeThis, renderNow };
 	}
 

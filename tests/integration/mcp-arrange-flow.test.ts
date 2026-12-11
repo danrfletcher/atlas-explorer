@@ -114,6 +114,7 @@ async function startArrangeServer(
 	plugin.linkSuggest = undefined;
 	plugin.mcpServer = null;
 	plugin.expandedModuleFolders = new Set<string>();
+	plugin.expandedInboxSources = new Set<string>();
 	plugin.settings = { ...DEFAULT_SETTINGS, mcpServerEnabled: true };
 	// PR-10: `forgetDeviceLocalSourceState` drops a row's entry and its hierarchies' (`<id>#<hierarchyId>`) through `deleteAllOf`.
 	class HeadersStandIn extends Map<string, unknown> {

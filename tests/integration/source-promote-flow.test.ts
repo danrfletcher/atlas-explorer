@@ -3,7 +3,7 @@ import { Menu, Platform } from "obsidian";
 import { unitRefKey } from "../../src/types";
 import { getPromotedRoots } from "../../src/source-links";
 import { askConfirm } from "../../src/modals";
-import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, type SourcesRig } from "../sources-explorer-fixture";
+import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 
 import { childrenOf } from "../../src/hierarchies";
 // PR-12 (G6, E10): Make its own source / Return to parent, through the real explorer, the real `TephraClient` and
@@ -90,7 +90,7 @@ describe("Make its own source", () => {
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[docs]", "[tephra]", "[whoop]"]);
 		// The promoted folder's contents keep their vault path: the section shows them there.
 		expect(sectionRows(sectionEl(rig!.h, "docs"))).toEqual(["guide"]);
-		expect(rowByKey(rig!.h, KEY("Sources/tephra/docs/guide.md")).closest(".atlas-inbox-source")!.getAttribute("data-source")).toBe("docs");
+		expect(sectionEl(rig!.h, "docs").rows).toContain(rowByKey(rig!.h, KEY("Sources/tephra/docs/guide.md")));
 		expect(sectionRows(sectionEl(rig!.h, "tephra"))).not.toContain("docs");
 		expect(rig!.notices).toEqual([]);
 	});
@@ -135,15 +135,21 @@ describe("Make its own source", () => {
 });
 
 describe("Return to parent", () => {
-	it("a promoted source's header offers it (and not Rename/Remove, which belong to a link); a top-level source's header does not", async () => {
+	const rowOf = (name: string) => sourceRowEl(rig!.h, name)!;
+	const iconOf = (name: string) => rowOf(name).querySelector<HTMLElement>(".atlas-source-icon")!.dataset.icon;
+
+	it("a promoted source's row offers it (and not Rename/Remove, which belong to a link); a top-level source's row does not", async () => {
 		await promotingRig();
 		await promote("Sources/tephra/docs");
-		const docsHeader = sectionEl(rig!.h, "docs").querySelector<HTMLElement>(".atlas-section-header")!;
-		const docsMenu = titles(menuOf(docsHeader));
-		expect(docsMenu).toContain("Return to parent");
-		expect(docsMenu).not.toContain("Rename source…");
-		const tephraMenu = titles(menuOf(sectionEl(rig!.h, "tephra").querySelector<HTMLElement>(".atlas-section-header")!));
-		expect(tephraMenu).not.toContain("Return to parent");
+		const docsMenu = menuOf(rowOf("docs"));
+		expect(titles(docsMenu)).toEqual(["Add file from docs…", "Return to parent"]);
+		expect(titles(docsMenu)).not.toContain("Rename");
+		expect(titles(docsMenu)).not.toContain("Remove");
+		const tephraMenu = titles(menuOf(rowOf("tephra")));
+		expect(tephraMenu).toEqual(["Add file from tephra…", "Rename", "Remove"]);
+		expect(titles(menuOf(sourceRowEl(rig!.h, null)!))).not.toContain("Return to parent");
+		expect(iconOf("docs")).toBe("folder-symlink");
+		expect(iconOf("tephra")).toBe("folder");
 	});
 
 	it("confirm -> source.unpromote { name } -> the section goes and the folder is back in its parent", async () => {
@@ -156,6 +162,28 @@ describe("Return to parent", () => {
 		expect(getPromotedRoots()).toEqual([]);
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
 		expect(sectionRows(sectionEl(rig!.h, "tephra"))).toContain("docs");
+	});
+
+	it("G9: Make its own source from the folder row's right-click menu, then Return to parent from the new row's: the whole round trip without a drag", async () => {
+		await promotingRig();
+		menuOf(rowByKey(rig!.h, FOLDER_KEY("Sources/tephra/docs"))).items.find((item) => item.title === "Make its own source")!.clickHandler!();
+		await vi.waitFor(() => expect(getPromotedRoots()).toHaveLength(1));
+		await rig!.settle();
+		// its own root row, sorted A-Z with the others, as a folder-symlink; gone from its parent
+		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[docs]", "[tephra]", "[whoop]"]);
+		expect(iconOf("docs")).toBe("folder-symlink");
+		expect(sectionRows(sectionEl(rig!.h, "tephra"))).not.toContain("docs");
+		expect(rig!.h.panel().querySelectorAll(".atlas-inbox-gap")).toHaveLength(0);
+
+		const back = menuOf(rowOf("docs")).items.find((item) => item.title === "Return to parent")!;
+		expect(back.disabled).toBe(false);
+		back.clickHandler!();
+		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([]));
+		await rig!.settle();
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.unpromote").map((r) => r.params)).toEqual([{ name: "docs" }]);
+		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
+		expect(sectionRows(sectionEl(rig!.h, "tephra"))).toContain("docs");
+		expect(iconOf("tephra")).toBe("folder");
 	});
 });
 
@@ -170,54 +198,39 @@ describe("a promote made outside Atlas (`tephractl`) lands on the next source li
 	});
 });
 
-describe("the gap between Inbox sections takes a folder drag", () => {
-	const gaps = () => [...rig!.h.panel().querySelectorAll<HTMLElement>(".atlas-inbox-gap")];
-	const dragOver = (gap: HTMLElement) => {
-		const evt = new Event("dragover", { bubbles: true, cancelable: true });
-		gap.dispatchEvent(evt);
-		return evt.defaultPrevented;
-	};
+describe("G9: no drag-to-gap promotion", () => {
 	const startDrag = (key: string) => rowByKey(rig!.h, key).dispatchEvent(new Event("dragstart", { bubbles: true }));
 
-	it("one gap between each pair of sections, none after the last", async () => {
+	it("there is no gap strip in the Inbox, with Tephra on, while a folder row is dragged, or with the toggle off", async () => {
 		await promotingRig();
-		expect(gaps()).toHaveLength(2); // Inbox | [tephra] | [whoop]
+		expect(rig!.h.panel().querySelectorAll(".atlas-inbox-gap")).toHaveLength(0);
+		startDrag(FOLDER_KEY("Sources/tephra/docs"));
+		expect(rig!.h.panel().querySelectorAll(".atlas-inbox-gap")).toHaveLength(0);
+		(rig!.plugin.settings as { tephraEnabled: boolean }).tephraEnabled = false;
+		await (rig!.h.explorer as unknown as { render(): Promise<void> }).render();
+		expect(rig!.h.panel().querySelectorAll(".atlas-inbox-gap")).toHaveLength(0);
 	});
 
-	it("a folder row dropped on a gap makes a source of it (after the confirm)", async () => {
+	it("a folder row dropped anywhere in the Inbox promotes nothing: no confirm, no source.promote", async () => {
 		await promotingRig();
 		startDrag(FOLDER_KEY("Sources/tephra/docs"));
-		const gap = gaps()[0];
-		expect(dragOver(gap)).toBe(true);
-		expect(gap.classList.contains("atlas-drop-target")).toBe(true);
-		gap.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
-		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([{ name: "docs", vaultPath: "Sources/tephra/docs", absRoot: `${TEPHRA}/docs` }]));
-		expect(rig!.confirms).toEqual(["Make docs its own source? It will be hidden in tephra."]);
-	});
-
-	it("a file row is refused: no highlight, nothing sent", async () => {
-		await promotingRig();
-		startDrag(KEY("Sources/tephra/README.md"));
-		const gap = gaps()[0];
-		expect(dragOver(gap)).toBe(false);
-		expect(gap.classList.contains("atlas-drop-target")).toBe(false);
-		gap.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
+		const area = rig!.h.panel().querySelector<HTMLElement>(".atlas-inbox .atlas-node-list")!;
+		area.dispatchEvent(new Event("dragover", { bubbles: true, cancelable: true }));
+		area.dispatchEvent(new Event("drop", { bubbles: true, cancelable: true }));
 		await rig!.settle();
 		expect(rig!.confirms).toEqual([]);
 		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote")).toEqual([]);
 	});
 
-	it("Tephra offline: a folder row is refused too", async () => {
+	it("a source row is never draggable and starts no drag (F3)", async () => {
 		await promotingRig();
-		rig!.daemon.down = true;
-		await rig!.check();
-		startDrag(FOLDER_KEY("Sources/tephra/docs"));
-		expect(dragOver(gaps()[0])).toBe(false);
-	});
-
-	it("a drag with nothing in flight is refused", async () => {
-		await promotingRig();
-		expect(dragOver(gaps()[0])).toBe(false);
+		await promote("Sources/tephra/docs");
+		for (const name of [null, "tephra", "docs"]) {
+			const row = sourceRowEl(rig!.h, name)!;
+			expect(row.getAttribute("draggable"), String(name)).toBe("false");
+			row.dispatchEvent(new Event("dragstart", { bubbles: true }));
+		}
+		expect((rig!.h.explorer as unknown as { dragPayload: unknown }).dragPayload).toBeNull();
 	});
 });
 
@@ -328,34 +341,22 @@ describe("a promote made outside Atlas, a missing folder, and the toggle", () =>
 	});
 });
 
-describe("dragging a Module Contents item to the gap", () => {
-	it("a folder dragged out of the modal and dropped on the gap asks for a promote; a file does not", async () => {
+describe("G9: Module Contents promotes by right-click only", () => {
+	it("a folder dragged out of the modal has nowhere in the Inbox to be dropped to become a source; its own menu has Make its own source", async () => {
 		await promotingRig();
-		const explorer = rig!.h.explorer as unknown as { openModuleContentsModal(path: string): void; dragPayload: unknown };
+		const explorer = rig!.h.explorer as unknown as { openModuleContentsModal(path: string): void };
 		explorer.openModuleContentsModal("Sources/tephra");
 		const modal = document.querySelector(".modal")!;
 		const rows = [...modal.querySelectorAll<HTMLElement>(".atlas-row-internal")];
 		const docs = rows.find((r) => r.querySelector(".atlas-row-text")?.textContent === "docs")!;
-		const readme = rows.find((r) => r.querySelector(".atlas-row-text")?.textContent === "README.md")!;
-		const gap = rig!.h.panel().querySelector<HTMLElement>(".atlas-inbox-gap")!;
-
-		const modalObj = (rig!.h.explorer as unknown as { openModuleModal: { modalEl: HTMLElement } }).openModuleModal;
-		Object.defineProperty(modalObj.modalEl, "getBoundingClientRect", { value: () => ({ left: 100, top: 100, right: 400, bottom: 300, width: 300, height: 200, x: 100, y: 100, toJSON: () => ({}) }) as DOMRect });
-		const at = (type: string) => new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }); // outside the modal's frame
-
-		readme.dispatchEvent(new Event("dragstart", { bubbles: true }));
-		const noDrop = at("dragover");
-		gap.dispatchEvent(noDrop);
-		expect(noDrop.defaultPrevented).toBe(false);
-		readme.dispatchEvent(new Event("dragend", { bubbles: true }));
-
+		expect(rig!.h.panel().querySelectorAll(".atlas-inbox-gap")).toHaveLength(0);
 		docs.dispatchEvent(new Event("dragstart", { bubbles: true }));
-		const over = at("dragover");
-		gap.dispatchEvent(over);
-		expect(over.defaultPrevented).toBe(true);
-		gap.dispatchEvent(at("drop"));
-		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([{ name: "docs", vaultPath: "Sources/tephra/docs", absRoot: `${TEPHRA}/docs` }]));
-		expect(rig!.confirms).toEqual(["Make docs its own source? It will be hidden in tephra."]);
+		const area = rig!.h.panel().querySelector<HTMLElement>(".atlas-inbox .atlas-node-list")!;
+		area.dispatchEvent(new MouseEvent("drop", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+		await rig!.settle();
+		expect(rig!.confirms).toEqual([]);
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote")).toEqual([]);
+		expect(titles(menuOf(docs))).toContain("Make its own source");
 	});
 });
 

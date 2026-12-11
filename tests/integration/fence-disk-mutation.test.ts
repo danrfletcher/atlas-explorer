@@ -137,6 +137,7 @@ describe("fence F1: no vault mutation from the auto-promotion switch", () => {
 			viewsManager: fx.views,
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: { settings: AtlasSettings }) => {
 				saved.push(data);
 			},

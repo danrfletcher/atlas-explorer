@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeSourcesRig, sectionEl, sectionRows, sectionTitles, type FakeSourceRow, type SourcesRig } from "../sources-explorer-fixture";
+import { Menu } from "obsidian";
+import { makeSourcesRig, rowsUnder, sectionEl, sectionRows, sectionTitles, sourceRowEl, type FakeSourceRow, type SourcesRig } from "../sources-explorer-fixture";
 import { fixture } from "../remote-fixtures";
 
 // PR-13 (G14, E1, E6, E12, G16): the real explorer, `TephraClient` and `TephraConnection` over a stand-in Tephra
@@ -208,5 +209,90 @@ describe("G16: with the toggle off none of it exists", () => {
 		await drive(rig);
 		expect(badges(rig, "github-atlas")).toEqual(["1 change not pushed"]);
 		expect(methodsSent(rig)).toEqual(["source.list", "unit.list"]);
+	});
+});
+
+// Atlas-28 (G6, E8): a remote source is a root row of the single Inbox: its icon, its right-click menu, and, unfolded,
+// its child rows keep what they had as a section's rows.
+describe("Atlas-28: a remote source's root row and its unfolded child rows", () => {
+	const menuOn = (el: HTMLElement): Menu => {
+		let built: Menu | undefined;
+		const show = vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
+			built = this;
+		} as never);
+		el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+		show.mockRestore();
+		return built!;
+	};
+	const iconOf = (r: SourcesRig, source: string) => sourceRowEl(r.h, source)!.querySelector<HTMLElement>(".atlas-source-icon")!.dataset.icon;
+	const childNamed = (r: SourcesRig, source: string, text: string) => rowsUnder(r.h, source).find((el) => el.textContent?.includes(text))!;
+
+	it("a GitHub source has the github icon and a Drive source the cloud icon", async () => {
+		rig = await github();
+		expect(iconOf(rig, "github-atlas")).toBe("github");
+		await rig.teardown();
+		rig = await makeSourcesRig({ sources: [row("source-list-row-drive-active")], units: { gdrive: [entry("unit-list-entry-remote")] } });
+		expect(iconOf(rig, "gdrive")).toBe("cloud");
+	});
+
+	it("the badges and status line sit on the source row and follow a graph:changed, without a manual check", async () => {
+		rig = await github();
+		const rowEl = () => sourceRowEl(rig!.h, "github-atlas")!;
+		expect(rowEl().querySelectorAll(".atlas-remote-badge")).toHaveLength(0);
+		rig.daemon.sources = [row("source-list-row-github-not-pushed", { not_pushed: 3, behind: 2 })];
+		await rig.push({ source: "github-atlas", paths: [] });
+		expect([...rowEl().querySelectorAll(".atlas-remote-badge")].map((b) => b.textContent)).toEqual(["3 changes not pushed", "behind by 2"]);
+		rig.daemon.sources = [row("source-list-row-github-syncing")];
+		await rig.push({ source: "github-atlas", paths: [] });
+		expect(rowEl().querySelectorAll(".atlas-remote-badge")).toHaveLength(0);
+		expect(rowEl().querySelector(".atlas-section-remote-status")!.textContent).toMatch(/^syncing/);
+	});
+
+	it("Cache downloaded files on the source row's menu sends source.set_cache with the opposite of the row's flag", async () => {
+		rig = await github({ sources: [row("source-list-row-github-active", { cache: false })], remoteServices: true });
+		const item = menuOn(sourceRowEl(rig.h, "github-atlas")!).items.find((i) => i.title === "Cache downloaded files")!;
+		expect(item.checked).toBe(false);
+		expect(item.disabled).toBe(false);
+		item.clickHandler!();
+		await vi.waitFor(() => expect(rig!.daemon.requests.filter((r) => r.method === "source.set_cache")).toHaveLength(1));
+		expect(rig.daemon.requests.find((r) => r.method === "source.set_cache")!.params).toMatchObject({ name: "github-atlas", cache: true });
+	});
+
+	it("an unfolded source's child rows keep their state badges, Keep downloaded, and draggable=false on a file not downloaded", async () => {
+		rig = await github({ remoteServices: true });
+		const readme = childNamed(rig, "github-atlas", "README");
+		const docs = childNamed(rig, "github-atlas", "docs");
+		expect(readme.dataset.remoteState).toBe("remote");
+		expect(readme.textContent).toContain("not downloaded");
+		expect(readme.getAttribute("draggable")).toBe("false"); // a file that is not on disk can't be placed
+		expect(docs.textContent).toContain("kept downloaded");
+		const keep = (el: HTMLElement) => menuOn(el).items.find((i) => i.title === "Keep downloaded");
+		expect(keep(readme)).toMatchObject({ checked: false, disabled: false });
+		expect(keep(docs)).toMatchObject({ checked: true, disabled: false });
+	});
+
+	it("a child row's state badges: pending upload, needs attention and not pushed show on its row, with Tephra's reason on hover", async () => {
+		rig = await makeSourcesRig({
+			sources: [row("source-list-row-drive-needs-attention", { pending_upload: 1 })],
+			units: { gdrive: [entry("unit-list-entry-needs-attention"), entry("unit-list-entry-pending-upload"), entry("unit-list-entry-not-pushed")] },
+		});
+		const states = rowsUnder(rig.h, "gdrive").map((el) => el.dataset.remoteState);
+		expect(states).toEqual(expect.arrayContaining(["needs_attention", "pending_upload", "not_pushed"]));
+		const attention = rowsUnder(rig.h, "gdrive").find((el) => el.dataset.remoteState === "needs_attention")!;
+		expect(attention.querySelector(".atlas-remote-state")!.textContent).toBe("needs attention");
+		expect(attention.querySelector(".atlas-remote-state")!.getAttribute("aria-label")).toBe("changed on Drive");
+	});
+
+	it("an entry Tephra refused to fetch as not_fetchable (a Google Doc) offers no Keep downloaded; the same row before that does", async () => {
+		rig = await makeSourcesRig({
+			remoteServices: true,
+			sources: [row("source-list-row-drive-active")],
+			units: { gdrive: [entry("unit-list-entry-remote", { id: "@gdrive:Notes.gdoc", name: "Notes.gdoc", rel_path: "Notes.gdoc", title: "Notes", not_fetchable: true })] },
+		});
+		const child = childNamed(rig, "gdrive", "Notes");
+		expect(child).toBeDefined();
+		expect(menuOn(child).items.find((i) => i.title === "Keep downloaded")).toBeDefined();
+		(rig.plugin.remote as { opener: { unfetchable: Set<string> } }).opener.unfetchable.add("@gdrive:Notes.gdoc"); // what a refused unit.fetch records
+		expect(menuOn(child).items.find((i) => i.title === "Keep downloaded")).toBeUndefined();
 	});
 });

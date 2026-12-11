@@ -93,7 +93,10 @@ async function renderInbox(view: View): Promise<HTMLElement> {
 	const container = document.createElement("div");
 	Object.assign(fake, {
 		filterText: "",
+		filterFoldOverrides: new Map<string, boolean>(),
+		filterFoldQuery: "",
 		inboxCollapsed: false,
+		sourceSelectOrders: new Map<string, string[]>(),
 		selectedInboxRefKeys: new Set<string>(),
 		wireModuleRow: vi.fn(),
 		setPlacementTooltip: vi.fn(),
@@ -106,7 +109,7 @@ async function renderInbox(view: View): Promise<HTMLElement> {
 		}),
 	});
 	const inboxUnits = s.views.getInboxUnits(s.index.getUnits(), view.id, view.inboxMode, s.index);
-	await explorerProto.renderInboxSection.call(fake, container, view, inboxUnits, [], 0);
+	await explorerProto.renderInboxSection.call(fake, container, view, null, inboxUnits, [], 0);
 	return container;
 }
 

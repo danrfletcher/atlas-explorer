@@ -33,6 +33,9 @@ function effectiveOpacity(el: HTMLElement): string {
 	let normal = "";
 	let important = "";
 	for (const m of stylesheet.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+		// An at-rule prelude (`@media (hover: none)`) is not a selector, and the rule it wraps is conditional,
+		// so it never decides the unconditional opacity this helper resolves.
+		if (m[1].trim().startsWith("@")) continue;
 		if (!m[1].split(",").some((sel) => el.matches(sel.trim()))) continue;
 		const decl = /(?:^|;)\s*opacity\s*:\s*([\d.]+)\s*(!important)?\s*(?=;|$)/.exec(m[2]);
 		if (!decl) continue;

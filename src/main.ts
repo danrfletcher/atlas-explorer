@@ -35,6 +35,7 @@ import { bindPromotedRoots } from "./promoted-roots";
 import { getPromotedRoots, setPromotedRoots, type PromotedRootLike } from "./source-links";
 import { captureRenameTabs, type RenameTabLeaf } from "./source-rename-tabs";
 import { remapSourceStores, sourcePrefix } from "./source-rename-remap";
+import { pruneExpandedInboxSources, sanitizeExpandedInboxSources } from "./inbox-sections";
 import { pickFolder } from "./pick-folder";
 import { askConfirm, ConfirmModal } from "./modals";
 import { SourceDeleteClassifier } from "./source-delete-classifier";
@@ -99,6 +100,9 @@ interface AtlasData {
 	 * modal — a flat set is enough since folder paths are already unique/absolute across the vault,
 	 * no need to key by module. Absence = collapsed (the default for a folder never opened before). */
 	expandedModuleFolders: string[];
+	/** Atlas-28: fold keys (`notes` for the vault, else `source.name`) of the unfolded root source rows in the Inbox
+	 * when Tephra is on. Global across views. Absent = every source collapsed. */
+	expandedInboxSources: string[];
 	/** PR 14: named status sets, ported from the reference plugin's own model. */
 	statusSets: StatusSet[];
 	/** PR 14: shared/global palette offered by every status-color picker. */
@@ -139,6 +143,8 @@ export default class AtlasPlugin extends Plugin {
 	/** PR 10: runtime form of `AtlasData.expandedModuleFolders` — a `Set` for O(1) membership checks
 	 * from the modal, which re-checks every visible subfolder's expanded state on each open. */
 	private expandedModuleFolders: Set<string>;
+	/** Atlas-28: runtime form of `AtlasData.expandedInboxSources`. */
+	private expandedInboxSources: Set<string>;
 	unitIndex: UnitIndex;
 	viewsManager: ViewsManager;
 	statusesManager: StatusesManager;
@@ -336,6 +342,7 @@ export default class AtlasPlugin extends Plugin {
 			confirm: (message, confirmLabel, onConfirm) => new ConfirmModal(this.app, message, confirmLabel, onConfirm).open(),
 			notify: (message) => void new Notice(message, 10_000),
 			linkSources: (sources) => this.linkSourcesOf(sources),
+			onSourceRemoved: (name) => this.forgetInboxSource(name),
 		});
 		this.remote = new RemoteServices({
 			getConnection: () => this.tephraConnection,
@@ -386,6 +393,7 @@ export default class AtlasPlugin extends Plugin {
 			getVaultPath: () => this.getVaultBasePath() || null,
 			confirm: (message, confirmLabel) => askConfirm(this.app, message, confirmLabel),
 			notify: (message) => void new Notice(message, 10_000),
+			onSourceReturned: (name) => this.forgetInboxSource(name),
 		});
 		// G16/R3-3: the toggle's off path unlinks what Atlas linked and removes the entries Atlas excluded. Never
 		// run on unload (E8): only `TephraController.setEnabled(false)` reaches the registry.
@@ -477,6 +485,8 @@ export default class AtlasPlugin extends Plugin {
 				// creates nothing and the next online check tries again.
 				connection.onCheck((snapshot) => {
 					if (snapshot.state === "online") void this.sourcesFolder.sync(this.linkSourcesOf(snapshot.sources));
+					// Atlas-28 (G4): a source Tephra no longer lists loses its fold key, but only on a real answer.
+					this.pruneInboxSources(snapshot);
 				});
 				// PR-12 (G6): the promoted roots come from every source list Atlas reads, before anything draws from them
 				// (registered ahead of the explorer refresh below), so a promote made by anyone, `tephractl` included, lands.
@@ -924,6 +934,7 @@ export default class AtlasPlugin extends Plugin {
 		this.hiddenModuleItems = sanitizeHiddenModuleItems(data?.hiddenModuleItems);
 		this.showHiddenModuleItems = sanitizeShowHiddenModules(data?.showHiddenModuleItems);
 		this.expandedModuleFolders = new Set(data?.expandedModuleFolders ?? []);
+		this.expandedInboxSources = new Set(sanitizeExpandedInboxSources(data?.expandedInboxSources));
 		if (!data) {
 			this.settings.excludedFolders = computeDefaultExcludedFolders(this.app, this.settings.poolFolder);
 		}
@@ -1058,6 +1069,7 @@ export default class AtlasPlugin extends Plugin {
 			views: this.viewsManager.getViews(),
 			activeViewId: this.viewsManager.getActiveViewId(),
 			expandedModuleFolders: Array.from(this.expandedModuleFolders),
+			expandedInboxSources: Array.from(this.expandedInboxSources),
 			statusSets: this.statusesManager.getStatusSets(),
 			colorPalette: this.statusesManager.getColorPalette(),
 			dismissedByView: this.unitIndex.getDismissedByView(),
@@ -1129,6 +1141,39 @@ export default class AtlasPlugin extends Plugin {
 		this.persistDebounced();
 	}
 
+	/** Atlas-28 (G4): whether the Inbox source row with this fold key (`notes` or a source name) is unfolded.
+	 * Absent = collapsed, for a source never unfolded and for a newly added or promoted one alike. */
+	isInboxSourceExpanded(key: string): boolean {
+		return this.expandedInboxSources.has(key);
+	}
+
+	/** Atlas-28 (G4): persists a source row's fold state through the debounced save, so a run of quick clicks writes
+	 * once. Nothing is written when the state already is what was asked for. */
+	setInboxSourceExpanded(key: string, expanded: boolean): void {
+		if (this.expandedInboxSources.has(key) === expanded) return;
+		if (expanded) this.expandedInboxSources.add(key);
+		else this.expandedInboxSources.delete(key);
+		this.persistDebounced();
+	}
+
+	/** Atlas-28 (G4): drops a removed source's fold key (Remove, Return to parent). */
+	forgetInboxSource(key: string): void {
+		if (this.expandedInboxSources.delete(key)) this.persistDebounced();
+	}
+
+	/** Atlas-28 (G4): drops the fold keys of sources Tephra no longer lists, but only from an answer that can be
+	 * trusted: online and past the first check. See `pruneExpandedInboxSources`. */
+	pruneInboxSources(snapshot: { state: string; checked: boolean; sources: readonly { name: string }[] }): void {
+		const kept = pruneExpandedInboxSources(
+			Array.from(this.expandedInboxSources),
+			snapshot.sources.map((source) => source.name),
+			{ online: snapshot.state === "online", checked: snapshot.checked }
+		);
+		if (kept === null) return;
+		this.expandedInboxSources = new Set(kept);
+		this.persistDebounced();
+	}
+
 	/** PR 10 review follow-up: rewrites (exact match or `oldPath/...` prefix, same rule
 	 * `rewriteRefPath` applies to `UnitRef`s elsewhere) any tracked fold-state path affected by a
 	 * vault rename, so a renamed subfolder keeps its remembered state instead of silently losing it
@@ -1175,6 +1220,7 @@ export default class AtlasPlugin extends Plugin {
 			{
 				noAutoPromoteFolders: this.settings.noAutoPromoteFolders,
 				expandedModuleFolders: Array.from(this.expandedModuleFolders),
+				expandedInboxSources: Array.from(this.expandedInboxSources),
 				sourceSettings: this.settings.tephraSourceSettings,
 				excludes: {},
 			},
@@ -1184,6 +1230,7 @@ export default class AtlasPlugin extends Plugin {
 		if (remap.noAutoPromoteFolders) this.settings.noAutoPromoteFolders = remap.noAutoPromoteFolders;
 		if (remap.sourceSettings) this.settings.tephraSourceSettings = remap.sourceSettings;
 		if (remap.expandedModuleFolders) this.expandedModuleFolders = new Set(remap.expandedModuleFolders);
+		if (remap.expandedInboxSources) this.expandedInboxSources = new Set(remap.expandedInboxSources);
 		const manualChanged = this.unitIndex.rewriteManualPromotions(oldPath, newPath);
 		const dismissedChanged = this.unitIndex.rewriteDismissedAndAddedPaths(oldPath, newPath);
 		if (manualChanged || dismissedChanged) this.persistDebounced();

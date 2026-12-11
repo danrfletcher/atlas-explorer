@@ -11,6 +11,7 @@ export interface PressInternals {
 	renderNow: () => Promise<void>;
 	renderNodeList: (nodes: unknown, container: HTMLElement) => Promise<void>;
 	refresh: () => void;
+	refreshForTephra: () => void;
 	awaitRenderSettled: () => Promise<void>;
 	handleDrop: (target: unknown) => void;
 	refreshApiSourcesOnViewLoad: () => void;

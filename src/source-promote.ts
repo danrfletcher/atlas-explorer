@@ -20,6 +20,8 @@ export interface SourcePromoterDeps {
 	/** The confirm dialog: true when the user confirmed. Replaced by tests only. */
 	confirm: (message: string, confirmLabel: string) => Promise<boolean>;
 	notify: (message: string) => void;
+	/** Atlas-28 (G4): a promoted source went back into its parent, so it has no row of its own: its Inbox fold key goes. */
+	onSourceReturned?: (name: string) => void;
 }
 
 /** The shape of `source.promote` / `source.unpromote` results (Tephra G12): only what a message needs, read defensively. */
@@ -116,6 +118,7 @@ export class SourcePromoter {
 			const done = action === "promote" ? `${name} is its own source` : `${name} is back in ${parentLabel(parent)}`;
 			this.deps.notify(`Atlas: ${done}, but ${left} (Tephra's answer: ${status}). Tephra keeps the list of them.`);
 		}
+		if (action === "return") this.deps.onSourceReturned?.(name);
 		connection.requestCheck(); // the new source list moves the section, the rows and the links
 	}
 

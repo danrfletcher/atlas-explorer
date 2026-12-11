@@ -68,6 +68,7 @@ describe("AtlasPlugin.persistNow", () => {
 			viewsManager,
 			statusesManager,
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => {
 				saved.push(data);
 			},
@@ -131,6 +132,7 @@ describe("noAutoPromoteFolders persistence (G1)", () => {
 			viewsManager: new ViewsManager(app, [], "default", () => {}),
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => {
 				saved.push(data);
 			},
@@ -151,6 +153,7 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 			viewsManager: new ViewsManager(app, [], "default", () => {}),
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => {
 				saved.push(data);
 			},
@@ -225,7 +228,7 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 		// hiddenModuleItems — PR-1.F2 adds none of its own. Hierarchies per item PR-1 adds hierarchiesVersion.
 		const topLevelKeys = Object.keys(persisted).sort();
 		expect(topLevelKeys).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
 		);
 	});
 
@@ -274,7 +277,7 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 			expect(JSON.stringify(persisted[key]), key).toBe(JSON.stringify(fixture[key] ?? (key === "activeViewId" ? "" : [])));
 		}
 		expect(Object.keys(persisted).sort()).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
 		);
 	});
 });
@@ -298,6 +301,7 @@ describe("R6/F6 — the MCP bearer token never reaches data.json", () => {
 			viewsManager: new ViewsManager(app, [], "default", () => {}),
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			mcpTokenStore: new McpTokenStore(app),
 			saveData: async (data: unknown) => {
 				saved.push(data);
@@ -325,6 +329,7 @@ describe("render log vs data.json", () => {
 			viewsManager,
 			statusesManager,
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			// A plugin that owns a render log with entries in it must still not write them to data.json.
 			renderLog: { entries: () => [{ kind: "other", at: 1, durationMs: 1, changed: true }], serialize: () => "[...]" },
 			saveData: async (data: Record<string, unknown>) => {
@@ -342,6 +347,7 @@ describe("render log vs data.json", () => {
 				"dismissedByView",
 				"dismissedGlobal",
 				"expandedModuleFolders",
+				"expandedInboxSources",
 				"hiddenModuleItems",
 				// Hierarchies per item PR-1: the marker that stored views are in the hierarchies shape.
 				"hierarchiesVersion",

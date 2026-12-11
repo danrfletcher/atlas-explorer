@@ -1,4 +1,5 @@
 import { setTooltip } from "obsidian";
+import { attachElementTooltip } from "./menu-item-tooltip";
 import { remoteHeaderBadges, remoteRowLabel, remoteStatusLine } from "./remote-badges";
 import type { RemoteEntry, RemoteKind, RemoteSourceInfo } from "./remote-model";
 import type { RemoteServices } from "./remote-services";
@@ -129,19 +130,22 @@ export class ExplorerRemote {
 		return entry === null ? "" : `${entry.state}|${entry.pinned}|${entry.reason ?? ""}|${downloading}|${this.isOnline()}`;
 	}
 
-	/** Counts and status on a remote source's header; none while Tephra isn't answering. */
+	/** Counts and status on a remote source's header; none while Tephra isn't answering. On a narrow sidebar the badge
+	 * and the status line may ellipsize (G6), so each carries its full text as a hover/focus tooltip: an Atlas-owned
+	 * element (`attachElementTooltip`), which Obsidian's own popover can't close. */
 	drawHeader(header: HTMLElement, section: InboxSection): void {
 		const info = section.remote;
 		if (!info) return;
 		const online = this.isOnline() && !section.offline && !section.missing;
 		header.dataset.remoteKind = info.kind;
 		for (const badge of remoteHeaderBadges(info, online)) {
-			header.createSpan({ cls: `atlas-badge atlas-remote-badge is-${badge.key}`, text: badge.text });
+			const el = header.createSpan({ cls: `atlas-badge atlas-remote-badge is-${badge.key}`, text: badge.text });
+			attachElementTooltip(el, badge.text);
 		}
 		const line = remoteStatusLine(info, online);
 		if (line !== null) {
 			const el = header.createSpan({ cls: `atlas-section-remote-status is-${info.status ?? "unknown"}`, text: line });
-			if (info.statusReason) setTooltip(el, info.statusReason);
+			attachElementTooltip(el, info.statusReason && !line.includes(info.statusReason) ? `${line} (${info.statusReason})` : line);
 		}
 	}
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canMakeOwnSource, canReturnToParent, gapTakesDrag, parentSourceOf, promoteMenuState, promoteRootPath, type PromoteRow } from "../../src/promote-offer";
+import { canMakeOwnSource, canReturnToParent, parentSourceOf, promoteMenuState, promoteRootPath, type PromoteRow } from "../../src/promote-offer";
 import { computeSourceRoots } from "../../src/source-roots";
 
 // PR-12 (G6, E10): where "Make its own source" and "Return to parent" are offered, and their words.
@@ -75,25 +75,5 @@ describe("promoteMenuState: offline greys the item out, never queues", () => {
 		expect(promoteMenuState(true, true)).toEqual({ offered: true, disabled: false });
 		expect(promoteMenuState(true, false)).toEqual({ offered: true, disabled: true });
 		expect(promoteMenuState(false, false)).toEqual({ offered: false, disabled: false });
-	});
-});
-
-describe("gapTakesDrag: the strip between sections", () => {
-	const folder = row({});
-	it("one promotable folder, Tephra online: takes it", () => {
-		expect(gapTakesDrag({ rows: [folder] }, ctx, true)).toBe(folder);
-	});
-	it.each<[string, PromoteRow[], boolean]>([
-		["Tephra offline", [row({})], false],
-		["a file", [row({ kind: "file" })], true],
-		["a header", [row({ kind: "section-header" })], true],
-		["a multi-item drag", [row({}), row({ path: "Sources/tephra/other" })], true],
-		["an empty drag", [], true],
-		["a source's own folder", [row({ path: "Sources/tephra" })], true],
-	])("%s: not taken", (_label, rows, online) => {
-		expect(gapTakesDrag({ rows }, ctx, online)).toBeNull();
-	});
-	it("no drag in progress: not taken", () => {
-		expect(gapTakesDrag(null, ctx, true)).toBeNull();
 	});
 });
