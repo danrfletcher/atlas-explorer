@@ -22,6 +22,7 @@ import { openRepaintRig, RepaintRig } from "./repaint-rig";
 import { buildFixture, inboxKeys, keysOf } from "../auto-promotion-fixtures";
 import { BOATS_CSV, SOURCE_KINDS, SourceKind, addSourced, crewNote, dialogButton, dialogText, node, popupAction, requestMock as popupRequestMock, SAMPLE_API as POPUP_SAMPLE_API, setupPopupRig, settle as popupSettle, teardownPopupRig, PopupRig } from "../popup-source-rig";
 import type { Fixture } from "../auto-promotion-fixtures";
+import { makeFolderRig, proto as folderProto } from "./folder-hierarchy-rig";
 
 /** PR-1 (F1): the auto-promotion switch never writes to the vault. Every mutating call the mock
  * vault records (`create`, `createFolder`, `modify`, `delete`, `rename`, `fileManager.renameFile`) is
@@ -554,5 +555,42 @@ describe("fence F2 (hierarchies): Delete and Refresh now leave the vault's files
 		await popupAction(rig, "Plain", "Delete"); // empty Meta: no confirmation
 		expect(node(rig).hierarchies).toHaveLength(1);
 		expectNoWrite();
+	});
+});
+
+describe("fence (PR-12): a Folder hierarchy's depth makes no vault write", () => {
+	it("setting, changing and resetting the depth of its root and of a sub-folder, through the real popup, touches neither the vault nor any note", async () => {
+		const rig = makeFolderRig();
+		const writes = UNIMPLEMENTED_WRITES.map((name) => {
+			const spy = vi.fn();
+			(rig.app.vault as unknown as Record<string, unknown>)[name] = spy;
+			return spy;
+		});
+		const fm = rig.app.fileManager as unknown as Record<string, unknown>;
+		const fmSpies = ["trashFile", "processFrontMatter"].map((name) => (fm[name] = vi.fn()) as ReturnType<typeof vi.fn>);
+		const mutating = (): string[] => rig.app.vault.calls.filter((c) => MUTATING.includes(c));
+		const before = mutating();
+		const right = (el: Element): void => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+		const entry = (): HTMLElement =>
+			Array.from(document.querySelectorAll<HTMLElement>(".atlas-hierarchy-entry")).find((el) => el.querySelector(".atlas-hierarchy-label")?.textContent === "Src")!;
+		const choose = (title: string): void => void rig.menus.at(-1)!.items.find((i) => i.title === title)!.clickHandler!();
+		const subRow = (): HTMLElement => Array.from(rig.pane.querySelectorAll<HTMLElement>(".atlas-row-unit")).find((el) => el.textContent === "Sub")!;
+		await rig.paint();
+		for (const title of ["All levels", "Off", "One level", "Reset"]) {
+			subRow().dispatchEvent(new Event("pointerenter"));
+			right(subRow().querySelector(".atlas-chevron")!);
+			right(entry());
+			choose(title);
+			await rig.paint();
+		}
+		const anchor = document.body.createDiv({ cls: "atlas-chevron" });
+		(folderProto.openHierarchyPopupFor as unknown as (...a: unknown[]) => void).call(rig.fake, rig.host(), rig.view, anchor);
+		right(entry());
+		choose("All levels");
+		await rig.paint();
+		expect(mutating()).toEqual(before);
+		expect(writes.every((spy) => spy.mock.calls.length === 0)).toBe(true);
+		expect(fmSpies.every((spy) => spy.mock.calls.length === 0)).toBe(true);
+		expect(rig.host().depth).toBeDefined();
 	});
 });

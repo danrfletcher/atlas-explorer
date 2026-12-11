@@ -15,6 +15,8 @@ import {
 	reconcileFolderSourceChildDelete,
 } from "./folder-source";
 import { type FolderRowFilterState, folderRowFilterState, type YamlFilterRule } from "./folder-filter";
+import { folderPathProblem, isVaultRootPath } from "./folder-path";
+import { canWriteFolderDepth, folderDepthOf, folderRootKey } from "./folder-hierarchy-depth";
 import { listOutsideChildren, resolveOutsidePath } from "./folder-source-outside";
 import {
 	ApiClickAction,
@@ -1712,8 +1714,9 @@ export class ViewsManager {
 		const check = this.validateHierarchyName(viewId, nodeId, name);
 		if (!check.valid) return { ok: false, message: check.message };
 		const folder = draft.folderSource;
-		if (draft.type === "folder" && folder?.location === "inside" && (folder.path.trim().replace(/^\/+/, "").replace(/\/+$/, "") === "" || folder.path.trim() === ".")) {
-			return { ok: false, message: "Pick a folder inside the vault. The vault root can't be a Folder source" };
+		if (draft.type === "folder" && folder?.location === "inside") {
+			const problem = folderPathProblem(folder.path);
+			if (problem) return { ok: false, message: problem };
 		}
 		if (draft.type === "folder" && hier.folderSourceHierarchyOf(host.node)) return { ok: false, message: "This item already has a Folder hierarchy. Edit that one, or use another type" };
 		draft.name = name;
@@ -1745,30 +1748,47 @@ export class ViewsManager {
 
 	/** PR-5 (G19): sets, or with `undefined` clears, the explicit status of one Disk row of a module. The row has no
 	 * `ViewNode`, so its state is kept on the module under its file path, and only once it holds something. */
-	setDiskRowStatus(viewId: string, nodeId: string, path: string, statusId: string | undefined): void {
-		this.patchDiskRow(viewId, nodeId, path, { explicitStatusId: statusId });
+	setDiskRowStatus(viewId: string, nodeId: string, path: string, statusId: string | undefined, hierarchyId: string = hier.DISK_HIERARCHY_ID): void {
+		this.patchDiskRow(viewId, nodeId, path, { explicitStatusId: statusId }, hierarchyId);
 	}
 
 	/** PR-5 (G19): attaches, or with `undefined` clears, the note a Disk row opens. */
-	setDiskRowNoteRef(viewId: string, nodeId: string, path: string, noteRef: UnitRef | undefined): void {
-		this.patchDiskRow(viewId, nodeId, path, { noteRef });
+	setDiskRowNoteRef(viewId: string, nodeId: string, path: string, noteRef: UnitRef | undefined, hierarchyId: string = hier.DISK_HIERARCHY_ID): void {
+		this.patchDiskRow(viewId, nodeId, path, { noteRef }, hierarchyId);
 	}
 
-	/** PR-5 (G19): the fold state of a Disk row. Only a collapsed row is stored; unfolded is the default. */
-	setDiskRowCollapsed(viewId: string, nodeId: string, path: string, collapsed: boolean): void {
-		this.patchDiskRow(viewId, nodeId, path, { collapsed });
+	/** PR-5 (G19): the fold state of a Disk row. Only a collapsed row is stored; unfolded is the default.
+	 * PR-12: the rows a Folder hierarchy lists under a sub-folder keep their state the same way, under the hierarchy's
+	 * id (`hierarchyId`), and go with it when it is deleted. */
+	setDiskRowCollapsed(viewId: string, nodeId: string, path: string, collapsed: boolean, hierarchyId: string = hier.DISK_HIERARCHY_ID): void {
+		this.patchDiskRow(viewId, nodeId, path, { collapsed }, hierarchyId);
 	}
 
-	private patchDiskRow(viewId: string, nodeId: string, path: string, patch: Parameters<typeof hier.patchDiskRowState>[2]): void {
+	private patchDiskRow(viewId: string, nodeId: string, path: string, patch: Parameters<typeof hier.patchDiskRowState>[2], hierarchyId: string): void {
 		const host = this.hierarchyHost(viewId, nodeId);
-		if (!host || !this.isDiskOffered(host.view, host.node)) return;
-		if (hier.patchDiskRowState(host.node, path, patch)) this.save();
+		if (!host || this.depthRootOf(host, hierarchyId) === undefined) return;
+		if (hier.patchDiskRowState(host.node, path, patch, hierarchyId)) this.save();
 	}
 
 	/** What the Disk row for `path` of a module holds (`undefined` while untouched). */
-	getDiskRowState(viewId: string, nodeId: string, path: string): DiskRowState | undefined {
+	getDiskRowState(viewId: string, nodeId: string, path: string, hierarchyId: string = hier.DISK_HIERARCHY_ID): DiskRowState | undefined {
 		const host = this.hierarchyHost(viewId, nodeId);
-		return host ? hier.diskRowStateOf(host.node, path) : undefined;
+		return host ? hier.diskRowStateOf(host.node, path, hierarchyId) : undefined;
+	}
+
+	/** PR-7/PR-12: the root key of the depth rule for hierarchy `hierarchyId` of a row, or `undefined` when the row has
+	 * no such hierarchy to set a depth or a row state on. Disk: the module's own folder, and only while Disk is offered.
+	 * A user-made Folder hierarchy: the source's normalised path (`outside:` for an Outside-Vault source), never the
+	 * vault root (F6). Meta, API, CSV and Markdown Table have none. */
+	private depthRootOf(host: { view: View; node: ViewNode }, hierarchyId: string): string | undefined {
+		if (hierarchyId === hier.DISK_HIERARCHY_ID) {
+			const root = host.node.ref?.path;
+			return root !== undefined && this.isDiskOffered(host.view, host.node) ? root : undefined;
+		}
+		const holder = hier.storedHierarchyOf(host.node, hierarchyId) as Hierarchy | undefined;
+		if (holder?.type !== "folder" || !holder.folderSource) return undefined;
+		const root = folderRootKey(holder.folderSource);
+		return root === "" ? undefined : root;
 	}
 
 	/** PR-7 (G7): the depth `rowPath` of a module's Disk resolves to, and whether the row has a setting of its own.
@@ -1799,6 +1819,45 @@ export class ViewsManager {
 		if (!hier.setStoredDepth(host.node, hier.DISK_HIERARCHY_ID, rowPath, depth)) return false;
 		this.save();
 		return true;
+	}
+
+	/** PR-12 (G8): the same for a user-made Folder hierarchy of a row: the depth `rowKey` resolves to under that
+	 * hierarchy, and whether the row has a setting of its own. `rowKey` is the hierarchy's root key (`folderRootKey`) or a
+	 * folder row under it (`folderRowKey`). Keyed by the hierarchy's id, so a Disk beside it, or another view's copy of the
+	 * row, never shares it. A hierarchy that is not a Folder one reads as Off. */
+	getFolderDepth(viewId: string, nodeId: string, hierarchyId: string, rowKey: string): { depth: HierarchyDepth; own: boolean } {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const holder = host ? (hier.storedHierarchyOf(host.node, hierarchyId) as Hierarchy | undefined) : undefined;
+		if (!host || holder?.type !== "folder" || !holder.folderSource) return { depth: "off", own: false };
+		return folderDepthOf(hier.depthMapOf(host.node, hierarchyId), holder.folderSource, rowKey);
+	}
+
+	/** PR-12 (G8): sets, or with `undefined` removes (Reset), the depth of one row of a user-made Folder hierarchy. The
+	 * same contract as `setDiskDepth`: one entry written under the hierarchy's id, descendants follow by the live rule,
+	 * `false` (nothing written, no save) for a row outside the hierarchy, for Off on its root, for a hierarchy that is
+	 * not a Folder one, for the vault root as a path (F6), and when nothing changed. Plugin data only. */
+	setFolderDepth(viewId: string, nodeId: string, hierarchyId: string, rowKey: string, depth: HierarchyDepth | undefined): boolean {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const holder = host ? (hier.storedHierarchyOf(host.node, hierarchyId) as Hierarchy | undefined) : undefined;
+		if (!host || holder?.type !== "folder" || !holder.folderSource) return false;
+		if (depth !== undefined && !isHierarchyDepth(depth)) return false;
+		if (!canWriteFolderDepth(holder.folderSource, rowKey, depth)) return false;
+		if (!hier.setStoredDepth(host.node, hierarchyId, rowKey, depth)) return false;
+		this.save();
+		return true;
+	}
+
+	/** PR-12: the user-made Folder hierarchy that governs a row a Folder source manages (its owner's), with the owner
+	 * and the source: what the explorer needs to list the row's own children under it by depth. `undefined` for any other
+	 * row, and for a row whose owner has no Folder hierarchy any more. */
+	getFolderScopeOf(viewId: string, node: ViewNode): { host: ViewNode; hierarchyId: string; name: string; source: FolderSourceConfig } | undefined {
+		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return undefined;
+		const view = this.getView(viewId);
+		const host = view ? this.findNode(view.root, node.folderSourceOwnerId)?.node : undefined;
+		const holder = host ? (hier.folderSourceHierarchyOf(host) as Partial<Hierarchy> | undefined) : undefined;
+		// A row still in the pre-hierarchies shape has no hierarchy id to key a depth under.
+		if (!host || !holder?.folderSource || holder.id === undefined) return undefined;
+		return { host, hierarchyId: holder.id, name: holder.name ?? "", source: holder.folderSource };
 	}
 
 	/** PR-5: the ids of the rows in `viewId` that show Disk and whose folder is one of `folderPaths`, so the
@@ -2182,6 +2241,9 @@ export class ViewsManager {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
+		// PR-12 (F6): the vault root is never a Folder source's path, however the save got here (the + modal and Edit
+		// refuse it first; this keeps a stray caller from storing it). Nothing is written.
+		if (source.location !== "outside" && isVaultRootPath(source.path)) return;
 		// PR-10: a row has one Folder source (its managed rows are tied to the row's id), so a save never turns
 		// another source hierarchy into a Folder one beside an existing Folder hierarchy.
 		const existingFolder = hier.folderSourceHierarchyOf(found.node);

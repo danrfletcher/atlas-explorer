@@ -102,7 +102,12 @@ describe("F2 — setting or resetting depth never writes to the vault or a note"
 		const b = sliceOf(view, "function openDiskFolderPopup(", /\n}\n/);
 		expect(a).not.toMatch(DISK_WRITE_CALL);
 		expect(b).not.toMatch(DISK_WRITE_CALL);
-		expect(a).toContain("setDiskDepth");
+		// PR-12: the menu writes through the scope's setter, which is `setDiskDepth` for Disk and `setFolderDepth` for a Folder hierarchy.
+		expect(a).toContain("scopeSetDepth");
+		const setter = sliceOf(view, "function scopeSetDepth(", /\n}\n/);
+		expect(setter).toContain("setDiskDepth");
+		expect(setter).toContain("setFolderDepth");
+		expect(setter).not.toMatch(DISK_WRITE_CALL);
 	});
 
 	it("driving every choice from the real menu on the module and on folder rows leaves the vault call log empty and every file's content as it was", async () => {
@@ -190,7 +195,10 @@ describe("F8 — no Disk or depth entry on blocks, files or Atlas Folders", () =
 	it("the folder-row popup is built only for a Disk folder row, from a function nothing else calls", () => {
 		const view = read("src/explorer-view.ts");
 		const calls = [...view.matchAll(/openDiskFolderPopup\(/g)];
-		expect(calls).toHaveLength(2); // the definition and the one hover-chevron site in renderDiskRow
+		// PR-12: the definition, the hover chevron of a Disk or Folder-hierarchy folder row (renderDiskRow), and the two
+		// places an Outside-Vault Folder hierarchy's sub-folder gets one (renderNode for the managed row, renderOutsideFolderRows below it).
+		expect(calls).toHaveLength(4);
 		expect(sliceOf(view, "private renderDiskRow(entry: TAbstractFile", /\n\t\/\*\* R18:/)).toContain("openDiskFolderPopup(");
+		expect(sliceOf(view, "private async renderOutsideFolderRows(", /\n\t}\n/)).toContain("openDiskFolderPopup(");
 	});
 });

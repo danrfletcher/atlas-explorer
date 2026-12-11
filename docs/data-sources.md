@@ -111,7 +111,7 @@ Removing a *not found* row is per row (**Remove**), with no bulk action and no u
 
 ## Folder
 
-Fills the item with the **direct children** of a folder. One level only: there's no recursion or depth control.
+Fills the item with the children of a folder, **one level** by default. A Folder hierarchy has the same depth choices as Disk: right-click its entry in the hierarchy popup for **One level** or **All levels** (and **Reset** once you have changed it). A sub-folder row it lists reaches **Off**, **One level** and **All levels** from its own chevron's right-click (open the popup, then right-click the Folder hierarchy's entry); a sub-folder follows the nearest setting above it and starts **Off** under One level. **Off** lists nothing under that folder and leaves **View module contents** on its chevron. The depth is read live from the folder, never copied: Atlas stores only the choices you make, never changes a file or folder, and a folder with more than 500 children draws 500 and an **N more. Show 500 more** row. The same works for an Outside vault folder, whose rows can't be dragged or opened. A Folder hierarchy beside a module's own Disk keeps its own depth; deleting the Folder hierarchy removes its choices and leaves Disk's. **Show hidden** belongs to Disk only. The vault root can't be a Folder path: **/**, **.**, blank and the like are refused, in **+** and in **Edit...** alike.
 
 - **Location**: **Inside vault** (pick a vault folder with the search box) or **Outside vault** (an absolute path on this device; a connection dot shows green when the path resolves and red when it doesn't).
 - **Show files** / **Show folders**: which kinds of child to list.

@@ -10,6 +10,7 @@ import { MIN_REFRESH_MINUTES, validateRefreshMinutes } from "./api-refresh-timer
 import { resolveArgv, validateCommand } from "./command-argv";
 import { ConfirmModal } from "./modals";
 import { resolveOutsidePath } from "./folder-source-outside";
+import { folderPathProblem, isVaultRootPath, normalizeVaultFolderPath } from "./folder-path";
 import { parseCsv } from "./csv-parsing";
 import { detectMarkdownTables, needsTableIndexPrompt, MarkdownTable } from "./markdown-table-mapping";
 import { ApiClickAction, ApiFieldMapping, ApiHeader, ApiSourceConfig, CsvSourceConfig, DataSourceType, FolderSourceConfig, MarkdownTableSourceConfig } from "./types";
@@ -38,19 +39,10 @@ export type ApiSourceModalResult =
  * "stored relative to the vault root" only actually holds once Save normalizes that typed text the
  * same way a picked suggestion already looks: no leading/trailing slashes, no stray whitespace. A
  * folder that doesn't currently exist is still accepted after normalizing (E8 already treats an
- * unresolved path as valid and recoverable later, e.g. once it's created or a drive remounts). */
-function normalizeVaultFolderPath(raw: string): string {
-	return raw.trim().replace(/^\/+/, "").replace(/\/+$/, "");
-}
-
-/** Whether a typed Inside-Vault folder path names the vault root ("/", "//", ".", "./"), which no Folder source may
- * target. A blank path is not "the root" here: it is simply incomplete. */
-export function isVaultRootPath(raw: string): boolean {
-	const trimmed = raw.trim();
-	if (trimmed === "") return false;
-	const normalized = normalizeVaultFolderPath(trimmed);
-	return normalized === "" || normalized === ".";
-}
+ * unresolved path as valid and recoverable later, e.g. once it's created or a drive remounts).
+ * PR-12 (F6): the rule itself lives in `folder-path.ts`, shared with the views manager; re-exported so the
+ * modal's own tests keep one import. */
+export { isVaultRootPath, normalizeVaultFolderPath };
 
 /** PR-10: what the hierarchy modal hands back: the name and the chosen type's config (nothing else: a hierarchy
  * is a name, a type and a config). "meta" carries no config. */
@@ -150,6 +142,11 @@ export class ApiSourceModal extends Modal {
 	 * a deferred-to-PR-5 stub instead of a real config section. */
 	private folderLocation: "inside" | "outside";
 	private folderPath: string;
+	/** PR-12 (F6): the refusal line under the Folder path field (blank, or the vault root), and whether the field has
+	 * been typed in or picked from yet: a fresh modal shows no complaint about an empty field. Updated in place, never
+	 * by a re-render, so the scroll position and the typed text stay put. */
+	private folderPathMessageEl: HTMLElement | null = null;
+	private folderPathTouched = false;
 	/** PR-5 (G6): the Outside-Vault raw filesystem path field's own value — kept separate from
 	 * `folderPath` (Inside-Vault only) so switching `folderLocation` can clear exactly one without
 	 * ever mixing a vault-relative and an absolute path together. */
@@ -1222,6 +1219,7 @@ export class ApiSourceModal extends Modal {
 					// other's starting value.
 					this.folderLocation = next;
 					this.folderPath = "";
+					this.folderPathTouched = false;
 					this.outsidePath = "";
 					this.render();
 				});
@@ -1402,6 +1400,7 @@ export class ApiSourceModal extends Modal {
 				const item = listEl.createEl("div", { cls: "atlas-folder-suggest-item", text: path || "/" });
 				item.onclick = () => {
 					this.folderPath = path;
+					this.folderPathTouched = true;
 					this.render();
 				};
 			}
@@ -1416,12 +1415,28 @@ export class ApiSourceModal extends Modal {
 					.setValue(this.folderPath)
 					.onChange((value) => {
 						this.folderPath = value;
+						this.folderPathTouched = true;
+						this.updateFolderPathMessage();
 						this.updateSaveButton();
 						renderList(value);
 					})
 			);
+		this.folderPathMessageEl = contentEl.createDiv({ cls: "atlas-folder-path-message" });
+		this.folderPathMessageEl.setAttr("role", "alert");
+		this.updateFolderPathMessage();
 		listEl = contentEl.createEl("div", { cls: "atlas-folder-suggest-list" });
 		renderList(this.folderPath);
+	}
+
+	/** PR-12 (F6): says why the typed Folder path can't be saved (blank, `/`, `//`, `.`, `./`: all the vault root) the
+	 * moment it is typed or picked, since the Save button only goes grey. */
+	private updateFolderPathMessage(): void {
+		const el = this.folderPathMessageEl;
+		if (!el) return;
+		const problem = this.folderPathTouched || this.folderPath.trim() !== "" ? folderPathProblem(this.folderPath) : null;
+		// An empty element takes no room (`.atlas-folder-path-message:empty`), so there is nothing to show or hide.
+		el.empty();
+		if (problem !== null) el.createDiv({ cls: "atlas-folder-path-problem", text: problem });
 	}
 
 	/** Recursively walks the vault root so the suggester can offer every folder, not just top-level

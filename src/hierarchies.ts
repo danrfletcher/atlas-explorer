@@ -826,6 +826,8 @@ export function removeStoredHierarchy(node: ViewNode, id: string): Hierarchy | u
 	const removed = list[index];
 	const wasShown = shownHierarchyOf(node) === removed;
 	list.splice(index, 1);
+	// PR-12 (E5): the hierarchy's own depth and row state go with it; a Disk beside it keeps its own slices.
+	dropHierarchySlices(node, id);
 	if (list.length === 0) {
 		delete node.hierarchies;
 		if (!isDiskShown(node)) delete node.shownHierarchyId;
@@ -833,6 +835,19 @@ export function removeStoredHierarchy(node: ViewNode, id: string): Hierarchy | u
 		node.shownHierarchyId = list[0].id;
 	}
 	return removed;
+}
+
+/** PR-12 (E5): removes the depth map and the row state a hierarchy stored on the row, and leaves every other hierarchy's
+ * (Disk's included) as it was. An emptied map is dropped, so a row with nothing left stores nothing. */
+function dropHierarchySlices(node: ViewNode, id: string): void {
+	if (node.depth && Object.prototype.hasOwnProperty.call(node.depth, id)) {
+		delete node.depth[id];
+		if (Object.keys(node.depth).length === 0) delete node.depth;
+	}
+	if (node.rowState && Object.prototype.hasOwnProperty.call(node.rowState, id)) {
+		delete node.rowState[id];
+		if (Object.keys(node.rowState).length === 0) delete node.rowState;
+	}
 }
 
 /** What is under a hierarchy: the unit rows (items that return to the inbox when it goes) and Folder rows
@@ -900,9 +915,10 @@ export function sanitizeRowState(node: ViewNode): void {
 	else delete node.rowState;
 }
 
-/** What the Disk row for `path` holds, or `undefined` for an untouched row. */
-export function diskRowStateOf(node: ViewNode, path: string): DiskRowState | undefined {
-	const byPath = node.rowState?.[DISK_HIERARCHY_ID];
+/** What the row for `path` holds in hierarchy `hierarchyId` (Disk unless said otherwise; PR-12: a Folder hierarchy keeps
+ * the state of the rows it derives under a sub-folder the same way), or `undefined` for an untouched row. */
+export function diskRowStateOf(node: ViewNode, path: string, hierarchyId: string = DISK_HIERARCHY_ID): DiskRowState | undefined {
+	const byPath = node.rowState?.[hierarchyId];
 	return byPath && Object.prototype.hasOwnProperty.call(byPath, path) ? byPath[path] : undefined;
 }
 
@@ -914,8 +930,8 @@ export function diskRowPaths(node: ViewNode): string[] {
 /** Sets or clears fields of the Disk row `path`'s state (a key set to `undefined` is cleared). The entry is created
  * on the first field that holds something and removed again when nothing is left, so an untouched row (or one put
  * back to its defaults) stores nothing. `true` when anything changed. */
-export function patchDiskRowState(node: ViewNode, path: string, patch: Partial<Record<keyof DiskRowState, DiskRowState[keyof DiskRowState] | undefined>>): boolean {
-	const before = diskRowStateOf(node, path);
+export function patchDiskRowState(node: ViewNode, path: string, patch: Partial<Record<keyof DiskRowState, DiskRowState[keyof DiskRowState] | undefined>>, hierarchyId: string = DISK_HIERARCHY_ID): boolean {
+	const before = diskRowStateOf(node, path, hierarchyId);
 	const next: DiskRowState = { ...(before ?? {}) };
 	for (const key of Object.keys(patch) as (keyof DiskRowState)[]) {
 		const value = patch[key];
@@ -924,14 +940,14 @@ export function patchDiskRowState(node: ViewNode, path: string, patch: Partial<R
 	}
 	if (JSON.stringify(before ?? {}) === JSON.stringify(next)) return false;
 	if (Object.keys(next).length === 0) {
-		const byPath = node.rowState?.[DISK_HIERARCHY_ID];
+		const byPath = node.rowState?.[hierarchyId];
 		if (byPath) delete byPath[path];
-		if (byPath && Object.keys(byPath).length === 0) delete node.rowState![DISK_HIERARCHY_ID];
+		if (byPath && Object.keys(byPath).length === 0) delete node.rowState![hierarchyId];
 		if (node.rowState && Object.keys(node.rowState).length === 0) delete node.rowState;
 		return true;
 	}
 	node.rowState ??= {};
-	(node.rowState[DISK_HIERARCHY_ID] ??= {})[path] = next;
+	(node.rowState[hierarchyId] ??= {})[path] = next;
 	return true;
 }
 
@@ -939,25 +955,31 @@ export function patchDiskRowState(node: ViewNode, path: string, patch: Partial<R
  * the row keeps its state under the new name. Same exact-or-`old/` rule as every other stored ref. `true` when a key
  * or ref changed. A key that would land on one already stored keeps the one already there. */
 export function rewriteDiskRowPaths(node: ViewNode, oldPath: string, newPath: string): boolean {
-	const byPath = node.rowState?.[DISK_HIERARCHY_ID];
-	if (!byPath) return false;
+	if (!node.rowState) return false;
 	let changed = false;
-	const next: Record<string, DiskRowState> = {};
-	for (const [path, state] of Object.entries(byPath)) {
-		const rewritten = rewritePathString(path, oldPath, newPath);
-		let value = state;
-		if (state.noteRef) {
-			const ref = state.noteRef;
-			const noteRef = rewritePathString(ref.path, oldPath, newPath) === ref.path ? ref : { ...ref, path: rewritePathString(ref.path, oldPath, newPath) };
-			if (noteRef !== ref) {
-				value = { ...state, noteRef };
-				changed = true;
+	// PR-12: every hierarchy's slice follows a rename (a Folder hierarchy keeps row state under vault paths too).
+	for (const [hid, byPath] of Object.entries(node.rowState)) {
+		let sliceChanged = false;
+		const next: Record<string, DiskRowState> = {};
+		for (const [path, state] of Object.entries(byPath)) {
+			const rewritten = rewritePathString(path, oldPath, newPath);
+			let value = state;
+			if (state.noteRef) {
+				const ref = state.noteRef;
+				const noteRef = rewritePathString(ref.path, oldPath, newPath) === ref.path ? ref : { ...ref, path: rewritePathString(ref.path, oldPath, newPath) };
+				if (noteRef !== ref) {
+					value = { ...state, noteRef };
+					sliceChanged = true;
+				}
 			}
+			if (rewritten !== path) sliceChanged = true;
+			if (!(rewritten in next)) next[rewritten] = value;
 		}
-		if (rewritten !== path) changed = true;
-		if (!(rewritten in next)) next[rewritten] = value;
+		if (sliceChanged) {
+			node.rowState[hid] = next;
+			changed = true;
+		}
 	}
-	if (changed) node.rowState![DISK_HIERARCHY_ID] = next;
 	return changed;
 }
 

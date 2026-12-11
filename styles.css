@@ -1052,6 +1052,19 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 	visibility: hidden;
 }
 
+/* The Data source modal's Folder path (PR-12, F6): why a path naming the vault root can't be saved. Empty = no room. */
+.atlas-folder-path-message {
+	margin: 4px 0 8px;
+	color: var(--color-red);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.atlas-folder-path-message:empty {
+	display: none;
+}
+
 .atlas-name-buttons {
 	display: flex;
 	justify-content: flex-end;

@@ -51,6 +51,10 @@ export interface HierarchyPopupOptions {
 	diskShowHidden?: DiskShowHiddenMenu;
 	/** PR-7 (G7/G18): the Disk entry's depth choices. Absent: Disk's right-click has no depth items. */
 	diskDepth?: DiskDepthMenu;
+	/** PR-12 (G8): the depth choices of a user-made Folder hierarchy's entry (a stored one, or the locked one a sub-folder
+	 * row's popup carries for the hierarchy that lists it). Absent, or `undefined` for an entry: it has none. Show hidden
+	 * stays Disk-only. */
+	depthFor?: (entry: HierarchyEntry) => DiskDepthMenu | undefined;
 	/** False on a folder row's popup (a Disk folder row has no hierarchy of its own to add to): no "New hierarchy"
 	 * button is drawn. Default true. */
 	allowCreate?: boolean;
@@ -212,39 +216,44 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 			row.addEventListener("contextmenu", (evt) => {
 				evt.preventDefault();
 				evt.stopPropagation();
+				const depthMenu = entry.type === "disk" ? opts.diskDepth : opts.depthFor?.(entry);
+				// PR-12 (G8): the depth items are the same on every entry that has them: a module's Disk, a folder row's, a
+				// user-made Folder hierarchy's entry, or the entry that stands for it on one of its sub-folder rows.
+				const addDepthItems = (target: Menu): void => {
+					if (!depthMenu) return;
+					const { choices, current, showReset } = depthMenu.model();
+					for (const choice of choices) {
+						target.addItem((item) =>
+							item
+								.setTitle(DEPTH_LABELS[choice])
+								.setChecked(choice === current)
+								.onClick(() => {
+									close();
+									depthMenu.set(choice);
+								})
+						);
+					}
+					if (showReset) {
+						target.addItem((item) =>
+							item
+								.setTitle("Reset")
+								.setIcon("rotate-ccw")
+								.onClick(() => {
+									close();
+									depthMenu.reset();
+								})
+						);
+					}
+				};
 				if (entry.locked) {
 					// Disk: a fixed name, nothing to rename, delete or edit. Its entries are the depth choices (PR-7), then
-					// Show hidden / Hide hidden (PR-6).
-					if (entry.type !== "disk") return;
-					const showHidden = opts.diskShowHidden;
-					const depthMenu = opts.diskDepth;
+					// Show hidden / Hide hidden (PR-6). PR-12: a locked Folder entry (the one a sub-folder row's popup carries
+					// for its hierarchy) has the depth choices only.
+					if (entry.type !== "disk" && !depthMenu) return;
+					const showHidden = entry.type === "disk" ? opts.diskShowHidden : undefined;
 					if (!showHidden && !depthMenu) return;
 					const diskMenu = new Menu();
-					if (depthMenu) {
-						const { choices, current, showReset } = depthMenu.model();
-						for (const choice of choices) {
-							diskMenu.addItem((item) =>
-								item
-									.setTitle(DEPTH_LABELS[choice])
-									.setChecked(choice === current)
-									.onClick(() => {
-										close();
-										depthMenu.set(choice);
-									})
-							);
-						}
-						if (showReset) {
-							diskMenu.addItem((item) =>
-								item
-									.setTitle("Reset")
-									.setIcon("rotate-ccw")
-									.onClick(() => {
-										close();
-										depthMenu.reset();
-									})
-							);
-						}
-					}
+					addDepthItems(diskMenu);
 					if (showHidden) {
 						const on = showHidden.isOn();
 						diskMenu.addItem((item) =>
@@ -261,6 +270,12 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 					return;
 				}
 				const menu = new Menu();
+				// PR-12 (G8): a user-made Folder hierarchy's entry leads with its depth choices; its Edit..., Refresh now,
+				// Rename and Delete follow unchanged.
+				if (depthMenu) {
+					addDepthItems(menu);
+					menu.addSeparator();
+				}
 				if (opts.canEdit?.(entry) && opts.onEdit) {
 					const onEdit = opts.onEdit;
 					menu.addItem((item) =>
