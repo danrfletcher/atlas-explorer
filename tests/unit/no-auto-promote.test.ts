@@ -339,6 +339,7 @@ function renamePlugin(settings: Partial<AtlasSettings>) {
 		graduation: { handleRename: vi.fn(), handleDelete: vi.fn() },
 		statusesManager: new StatusesManager([], [], () => {}),
 		expandedModuleFolders: new Set<string>(),
+		expandedInboxSources: new Set<string>(),
 		persistDebounced: vi.fn(),
 		saveData,
 	});

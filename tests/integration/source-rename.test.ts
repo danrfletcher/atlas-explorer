@@ -187,6 +187,7 @@ describe("Rename source: order, atomicity, remap, swap and the fence", () => {
 			unitIndex,
 			viewsManager,
 			expandedModuleFolders: new Set(["Sources/whoop/Plans", "Mod/Inner", "Sources/whoopee/x"]),
+			expandedInboxSources: new Set<string>(),
 			statusesManager: { getStatusSets: () => [], getColorPalette: () => ({}) },
 			saveData: vi.fn(async (data: Record<string, unknown>) => void saves.push({ data: JSON.parse(JSON.stringify(data)), logLength: log.length })),
 			persistDebounced: Object.assign(vi.fn(), { cancel: vi.fn(), run: vi.fn() }),

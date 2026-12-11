@@ -847,6 +847,7 @@ describe("PR-1.F2 — R1: the real settings-tab onChange drives refreshExplorerV
 			viewsManager: { getViews: () => [], getActiveViewId: () => "default" },
 			statusesManager: { getStatusSets: () => [], getColorPalette: () => [] },
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: vi.fn(async (_data: unknown) => {
 				order.push("saveData");
 			}),

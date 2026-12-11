@@ -2,12 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Platform } from "obsidian";
 import { AtlasExplorerView } from "../../src/explorer-view";
 import { makeSectionHarness, SectionHarness } from "../explorer-header-fixtures";
+import { sectionEl, sectionTitles, sourceRowEl } from "../sources-explorer-fixture";
 import type { TephraSource } from "../../src/tephra-client";
 import type { TephraCallResult } from "../../src/tephra-client";
 
-// PR-4 (G1, E5, E12): the real `AtlasExplorerView.render()` with the Tephra toggle on and a stand-in connection.
-// The harness stubs only the bucket rows, the toolbar and the unit lookups; the sections, their headers, the
-// per-section windows and the sticky wiring are the shipped code.
+// PR-4 (G1, E5, E12), Atlas-28 (G2, G4, G8): the real `AtlasExplorerView.render()` with the Tephra toggle on and a
+// stand-in connection. The harness stubs only the bucket rows, the toolbar and the unit lookups; the one Inbox section,
+// its root source rows (the vault's among them), the single virtual window and the fold wiring are the shipped code.
+// The stand-in plugin keeps the fold state as `AtlasPlugin` keeps `expandedInboxSources`, with every source unfolded
+// to start with unless a test says otherwise.
 
 const entry = (name: string, kind: "folder" | "markdown") => ({ id: name, name, rel_path: name, kind, size: 1, mtime: 1 });
 
@@ -18,9 +21,20 @@ interface Fake {
 	state: "online" | "offline";
 }
 
-function plug(h: SectionHarness, fake: Fake): void {
+const VAULT = "Vault";
+
+/** `folded` lists the fold keys that start folded. Returns the fold state and the writes made to it. */
+function plug(h: SectionHarness, fake: Fake, folded: string[] = []): { folded: Set<string>; writes: Array<[string, boolean]> } {
 	const plugin = (h.explorer as unknown as { plugin: Record<string, unknown> }).plugin;
 	plugin.settings = { tephraEnabled: true };
+	(plugin.app as { vault: Record<string, unknown> }).vault.getName = () => VAULT;
+	const fold = { folded: new Set(folded), writes: [] as Array<[string, boolean]> };
+	plugin.isInboxSourceExpanded = (key: string) => !fold.folded.has(key);
+	plugin.setInboxSourceExpanded = (key: string, expanded: boolean) => {
+		fold.writes.push([key, expanded]);
+		if (expanded) fold.folded.delete(key);
+		else fold.folded.add(key);
+	};
 	plugin.tephraConnection = {
 		getSnapshot: () => ({ state: fake.state, checked: true, sources: fake.state === "online" ? fake.sources : [] }),
 		call: async (method: string, params: unknown): Promise<TephraCallResult> => {
@@ -35,15 +49,20 @@ function plug(h: SectionHarness, fake: Fake): void {
 	const vm = (plugin.viewsManager as { getInboxUnits: (units: unknown[]) => unknown[] });
 	const vaultUnits = h.state.units;
 	vm.getInboxUnits = (units) => (units === vaultUnits ? vaultUnits : units);
+	return fold;
 }
 
 const listing = (...entries: ReturnType<typeof entry>[]) => ({ source: "x", folder: "", recursive: false, offline: false, needs_rescan: false, entries });
-const titles = (h: SectionHarness) => [...h.panel().querySelectorAll(".atlas-inbox > .atlas-section-header .atlas-section-title")].map((el) => el.textContent);
+const titles = sectionTitles;
+/** Every root source row of the Inbox, vault included, top to bottom. */
+const rootNames = (h: SectionHarness) => [...h.panel().querySelectorAll(".atlas-row-inbox-source > .atlas-row-text")].map((el) => el.textContent);
 /** A click re-renders with an unawaited `void this.render()`; let it finish before reading the DOM. */
 const settle = async (h: SectionHarness) => {
 	await (h.explorer as unknown as { awaitRenderSettled: () => Promise<void> }).awaitRenderSettled();
 };
-const rowsOf = (section: Element) => [...section.querySelectorAll(".atlas-inbox-spacer .atlas-row")].map((el) => el.textContent ?? "");
+/** The unit rows drawn under one root row (`null`: the vault's), as their text. */
+const rowsOf = (h: SectionHarness, name: string | null) => sectionEl(h, name).rows.map((el) => el.textContent ?? "");
+const allRows = (h: SectionHarness) => [...h.panel().querySelectorAll(".atlas-inbox-spacer .atlas-row")].map((el) => el.textContent ?? "");
 
 let h: SectionHarness | null = null;
 afterEach(() => {
@@ -53,8 +72,8 @@ afterEach(() => {
 	Platform.isMobile = false;
 });
 
-describe("Inbox sections per Tephra source (G1)", () => {
-	it("toggle on: the vault's Inbox first, then one `[name]` section per source in A-Z order, rows from unit.list", async () => {
+describe("Inbox root source rows (G1, Atlas-28 G2/G4)", () => {
+	it("toggle on: one Inbox section whose root rows are the vault and the sources, A-Z, rows from unit.list", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 4 });
 		const fake: Fake = {
 			state: "online",
@@ -70,52 +89,61 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		await h.render();
 
 		expect(titles(h)).toEqual(["Inbox", "[alpha]", "[tephra]"]);
-		const sections = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox")];
-		expect(sections[0].classList.contains("atlas-inbox-source")).toBe(false);
-		expect(rowsOf(sections[0])).toHaveLength(4);
-		expect(rowsOf(sections[1])).toEqual([]);
-		expect(rowsOf(sections[2]).join("|")).toContain("README.md");
-		expect(rowsOf(sections[2]).join("|")).toContain("crates");
+		expect(rootNames(h)).toEqual(["alpha", "tephra", VAULT]);
+		expect(h.panel().querySelectorAll(".atlas-inbox")).toHaveLength(1);
+		expect(h.panel().querySelector(".atlas-inbox-source")).toBeNull();
+		expect(rowsOf(h, null)).toHaveLength(4);
+		expect(rowsOf(h, "alpha")).toEqual([]);
+		expect(rowsOf(h, "tephra").join("|")).toContain("README.md");
+		expect(rowsOf(h, "tephra").join("|")).toContain("crates");
 		// one `unit.list` per listed source, none for the vault ("notes")
 		expect(fake.calls.map((c) => (c.params as { source: string }).source).sort()).toEqual(["alpha", "tephra"]);
 		expect(fake.calls.every((c) => c.method === "unit.list")).toBe(true);
 	});
 
-	it("the source header has the count, no This view/Global toggle, and its own '+'", async () => {
+	it("the Inbox header counts the root rows and keeps the This view/Global toggle; a source row has its own count and no toggle", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 2 });
 		plug(h, { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown"), entry("b.md", "markdown")) } });
 		await h.render();
-		const [vault, source] = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox")];
-		expect(vault.querySelector(".atlas-inbox-mode-btn")).not.toBeNull();
+		const header = h.inboxHeader();
+		expect(header.querySelector(".atlas-inbox-mode-btn")).not.toBeNull();
+		expect(header.querySelector(".atlas-count-badge")?.textContent).toBe("2"); // the vault and tephra
+		const source = sourceRowEl(h, "tephra")!;
 		expect(source.querySelector(".atlas-inbox-mode-btn")).toBeNull();
 		expect(source.querySelector(".atlas-count-badge")?.textContent).toBe("2");
-		expect(source.dataset.source).toBe("tephra");
+		expect(source.dataset.sourceKey).toBe("source:tephra");
 	});
 
-	it("collapsing one section leaves the others open, and the state is not persisted anywhere", async () => {
+	it("clicking a source row folds it and a second click unfolds it; the others stay as they were and the state goes to the plugin store", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 2 });
-		plug(h, { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown")) } });
+		const fold = plug(h, { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown")) } });
 		await h.render();
-		const sourceChevron = h.panel().querySelector<HTMLElement>(".atlas-inbox-source > .atlas-section-header > .atlas-chevron")!;
-		sourceChevron.click();
-		const [vault, source] = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox")];
-		expect(source.classList.contains("is-collapsed")).toBe(true);
-		expect(vault.classList.contains("is-collapsed")).toBe(false);
-		// a re-render (a change anywhere) keeps the collapse
+		expect(rowsOf(h, "tephra")).toHaveLength(1);
+		sourceRowEl(h, "tephra")!.click();
+		await settle(h);
+		expect(fold.writes).toEqual([["tephra", false]]);
+		expect(sourceRowEl(h, "tephra")!.getAttribute("aria-expanded")).toBe("false");
+		expect(rowsOf(h, "tephra")).toEqual([]);
+		expect(rowsOf(h, null)).toHaveLength(2);
+		// a re-render (a change anywhere) keeps the fold
 		await h.render();
-		expect(h.panel().querySelector(".atlas-inbox-source")!.classList.contains("is-collapsed")).toBe(true);
+		expect(rowsOf(h, "tephra")).toEqual([]);
+		sourceRowEl(h, "tephra")!.click();
+		await settle(h);
+		expect(fold.writes).toEqual([["tephra", false], ["tephra", true]]);
+		expect(rowsOf(h, "tephra")).toHaveLength(1);
 	});
 
-	it("E5: a source Tephra lists as missing keeps its header, says so, and has no rows and no unit.list call", async () => {
+	it("E5: a source Tephra lists as missing keeps its row, says so, and has no rows and no unit.list call", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		const fake: Fake = { state: "online", calls: [], sources: [{ name: "gone", path: "/gone", status: "missing" }], listings: { gone: listing(entry("old.md", "markdown")) } };
 		plug(h, fake);
 		await h.render();
-		const source = h.panel().querySelector<HTMLElement>(".atlas-inbox-source")!;
-		expect(source.querySelector(".atlas-section-title")?.textContent).toBe("[gone]");
+		const source = sourceRowEl(h, "gone")!;
+		expect(source.querySelector(".atlas-row-text")?.textContent).toBe("gone");
 		expect(source.textContent).toContain("(missing)");
-		expect(source.querySelector(".atlas-section-header")!.classList.contains("is-missing")).toBe(true);
-		expect(rowsOf(source)).toEqual([]);
+		expect(source.classList.contains("is-missing")).toBe(true);
+		expect(rowsOf(h, "gone")).toEqual([]);
 		expect(fake.calls).toEqual([]);
 	});
 
@@ -123,55 +151,57 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		plug(h, { state: "online", calls: [], sources: [{ name: "x", path: "/x", status: "online" }], listings: { x: { entries: [], offline: true } } });
 		await h.render();
-		const source = h.panel().querySelector<HTMLElement>(".atlas-inbox-source")!;
-		expect(source.textContent).toContain("(missing)");
-		expect(rowsOf(source)).toEqual([]);
+		expect(sourceRowEl(h, "x")!.textContent).toContain("(missing)");
+		expect(rowsOf(h, "x")).toEqual([]);
 	});
 
-	it("Tephra not running and no source known yet: just the vault's Inbox, nothing marked missing (PR-9's offline sections need a source name to draw)", async () => {
+	it("Tephra not running and no source known yet: just the vault's root row, nothing marked missing", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 2 });
 		plug(h, { state: "offline", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: {} });
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox"]);
+		expect(rootNames(h)).toEqual([VAULT]);
 		expect(h.panel().textContent).not.toContain("(missing)");
 	});
 
-	it("a unit.list that fails gives the source an empty section, not an error or a missing mark", async () => {
+	it("a unit.list that fails gives the source an empty row, not an error or a missing mark", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		plug(h, { state: "online", calls: [], sources: [{ name: "broken", path: "/b", status: "online" }], listings: {} });
 		await h.render();
-		const source = h.panel().querySelector<HTMLElement>(".atlas-inbox-source")!;
-		expect(rowsOf(source)).toEqual([]);
-		expect(source.textContent).not.toContain("(missing)");
+		expect(rowsOf(h, "broken")).toEqual([]);
+		expect(sourceRowEl(h, "broken")!.textContent).not.toContain("(missing)");
 	});
 
-	it("the vault source name `notes` never gets a section, and a source called `..` is ignored", async () => {
+	it("the vault source name `notes` (any case) never gets a row of its own, and a source called `..` is ignored (E4)", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
-		plug(h, { state: "online", calls: [], sources: [{ name: "notes", path: "/v", status: "online" }, { name: "..", path: "/x", status: "online" }], listings: {} });
+		const fake: Fake = { state: "online", calls: [], sources: [{ name: "notes", path: "/v", status: "online" }, { name: "Notes", path: "/v2", status: "online" }, { name: "..", path: "/x", status: "online" }], listings: {} };
+		plug(h, fake);
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox"]);
+		expect(rootNames(h)).toEqual([VAULT]);
+		expect(fake.calls).toEqual([]);
 	});
 
-	it("mobile: Tephra is never asked, the Inbox is the plain one", async () => {
+	it("mobile: Tephra is never asked, the Inbox is the plain one with no source rows (G1)", async () => {
 		Platform.isMobile = true;
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		const fake: Fake = { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown")) } };
 		plug(h, fake);
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox"]);
+		expect(rootNames(h)).toEqual([]);
 		expect(fake.calls).toEqual([]);
 	});
 
-	it("E12: every section draws only its own window; a long source does not render all its rows", async () => {
+	it("E12: the one list draws only its own window; a long source does not render all its rows", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		const many = Array.from({ length: 500 }, (_, i) => entry(`f${String(i).padStart(3, "0")}.md`, "markdown"));
 		plug(h, { state: "online", calls: [], sources: [{ name: "big", path: "/b", status: "online" }], listings: { big: listing(...many) } });
 		await h.render();
-		const source = h.panel().querySelector<HTMLElement>(".atlas-inbox-source")!;
-		const drawn = rowsOf(source).length;
+		const drawn = allRows(h).length;
 		expect(drawn).toBeGreaterThan(0);
 		expect(drawn).toBeLessThan(100);
-		expect(source.querySelector(".atlas-count-badge")?.textContent).toBe("500");
+		expect(sourceRowEl(h, "big")!.querySelector(".atlas-count-badge")?.textContent).toBe("500");
 	});
 
 	it("a render keeps nothing between calls: a changed listing shows at the next render", async () => {
@@ -179,20 +209,23 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		const fake: Fake = { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown")) } };
 		plug(h, fake);
 		await h.render();
-		expect(h.panel().querySelector(".atlas-inbox-source .atlas-count-badge")?.textContent).toBe("1");
+		expect(sourceRowEl(h, "tephra")!.querySelector(".atlas-count-badge")?.textContent).toBe("1");
 		fake.listings.tephra = listing(entry("a.md", "markdown"), entry("b.md", "markdown"));
 		await h.render();
-		expect(h.panel().querySelector(".atlas-inbox-source .atlas-count-badge")?.textContent).toBe("2");
+		expect(sourceRowEl(h, "tephra")!.querySelector(".atlas-count-badge")?.textContent).toBe("2");
 		expect(fake.calls).toHaveLength(2);
 	});
 
-	it("with the toggle on but no sources the Inbox is byte-identical to the toggle-off one", async () => {
+	it("with the toggle on but no sources the Inbox is the vault's one root row over the same units the toggle-off Inbox lists", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 5 });
 		await h.render();
-		const off = h.panel().innerHTML;
+		const off = allRows(h);
+		expect(rootNames(h)).toEqual([]);
 		plug(h, { state: "online", calls: [], sources: [], listings: {} });
 		await h.render();
-		expect(h.panel().innerHTML).toBe(off);
+		expect(rootNames(h)).toEqual([VAULT]);
+		expect(h.inboxHeader().querySelector(".atlas-count-badge")?.textContent).toBe("1");
+		expect(rowsOf(h, null)).toEqual(off);
 	});
 
 	it("F1/G16: with the toggle off Tephra is never called, even with a connection present", async () => {
@@ -204,20 +237,12 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		const snapshotSpy = vi.spyOn(plugin.tephraConnection, "getSnapshot");
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox"]);
+		expect(rootNames(h)).toEqual([]);
 		expect(fake.calls).toEqual([]);
 		expect(snapshotSpy).not.toHaveBeenCalled();
 	});
 
-	it("a source's title click lands on its stuck position (scrolls), like the Inbox's", async () => {
-		h = makeSectionHarness({ bucketRows: 60, inboxRows: 25 }); // long enough that the target is not the top
-		plug(h, { state: "online", calls: [], sources: [{ name: "tephra", path: "/t", status: "online" }], listings: { tephra: listing(entry("a.md", "markdown")) } });
-		await h.render();
-		h.panel().querySelector<HTMLElement>(".atlas-inbox-source .atlas-section-title")!.click();
-		expect(h.scrollCalls).toHaveLength(1);
-		expect(h.scrollCalls[0].top).toBeGreaterThan(0);
-	});
-
-	it("two sections with a README.md each: both rows show, with separate selection keys by full vault path", async () => {
+	it("two sources with a README.md each: both rows show, with separate selection keys by full vault path", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
 		plug(h, {
 			state: "online",
@@ -226,11 +251,11 @@ describe("Inbox sections per Tephra source (G1)", () => {
 			listings: { tephra: listing(entry("README.md", "markdown")), docs: listing(entry("README.md", "markdown")) },
 		});
 		await h.render();
-		const keys = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox-source .atlas-row")].map((el) => el.dataset.selectKey);
+		const keys = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox .atlas-row-unit")].map((el) => el.dataset.selectKey);
 		expect(keys.sort()).toEqual(["file:Sources/docs/README.md", "file:Sources/tephra/README.md"]);
 	});
 
-	it("shift-click selects a range inside one section and never crosses into another", async () => {
+	it("shift-click selects a range inside one source and never crosses into another", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
 		plug(h, {
 			state: "online",
@@ -250,14 +275,14 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		await settle(h);
 		const selected = () => [...h.panel().querySelectorAll<HTMLElement>(".atlas-row.is-selected")].map((el) => el.dataset.selectKey).sort();
 		expect(selected()).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md", "file:Sources/a/a3.md"]);
-		// a shift-click in the other section, anchor still in `a`: the range stays in `a` (anchor to the edge facing `b`)
+		// a shift-click in the other source, anchor still in `a`: the range stays in `a` (anchor to the edge facing `b`)
 		click(row("Sources/b/b2.md"), true);
 		await settle(h);
 		expect(selected()).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md", "file:Sources/a/a3.md"]);
 		expect(selected().some((key) => key.startsWith("file:Sources/b/"))).toBe(false);
 	});
 
-	it("shift-click from a source section back toward the vault section selects only the source's rows above the anchor", async () => {
+	it("shift-click from a source's rows back toward the vault's selects only the source's rows above the anchor", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 3 });
 		plug(h, {
 			state: "online",
@@ -276,7 +301,7 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		expect(selected).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md"]);
 	});
 
-	it("overlapping renders: a superseded render draws no section and the later one wins", async () => {
+	it("overlapping renders: a superseded render draws no Inbox and the later one wins", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		const fake: Fake = { state: "online", calls: [], sources: [{ name: "slow", path: "/s", status: "online" }], listings: { slow: listing(entry("old.md", "markdown")) } };
 		plug(h, fake);
@@ -304,12 +329,11 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		await h.render(); // supersedes the first one, which is still waiting on Tephra
 		release();
 		await firstRender;
-		// only the second render drew sections (the vault's and `slow`); the superseded one drew none
-		expect(drawn).toHaveBeenCalledTimes(2);
-		const sections = h.panel().querySelectorAll(".atlas-inbox-source");
-		expect(sections).toHaveLength(1);
-		expect(sections[0].textContent).toContain("new.md");
-		expect(sections[0].textContent).not.toContain("old.md");
+		// only the second render drew the Inbox; the superseded one never got that far
+		expect(drawn).toHaveBeenCalledTimes(1);
+		expect(h.panel().querySelectorAll(".atlas-inbox")).toHaveLength(1);
+		expect(rowsOf(h, "slow").join("|")).toContain("new.md");
+		expect(rowsOf(h, "slow").join("|")).not.toContain("old.md");
 	});
 
 	it("a source appearing in Tephra's list shows on the next render without a reload, keeping the scroll position", async () => {
@@ -333,7 +357,7 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		fake.sources[0].status = "online";
 		await h.render();
 		expect(h.panel().textContent).not.toContain("(missing)");
-		expect(rowsOf(h.panel().querySelector(".atlas-inbox-source")!)).toHaveLength(1);
+		expect(rowsOf(h, "x")).toHaveLength(1);
 	});
 
 	// E12. The spec's "a scroll frame stays under 16 ms" is checked as the work a frame does, not as wall-clock
@@ -352,38 +376,37 @@ describe("Inbox sections per Tephra source (G1)", () => {
 		plug(h, { state: "online", calls: [], sources: [{ name: "big", path: "/b", status: "online" }], listings: { big: listing(...many) } });
 		const built = vi.spyOn(AtlasExplorerView.prototype as unknown as { renderInboxRow: (...args: unknown[]) => HTMLElement }, "renderInboxRow");
 		await h.render();
-		const source = h.panel().querySelector<HTMLElement>(".atlas-inbox-source")!;
 		// The harness clamps a scroll to its first list's length, so write the position the way a browser would.
 		const scrollBody = h.body() as HTMLElement & { _scrollTop?: number };
 		const scrollTo = (top: number) => {
 			scrollBody._scrollTop = top;
 			scrollBody.dispatchEvent(new Event("scroll"));
 		};
-		const maxScroll = total * 28 - 300; // the harness measures only the first list, so the end is computed here
+		const maxScroll = (total + 2) * 28 - 300; // the root rows (the vault's and the source's), then the units
 		const perFrame: number[] = [];
 		let mostDrawn = 0;
 		for (let top = 0; top <= maxScroll; top += 97) {
 			const before = built.mock.calls.length;
 			scrollTo(top);
 			perFrame.push(built.mock.calls.length - before);
-			mostDrawn = Math.max(mostDrawn, rowsOf(source).length);
+			mostDrawn = Math.max(mostDrawn, allRows(h).length);
 		}
 		scrollTo(maxScroll);
-		return { source, perFrame, mostDrawn, scrollTo, maxScroll };
+		return { perFrame, mostDrawn, scrollTo, maxScroll };
 	}
 
 	it("E12: scrolling an 800-item source builds at most one window of rows per frame and never draws more than a window", async () => {
-		const { source, perFrame, mostDrawn } = await scrollSource(800);
+		const { perFrame, mostDrawn } = await scrollSource(800);
 		expect(perFrame.length).toBeGreaterThan(50);
 		expect(Math.max(...perFrame)).toBeLessThanOrEqual(WINDOW_ROWS);
 		expect(mostDrawn).toBeLessThanOrEqual(WINDOW_ROWS);
 		// the last rows are reached with no gap at the end
-		expect(rowsOf(source).join("|")).toContain("item-0799.md");
+		expect(allRows(h!).join("|")).toContain("item-0799.md");
 	}, SLOW_FRAME_TEST_MS);
 
 	it("E12: a frame's work does not grow with the source - 800 items cost each frame what 80 do", async () => {
 		const small = await scrollSource(80);
-		h.teardown();
+		h!.teardown();
 		const large = await scrollSource(800);
 		expect(Math.max(...large.perFrame)).toBeLessThanOrEqual(Math.max(...small.perFrame));
 		expect(large.mostDrawn).toBeLessThanOrEqual(small.mostDrawn);
@@ -401,9 +424,9 @@ describe("Inbox sections per Tephra source (G1)", () => {
 	}, SLOW_FRAME_TEST_MS);
 });
 
-// PR-9 (G13/E1): Tephra isn't answering. The sections stay, headed "(Tephra offline)", with the last list the
+// PR-9 (G13/E1): Tephra isn't answering. The source rows stay, marked "(Tephra offline)", with the last list the
 // connection kept in memory; nothing is marked missing and nothing is asked of Tephra.
-describe("Inbox sections while Tephra is offline (G13/E1)", () => {
+describe("Inbox source rows while Tephra is offline (G13/E1)", () => {
 	/** `plug`, plus the in-memory lists the real connection keeps (`rememberUnits` and friends). */
 	function plugRemembering(harness: SectionHarness, fake: Fake, links: Record<string, string> = {}) {
 		plug(harness, fake);
@@ -428,7 +451,7 @@ describe("Inbox sections while Tephra is offline (G13/E1)", () => {
 		{ name: "whoop", path: "/w", status: "online" },
 	];
 
-	it("online then offline: each source keeps its header and its last rows, marked '(Tephra offline)', no unit.list call", async () => {
+	it("online then offline: each source keeps its row and its last units, marked '(Tephra offline)', no unit.list call", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 2 });
 		const fake: Fake = { state: "online", calls: [], sources, listings: { tephra: listing(entry("README.md", "markdown")), whoop: listing(entry("sleep.csv", "markdown")) } };
 		plugRemembering(h, fake);
@@ -440,17 +463,17 @@ describe("Inbox sections while Tephra is offline (G13/E1)", () => {
 		fake.calls.length = 0;
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
-		const [vault, tephra, whoop] = [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox")];
-		expect(vault.textContent).not.toContain("(Tephra offline)");
-		expect(rowsOf(vault)).toHaveLength(2);
-		for (const section of [tephra, whoop]) {
-			expect(section.textContent).toContain("(Tephra offline)");
-			expect(section.textContent).not.toContain("(missing)");
-			expect(section.querySelector(".atlas-section-header")!.classList.contains("is-tephra-offline")).toBe(true);
-			expect(section.querySelector(".atlas-section-header")!.classList.contains("is-missing")).toBe(false);
+		expect(sectionEl(h, null).textContent).not.toContain("(Tephra offline)");
+		expect(rowsOf(h, null)).toHaveLength(2);
+		for (const name of ["tephra", "whoop"]) {
+			const row = sourceRowEl(h, name)!;
+			expect(row.textContent).toContain("(Tephra offline)");
+			expect(row.textContent).not.toContain("(missing)");
+			expect(row.classList.contains("is-tephra-offline")).toBe(true);
+			expect(row.classList.contains("is-missing")).toBe(false);
 		}
-		expect(rowsOf(tephra).join("|")).toContain("README.md");
-		expect(rowsOf(whoop).join("|")).toContain("sleep.csv");
+		expect(rowsOf(h, "tephra").join("|")).toContain("README.md");
+		expect(rowsOf(h, "whoop").join("|")).toContain("sleep.csv");
 		expect(fake.calls).toEqual([]);
 	});
 
@@ -466,19 +489,18 @@ describe("Inbox sections while Tephra is offline (G13/E1)", () => {
 		fake.listings.tephra = listing(entry("NEW.md", "markdown"));
 		await h.render();
 		expect(h.panel().textContent).not.toContain("(Tephra offline)");
-		const tephra = h.panel().querySelector<HTMLElement>('.atlas-inbox[data-source="tephra"]')!;
-		expect(rowsOf(tephra).join("|")).toContain("NEW.md");
-		expect(rowsOf(tephra).join("|")).not.toContain("README.md");
+		expect(rowsOf(h, "tephra").join("|")).toContain("NEW.md");
+		expect(rowsOf(h, "tephra").join("|")).not.toContain("README.md");
 	});
 
-	it("started with Tephra down: sections come from the Sources/ links Atlas made earlier, header only", async () => {
+	it("started with Tephra down: source rows come from the Sources/ links Atlas made earlier, row only", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 1 });
 		plugRemembering(h, { state: "offline", calls: [], sources: [], listings: {} }, { whoop: "/vault/Sources/whoop", tephra: "/vault/Sources/tephra" });
 		await h.render();
 		expect(titles(h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
-		for (const section of [...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox-source")]) {
-			expect(section.textContent).toContain("(Tephra offline)");
-			expect(rowsOf(section)).toEqual([]);
+		for (const name of ["tephra", "whoop"]) {
+			expect(sourceRowEl(h, name)!.textContent).toContain("(Tephra offline)");
+			expect(rowsOf(h, name)).toEqual([]);
 		}
 	});
 

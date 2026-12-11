@@ -129,6 +129,7 @@ describe("G2 hide/unhide: AtlasData serialisation", () => {
 			viewsManager: new ViewsManager(app, [], "default", () => {}),
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (d: Record<string, unknown>) => void saved.push(d),
 		});
 		return { plugin, saved };

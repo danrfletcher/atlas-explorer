@@ -145,6 +145,7 @@ describe("autoPromotion: serialization through persistNow and loadFromData", () 
 			viewsManager: new ViewsManager(app, [], "default", () => {}),
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => {
 				saved.push(data);
 			},

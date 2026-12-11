@@ -77,11 +77,41 @@ describe("remapSourceStores: every store, one row each", () => {
 
 	it("a store with nothing under the source is absent from the result", () => {
 		const out = remapSourceStores(
-			stores({ noAutoPromoteFolders: ["Projects"], expandedModuleFolders: ["Mod"], sourceSettings: { tephra: { showInSearch: false } }, excludes: { tephra: ["Sources/tephra/"] } }),
+			stores({ noAutoPromoteFolders: ["Projects"], expandedModuleFolders: ["Mod"], expandedInboxSources: ["notes", "tephra"], sourceSettings: { tephra: { showInSearch: false } }, excludes: { tephra: ["Sources/tephra/"] } }),
 			"whoop",
 			"gym"
 		);
 		expect(out).toEqual({ changed: false });
+	});
+
+	// Atlas-28 (G4): the Inbox fold keys are source names, so a rename moves the name itself, not a path prefix.
+	it("expandedInboxSources: the renamed source's fold key moves in place; `notes` and other names stay", () => {
+		const out = remapSourceStores(stores({ expandedInboxSources: ["notes", "whoop", "tephra"] }), "whoop", "gym");
+		expect(out.expandedInboxSources).toEqual(["notes", "gym", "tephra"]);
+		expect(out.changed).toBe(true);
+	});
+
+	it("expandedInboxSources: a name that only starts like the old one is not touched, and the match is exact", () => {
+		const out = remapSourceStores(stores({ expandedInboxSources: ["whoopee", "Whoop", "notes"] }), "whoop", "gym");
+		expect(out).toEqual({ changed: false });
+	});
+
+	it("expandedInboxSources: no duplicate when the new name already has a key", () => {
+		const out = remapSourceStores(stores({ expandedInboxSources: ["gym", "whoop", "notes"] }), "whoop", "gym");
+		expect(out.expandedInboxSources).toEqual(["gym", "notes"]);
+	});
+
+	it("expandedInboxSources: absent from the result when it holds nothing of the old name, and an input without the store is fine", () => {
+		expect(remapSourceStores(stores({ expandedInboxSources: ["notes"] }), "whoop", "gym")).toEqual({ changed: false });
+		expect(remapSourceStores(stores(), "whoop", "gym")).toEqual({ changed: false });
+		expect(remapSourceStores(stores({ expandedInboxSources: ["whoop"] }), "whoop", "whoop")).toEqual({ changed: false });
+	});
+
+	it("expandedInboxSources: the rename is the only thing that changed, so `changed` is true on that alone and the input is never mutated", () => {
+		const input = ["whoop"];
+		const out = remapSourceStores(stores({ expandedInboxSources: input }), "whoop", "gym");
+		expect(out).toEqual({ expandedInboxSources: ["gym"], changed: true });
+		expect(input).toEqual(["whoop"]);
 	});
 });
 

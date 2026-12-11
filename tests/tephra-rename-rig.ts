@@ -173,6 +173,7 @@ export async function makeRenameRig(options: RenameRigOptions = {}): Promise<Ren
 		folderLiveRefresh: new FolderLiveRefresh(() => {}),
 		persistDebounced: Object.assign(() => {}, { cancel: () => {}, run: () => {} }),
 		expandedModuleFolders: new Set<string>(),
+		expandedInboxSources: new Set<string>(),
 		sourceDeleteClassifier: new SourceDeleteClassifier({ getLinkTargets: () => [], targetExists: () => true }),
 		graduation: options.realGraduation ? graduation : { handleRename: () => {}, handleDelete: () => {}, handleModify: () => {} },
 		tephraRenames: forwarder,

@@ -5,8 +5,8 @@ import { isInSourcesFolder, isSameOrUnder, sourceLinkPath, SOURCES_FOLDER } from
 import { parseRemoteEntry, type RemoteEntry, type RemoteSourceInfo } from "./remote-model";
 import { Unit, unitRefKey, unitToRef } from "./types";
 
-/** G1: the Inbox is one section per Tephra source. The vault's section is the existing Inbox; every other
- * source gets its own, headed `[name]`. */
+/** The vault's group of units in the Inbox. With Tephra on it is one root source row among the others (its fold key is
+ * `notes`, its label the vault's name); with Tephra off it is the Inbox's whole flat list. */
 export const VAULT_SECTION_KEY = "inbox";
 
 export interface InboxSection {
@@ -15,6 +15,11 @@ export interface InboxSection {
 	kind: "vault" | "source";
 	/** The Tephra source name; `null` for the vault section. */
 	name: string | null;
+	/** What the source's root row says: the vault's name for the vault, `source.name` for a Tephra source. */
+	displayName: string;
+	/** What the persisted fold state (`expandedInboxSources`) is keyed by: `notes` for the vault (Tephra's own name for
+	 * it, never the vault's display name, which can change), `source.name` for a Tephra source. */
+	foldKey: string;
 	/** Tephra reports the source's folder gone (E5). The header says so and the section has no rows. */
 	missing: boolean;
 	/** PR-9 (G13/E1): Tephra isn't answering, so this source's list is the last one held in memory. The header says
@@ -38,6 +43,8 @@ export interface GroupInboxSectionsInput {
 	/** PR-9 (G13/E1): Tephra isn't answering. Every source section is then `offline` (never `missing`: a folder
 	 * can't be told gone without asking Tephra) and keeps the units it is given. Ignored while `enabled` is false. */
 	offline?: boolean;
+	/** What the vault's root row is called: `app.vault.getName()`. Defaults to `notes`, Tephra's name for the vault. */
+	vaultDisplayName?: string;
 	/** Every unit the explorer knows: the vault's (index) plus what `unit.list` returned for each source. */
 	units: Unit[];
 	/** PR-12 (G6): the promoted sources' roots (a folder made its own source). Defaults to the roots the plugin
@@ -76,20 +83,23 @@ export function owningSourceName(path: string, sourceNames: readonly string[], p
 }
 
 /**
- * The ordered Inbox sections (G1). Pure: it reads nothing from the vault, Tephra or the DOM.
+ * The Inbox's groups of units, in the order their root rows show (G1, G3). Pure: it reads nothing from the vault,
+ * Tephra or the DOM.
  *
  * Off: one vault section with every unit (a real user folder called `Sources` is an ordinary module then).
- * On: the vault section first, holding every unit not under `Sources/`, then one section per Tephra source
- * A–Z (case-insensitive), each holding the units under its own `Sources/<name>/…`. The source Tephra calls
- * `notes` is the vault itself and gets no section of its own. A source whose folder is gone is `missing` and
- * holds no rows; its data (placed refs, added items) is untouched elsewhere. A unit under `Sources/` that no
- * listed source owns appears in no section. With `offline` every source section is `offline` instead (rows kept, no
- * `missing`: PR-9). A unit whose ref is seen twice keeps its first occurrence, so
- * the caller puts the `unit.list` units ahead of the index's.
+ * On: one section per root source row, the vault (labelled `vaultDisplayName`, holding every unit not under
+ * `Sources/`) and every Tephra source (holding the units under its own `Sources/<name>/…`), sorted A–Z by label,
+ * case-insensitive, raw labels breaking a tie, and the vault first when a source has exactly the vault's label.
+ * The order never depends on the Inbox sort mode. The source Tephra calls `notes` (any case) is the vault itself and
+ * gets no section of its own. A source whose folder is gone is `missing` and holds no rows; its data (placed refs,
+ * added items) is untouched elsewhere. A unit under `Sources/` that no listed source owns appears in no section.
+ * With `offline` every source section is `offline` instead (rows kept, no `missing`: PR-9). A unit whose ref is seen
+ * twice keeps its first occurrence, so the caller puts the `unit.list` units ahead of the index's.
  */
 export function groupInboxSections(input: GroupInboxSectionsInput): InboxSection[] {
 	const seen = new Set<string>();
 	const promoted = input.promoted ?? getPromotedRoots();
+	const vaultDisplayName = input.vaultDisplayName ?? TEPHRA_VAULT_SOURCE_NAME;
 	const units = input.units.filter((unit) => {
 		// A promoted folder is the root of its own source: hidden in its parent's section, and not a row of its own
 		// either (its section's rows are what is inside it).
@@ -99,25 +109,36 @@ export function groupInboxSections(input: GroupInboxSectionsInput): InboxSection
 		seen.add(key);
 		return true;
 	});
-	if (!input.enabled) return [{ key: VAULT_SECTION_KEY, kind: "vault", name: null, missing: false, offline: false, units }];
+	const vaultSection = (vaultUnits: Unit[]): InboxSection => ({
+		key: VAULT_SECTION_KEY,
+		kind: "vault",
+		name: null,
+		displayName: vaultDisplayName,
+		foldKey: TEPHRA_VAULT_SOURCE_NAME,
+		missing: false,
+		offline: false,
+		units: vaultUnits,
+	});
+	if (!input.enabled) return [vaultSection(units)];
 
 	const seenNames = new Set<string>();
-	const sources = input.sources
-		.filter((source) => {
-			if (source.name === TEPHRA_VAULT_SOURCE_NAME || !isUsableSourceName(source.name) || seenNames.has(source.name)) return false;
-			seenNames.add(source.name);
-			return true;
-		})
-		.sort((a, b) => compareSourceNames(a.name, b.name));
+	const sources = input.sources.filter((source) => {
+		// `notes` is the vault, whatever its case (the same comparison `link-suggest` and `source-actions` make).
+		if (source.name.toLowerCase() === TEPHRA_VAULT_SOURCE_NAME || !isUsableSourceName(source.name) || seenNames.has(source.name)) return false;
+		seenNames.add(source.name);
+		return true;
+	});
 	const names = sources.map((source) => source.name);
 
 	const sections: InboxSection[] = [
-		{ key: VAULT_SECTION_KEY, kind: "vault", name: null, missing: false, offline: false, units: units.filter((unit) => !isInSourcesFolder(unit.path) && !promoted.some((root) => isSameOrUnder(unit.path, root.vaultPath))) },
+		vaultSection(units.filter((unit) => !isInSourcesFolder(unit.path) && !promoted.some((root) => isSameOrUnder(unit.path, root.vaultPath)))),
 		...sources.map(
 			(source): InboxSection => ({
 				key: sourceSectionKey(source.name),
 				kind: "source",
 				name: source.name,
+				displayName: source.name,
+				foldKey: source.name,
 				missing: input.offline !== true && source.status === "missing",
 				offline: input.offline === true,
 				...(source.remote ? { remote: source.remote } : {}),
@@ -131,7 +152,32 @@ export function groupInboxSections(input: GroupInboxSectionsInput): InboxSection
 		const section = owner === null ? undefined : byName.get(owner);
 		if (section && !section.missing) section.units.push(unit);
 	}
-	return sections;
+	// The vault sits first before the sort, and the sort is stable, so an exact label tie leaves the vault ahead.
+	return sections.sort((a, b) => compareSourceNames(a.displayName, b.displayName));
+}
+
+/**
+ * `expandedInboxSources` as read from `data.json`: the fold keys (`notes` or a source name) of the root source rows
+ * that are unfolded. A missing, null or non-array value is none; anything in the array that is not a non-empty string
+ * is dropped, and a repeat keeps its first place. Never throws.
+ */
+export function sanitizeExpandedInboxSources(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	const keys: string[] = [];
+	for (const entry of value) if (typeof entry === "string" && entry !== "" && !keys.includes(entry)) keys.push(entry);
+	return keys;
+}
+
+/**
+ * The fold keys still worth keeping after Tephra's source list answered (G4): the vault's `notes` and every listed
+ * source. Returns null when nothing is to be dropped, and always null unless Tephra is online and the answer is a real
+ * one (`checked`): offline, the list is the last one remembered (or only the names Atlas linked), and before the first
+ * check it is empty, so pruning against either would wipe fold state that is still valid.
+ */
+export function pruneExpandedInboxSources(expanded: readonly string[], listedNames: readonly string[], state: { online: boolean; checked: boolean }): string[] | null {
+	if (!state.online || !state.checked) return null;
+	const kept = expanded.filter((key) => key === TEPHRA_VAULT_SOURCE_NAME || listedNames.includes(key));
+	return kept.length === expanded.length ? null : kept;
 }
 
 /** One top-level entry of a source, as `unit.list` returns it (only the fields Atlas reads). */

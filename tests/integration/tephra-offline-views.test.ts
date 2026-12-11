@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UnitRef, ViewNode } from "../../src/types";
-import { makeSourcesRig, type SourcesRig } from "../sources-explorer-fixture";
+import { makeSourcesRig, sectionEl, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 
 // PR-9 (E1, R3-4): going offline is not a delete. A view holding two `Sources/whoop/...` units keeps both rows,
 // unmarked, while Tephra is down, and the stored view is untouched. The real explorer, `UnitIndex`, `ViewsManager`
@@ -61,10 +61,9 @@ describe("views holding Sources/ units while Tephra goes offline (E1, R3-4)", ()
 		expect(bucketTexts(rig)).toEqual(["Leg Day", "Workout Plan"]);
 		expectNoMissingRows(rig);
 		expect(storedRefs(rig)).toEqual(placed); // the view itself is untouched
-		// the two are placed, so neither is also in the whoop Inbox section
-		const whoop = rig.h.panel().querySelector<HTMLElement>('.atlas-inbox-source[data-source="whoop"]')!;
-		expect(whoop.textContent).toContain("(Tephra offline)");
-		expect(whoop.querySelectorAll(".atlas-inbox-spacer .atlas-row")).toHaveLength(0);
+		// the two are placed, so neither is also under the whoop root row
+		expect(sourceRowEl(rig.h, "whoop")!.textContent).toContain("(Tephra offline)");
+		expect(sectionEl(rig.h, "whoop").rows).toHaveLength(0);
 
 		// and back
 		rig.daemon.down = false;
@@ -84,7 +83,7 @@ describe("views holding Sources/ units while Tephra goes offline (E1, R3-4)", ()
 		await rig.check();
 		expect(bucketTexts(rig)).toEqual(["Workout Plan"]);
 		expectNoMissingRows(rig);
-		const whoopRows = [...rig.h.panel().querySelectorAll('.atlas-inbox-source[data-source="whoop"] .atlas-inbox-spacer .atlas-row-text')].map((el) => el.textContent);
+		const whoopRows = sectionEl(rig.h, "whoop").rows.map((el) => el.querySelector(".atlas-row-text")?.textContent);
 		expect(whoopRows).toEqual(["Leg Day"]);
 	});
 

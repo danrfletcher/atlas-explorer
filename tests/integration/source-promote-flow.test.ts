@@ -89,7 +89,7 @@ describe("Make its own source", () => {
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[docs]", "[tephra]", "[whoop]"]);
 		// The promoted folder's contents keep their vault path: the section shows them there.
 		expect(sectionRows(sectionEl(rig!.h, "docs"))).toEqual(["guide"]);
-		expect(rowByKey(rig!.h, KEY("Sources/tephra/docs/guide.md")).closest(".atlas-inbox-source")!.getAttribute("data-source")).toBe("docs");
+		expect(sectionEl(rig!.h, "docs").rows).toContain(rowByKey(rig!.h, KEY("Sources/tephra/docs/guide.md")));
 		expect(sectionRows(sectionEl(rig!.h, "tephra"))).not.toContain("docs");
 		expect(rig!.notices).toEqual([]);
 	});
@@ -178,9 +178,10 @@ describe("the gap between Inbox sections takes a folder drag", () => {
 	};
 	const startDrag = (key: string) => rowByKey(rig!.h, key).dispatchEvent(new Event("dragstart", { bubbles: true }));
 
-	it("one gap between each pair of sections, none after the last", async () => {
+	it("one gap strip below the Inbox (PR-2 replaces it with the folder rows' menu item); none with Tephra off", async () => {
 		await promotingRig();
-		expect(gaps()).toHaveLength(2); // Inbox | [tephra] | [whoop]
+		expect(gaps()).toHaveLength(1);
+		expect(gaps()[0].previousElementSibling?.classList.contains("atlas-inbox")).toBe(true);
 	});
 
 	it("a folder row dropped on a gap makes a source of it (after the confirm)", async () => {

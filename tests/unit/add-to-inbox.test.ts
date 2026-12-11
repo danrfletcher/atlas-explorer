@@ -408,6 +408,7 @@ type FakeSectionThis = {
 	sortMode: string;
 	inboxSelectOrder: string[];
 	inboxRefByKey: Map<string, UnitRef>;
+	sourceSelectOrders: Map<string, string[]>;
 	// units=[] in every test below means neither of these is ever exercised for real content — stubbed
 	// only so the unconditional calls `renderInboxSection` makes don't hit the real (heavy) prototype
 	// methods, which need far more of `this` than this header-focused test fakes.
@@ -425,6 +426,7 @@ function fakeSectionThis(app: App): FakeSectionThis {
 		sortMode: "alphabetical",
 		inboxSelectOrder: [],
 		inboxRefByKey: new Map(),
+		sourceSelectOrders: new Map(),
 		renderVirtualizedInboxRows: vi.fn(),
 		makeDropZone: vi.fn(),
 	};
@@ -442,7 +444,7 @@ function callRenderInboxSection(fake: FakeSectionThis, container: HTMLElement, v
 				viewportScrollTop: number
 			) => Promise<void>;
 		}
-	).renderInboxSection.call(fake, container, view, [], [], 0);
+	).renderInboxSection.call(fake, container, view, null, [], [], 0);
 }
 
 describe("renderInboxSection header (G1, R4a, R4b)", () => {

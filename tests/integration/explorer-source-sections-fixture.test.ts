@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Menu, Platform, TFile, TFolder } from "obsidian";
 import { AddFileSuggestModal } from "../../src/explorer-view";
 import { unitRefKey, type ViewNode } from "../../src/types";
-import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, type SourcesRig } from "../sources-explorer-fixture";
+import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 import { sourcesVaultPaths } from "../sources-vault";
 
 // PR-4 (G1, E5): the real explorer over `tests/fixtures/sources-vault/` and a fake Tephra answering over HTTP
@@ -51,8 +51,10 @@ describe("GP1: the fixture vault's Inbox sections", () => {
 		// Tephra's top level for the fixture: Cargo.toml, README.md, and the folders crates/, docs/, scripts/.
 		expect(sectionRows(sectionEl(rig.h, "tephra"))).toEqual(["Cargo", "README", "crates", "docs", "scripts"]);
 		expect(sectionRows(sectionEl(rig.h, "whoop"))).toEqual(["Leg Day", "Workout Plan"]);
-		// Each section's count badge says how many rows it has.
-		expect([...rig.h.panel().querySelectorAll(".atlas-inbox > .atlas-section-header .atlas-count-badge")].map((el) => el.textContent)).toEqual(["3", "5", "2"]);
+		// The Inbox header counts its root rows (the vault's and the two sources'); each source row counts its own units.
+		expect(rig.h.inboxHeader().querySelector(".atlas-count-badge")?.textContent).toBe("3");
+		const badge = (name: string | null) => sourceRowEl(rig!.h, name)!.querySelector(".atlas-count-badge")?.textContent;
+		expect([badge(null), badge("tephra"), badge("whoop")]).toEqual(["3", "5", "2"]);
 		// What came over the wire: one source.list per check and one unit.list per listed source.
 		expect(rig.daemon.requests.filter((r) => r.method === "unit.list").map((r) => (r.params as { source: string }).source).sort()).toEqual(expect.arrayContaining(["tephra", "whoop"]));
 	});
@@ -71,7 +73,7 @@ describe("GP1: the fixture vault's Inbox sections", () => {
 		// The vault's README and the source's README are two rows, told apart by path.
 		expect(rowByKey(rig.h, KEY("README.md"))).toBeTruthy();
 		expect(rowByKey(rig.h, KEY("Sources/tephra/README.md"))).toBeTruthy();
-		expect(rowByKey(rig.h, KEY("Sources/whoop/Leg Day.md")).closest(".atlas-inbox-source")!.getAttribute("data-source")).toBe("whoop");
+		expect(sectionEl(rig.h, "whoop").rows).toContain(rowByKey(rig.h, KEY("Sources/whoop/Leg Day.md")));
 	});
 
 	it("long-press on a source module opens Module Contents on Sources/<name>/<folder>", async () => {
@@ -205,7 +207,7 @@ describe("filter and sort inside each section", () => {
 		expect(sectionRows(sectionEl(rig.h, null))).toEqual(["README"]);
 		expect(sectionRows(sectionEl(rig.h, "tephra"))).toEqual(["README"]);
 		expect(sectionRows(sectionEl(rig.h, "whoop"))).toEqual([]);
-		expect(rowByKey(rig.h, KEY("Sources/tephra/README.md")).closest(".atlas-inbox-source")!.getAttribute("data-source")).toBe("tephra");
+		expect(sectionEl(rig.h, "tephra").rows).toContain(rowByKey(rig.h, KEY("Sources/tephra/README.md")));
 
 		await type(rig, "leg");
 		expect(sectionRows(sectionEl(rig.h, null))).toEqual(["Leg Day"]);
@@ -234,20 +236,21 @@ describe("filter and sort inside each section", () => {
 });
 
 describe("collapse", () => {
-	it("the chevron collapses one source section only, and it stays collapsed through a Tephra-driven re-render", async () => {
+	it("a source row folds and unfolds on its own, the others stay, and the fold survives a Tephra-driven re-render", async () => {
 		rig = await makeSourcesRig();
-		const chevron = () => sectionEl(rig!.h, "tephra").querySelector<HTMLElement>(":scope > .atlas-section-header > .atlas-chevron")!;
-		chevron().click();
+		const row = (name: string | null) => sourceRowEl(rig!.h, name)!;
+		const unfolded = (name: string | null) => sectionEl(rig!.h, name).rows.length > 0;
+		row("tephra").querySelector<HTMLElement>(".atlas-chevron")!.click();
 		await rig.settle();
-		const wrap = (name: string | null) => sectionEl(rig!.h, name).querySelector(":scope > .atlas-meta-children")!;
-		expect(wrap("tephra").classList.contains("is-collapsed")).toBe(true);
-		expect(wrap("whoop").classList.contains("is-collapsed")).toBe(false);
-		expect(wrap(null).classList.contains("is-collapsed")).toBe(false);
+		expect(unfolded("tephra")).toBe(false);
+		expect(row("tephra").getAttribute("aria-expanded")).toBe("false");
+		expect(unfolded("whoop")).toBe(true);
+		expect(unfolded(null)).toBe(true);
 		await rig.check(); // a check -> refreshForTephra -> render
-		expect(wrap("tephra").classList.contains("is-collapsed")).toBe(true);
-		chevron().click();
+		expect(unfolded("tephra")).toBe(false);
+		row("tephra").click(); // the row itself toggles as well as the chevron
 		await rig.settle();
-		expect(wrap("tephra").classList.contains("is-collapsed")).toBe(false);
+		expect(unfolded("tephra")).toBe(true);
 	});
 });
 
@@ -318,20 +321,15 @@ describe("graph:changed and the source list changing (G1), through refreshExplor
 });
 
 describe("the scoped \"+\" (G1)", () => {
-	/** Clicks the "+" on a section header and returns the modal that opened (its real candidate list and chooser). */
+	/** Atlas-28: the Inbox's "+" no longer offers "Add file…" and a source row has no "+" of its own, so there is no
+	 * click that reaches the scoped modal yet (PR-2 gives the source rows a menu item for it). The modal's own
+	 * candidate lists are still the shipped code, so they are read by calling the method the entry point will call. */
 	function openAdd(r: SourcesRig, name: string | null): AddFileSuggestModal {
 		let opened: AddFileSuggestModal | undefined;
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(function (this: AddFileSuggestModal) {
 			opened = this;
 		});
-		// Atlas-22 PR-5: with the toggle on the vault's "+" is a menu; "Add file…" is today's modal, unchanged.
-		let menu: Menu | undefined;
-		const show = vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
-			menu = this;
-		});
-		sectionEl(r.h, name).querySelector<HTMLElement>(".atlas-inbox-add-btn")!.click();
-		show.mockRestore();
-		menu?.items.find((item) => item.title === "Add file…")!.clickHandler!();
+		(r.h.explorer as unknown as { openAddFileModal: (source: string | null) => void }).openAddFileModal(name);
 		open.mockRestore();
 		return opened!;
 	}
@@ -373,7 +371,7 @@ describe("the scoped \"+\" (G1)", () => {
 		await rig.settle();
 		expect(rig.unitIndex.isAdded({ kind: "file", path: "Sources/tephra/docs/guide.md" })).toBe(true);
 		const row = rowByKey(rig.h, KEY("Sources/tephra/docs/guide.md"));
-		expect(row.closest(".atlas-inbox-source")!.getAttribute("data-source")).toBe("tephra");
+		expect(sectionEl(rig.h, "tephra").rows).toContain(row);
 		expect([...row.querySelectorAll(".atlas-badge")].map((el) => el.textContent)).toEqual(["added"]);
 		expect(sectionRows(sectionEl(rig.h, "tephra"))).toContain("guide");
 		// Once added it is no longer on offer.

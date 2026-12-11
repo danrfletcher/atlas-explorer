@@ -33,36 +33,33 @@ function menuFrom(act: () => void): Menu | undefined {
 	return built;
 }
 const titles = (menu: Menu | undefined) => menu?.items.map((item) => item.title);
-const header = (r: SourcesRig, name: string | null) => sectionEl(r.h, name).querySelector<HTMLElement>(":scope > .atlas-section-header")!;
-const plus = (r: SourcesRig, name: string | null) => header(r, name).querySelector<HTMLElement>(".atlas-inbox-add-btn")!;
+/** The Inbox's header (Atlas-28: the vault is a root row now, so `null` is the Inbox header that holds the "+"); a source's is its root row. */
+const header = (r: SourcesRig, name: string | null) => (name === null ? r.h.inboxHeader() : sectionEl(r.h, name).header);
+const plus = (r: SourcesRig, name: string | null) => header(r, name).querySelector<HTMLElement>(".atlas-inbox-add-btn");
 const rightClick = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
 describe("G3: the vault Inbox's +", () => {
-	it("with Tephra on it opens a menu: Add file…, Add source…, and (PR-13) Add GitHub repo… and Add Google Drive folder…; Add source… starts the add flow, Add file… the usual modal", async () => {
+	it("with Tephra on it opens a menu of ways to add a source (no Add file…): Add source…, Add GitHub repo…, Add Google Drive folder…; Add source… starts the add flow", async () => {
 		rig = await makeSourcesRig();
 		const actions = spyActions(rig);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		const menu = menuFrom(() => plus(rig!, null).click());
-		expect(titles(menu)).toEqual(["Add file…", "Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
+		const menu = menuFrom(() => plus(rig!, null)!.click());
+		expect(titles(menu)).toEqual(["Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
 		expect(open).not.toHaveBeenCalled(); // opening the menu alone opens nothing
 		expect(actions.addSource).not.toHaveBeenCalled();
 
-		menu!.items[1].clickHandler!();
+		menu!.items[0].clickHandler!();
 		expect(actions.addSource).toHaveBeenCalledTimes(1);
 		expect(open).not.toHaveBeenCalled();
-
-		menu!.items[0].clickHandler!();
-		expect(open).toHaveBeenCalledTimes(1);
-		expect(actions.addSource).toHaveBeenCalledTimes(1);
 	});
 
-	it("a source section's + is unchanged: straight to its scoped Add file modal, no menu", async () => {
+	it("a source's root row has no + of its own; the Inbox's is the one place to add", async () => {
 		rig = await makeSourcesRig();
 		const actions = spyActions(rig);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		const menu = menuFrom(() => plus(rig!, "whoop").click());
-		expect(menu).toBeUndefined();
-		expect(open).toHaveBeenCalledTimes(1);
+		expect(plus(rig, "whoop")).toBeNull();
+		expect(rig.h.panel().querySelectorAll(".atlas-inbox-add-btn")).toHaveLength(1);
+		expect(open).not.toHaveBeenCalled();
 		expect(actions.addSource).not.toHaveBeenCalled();
 	});
 
@@ -70,7 +67,7 @@ describe("G3: the vault Inbox's +", () => {
 		rig = await makeSourcesRig({ settings: { tephraEnabled: false } });
 		const actions = spyActions(rig);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		const menu = menuFrom(() => plus(rig!, null).click());
+		const menu = menuFrom(() => plus(rig!, null)!.click());
 		expect(menu).toBeUndefined();
 		expect(open).toHaveBeenCalledTimes(1);
 		const headerMenu = menuFrom(() => rightClick(header(rig!, null)));
@@ -82,7 +79,7 @@ describe("G3: the vault Inbox's +", () => {
 		Platform.isMobile = true;
 		rig = await makeSourcesRig();
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		const menu = menuFrom(() => plus(rig!, null).click());
+		const menu = menuFrom(() => plus(rig!, null)!.click());
 		expect(menu).toBeUndefined();
 		expect(open).toHaveBeenCalledTimes(1);
 	});

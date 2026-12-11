@@ -160,22 +160,9 @@
 	bottom: 0;
 }
 
-/* PR-4 (G1): Tephra source sections stack under the Inbox label. `updateStickyLayout()` writes
- * `--atlas-section-top` (the headers above) and `--atlas-section-bottom` (the headers after) on each source
- * section, and `--atlas-section-bottom` on the vault Inbox section, so N headers stack at the top in order and
- * pin to the bottom edge in order. With no source section the variable is unset and the Inbox rule above is
- * unchanged. Scoped to modifier classes: the shared header rule is not touched. */
-.atlas-inbox:not(.atlas-inbox-source) > .atlas-section-header {
-	bottom: var(--atlas-section-bottom, 0px);
-}
-
-.atlas-inbox.atlas-inbox-source > .atlas-section-header {
-	top: var(--atlas-section-top, 0px);
-	bottom: var(--atlas-section-bottom, 0px);
-}
-
-/* A source whose folder Tephra reports gone: the header and its "(missing)" marker go grey. */
-.atlas-section-header.is-missing {
+/* A source whose folder Tephra reports gone: its row and its "(missing)" marker go grey. */
+.atlas-section-header.is-missing,
+.atlas-row-inbox-source.is-missing {
 	color: var(--text-faint);
 }
 
@@ -187,7 +174,8 @@
 
 /* PR-9 (G13/E1): Tephra isn't answering. The header and its "(Tephra offline)" marker go grey like a missing one,
  * but the rows stay (the last list). A modifier of its own: the shared row and header rules are untouched. */
-.atlas-section-header.is-tephra-offline {
+.atlas-section-header.is-tephra-offline,
+.atlas-row-inbox-source.is-tephra-offline {
 	color: var(--text-faint);
 }
 
@@ -324,6 +312,21 @@
 
 .atlas-row:hover {
 	background: var(--background-modifier-hover);
+}
+
+/* Atlas-28 (G4): a root source row of the Inbox (a modifier of its own: the shared row rules are untouched) and the
+ * unit rows one level under an unfolded one. Both stay `INBOX_ROW_HEIGHT` tall like every virtualised Inbox row. */
+.atlas-row-inbox-source {
+	font-weight: 600;
+}
+
+.atlas-row-inbox-source .atlas-chevron {
+	display: flex;
+	flex-shrink: 0;
+}
+
+.atlas-row.atlas-row-inbox-child {
+	padding-left: 24px;
 }
 
 .atlas-row.is-active {
@@ -1283,13 +1286,15 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 
 /* PR-13 (G14, G15): remote sources (GitHub, Google Drive). Every rule is scoped to a class of its own; the shared
  * row, header and badge rules are untouched. The text is display only: none of it is a button. */
-.atlas-section-header .atlas-remote-badge {
+.atlas-section-header .atlas-remote-badge,
+.atlas-row-inbox-source .atlas-remote-badge {
 	background: var(--background-modifier-border);
 	color: var(--text-muted);
 	white-space: nowrap;
 }
 
-.atlas-section-header .atlas-remote-badge.is-needsAttention {
+.atlas-section-header .atlas-remote-badge.is-needsAttention,
+.atlas-row-inbox-source .atlas-remote-badge.is-needsAttention {
 	background: var(--background-modifier-error);
 	color: var(--text-on-accent);
 }
