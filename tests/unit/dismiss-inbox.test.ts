@@ -452,6 +452,8 @@ type FakeInboxSectionThis = {
 	plugin: { viewsManager: { setInboxMode: ReturnType<typeof vi.fn> }; app: { vault: App["vault"] } };
 	openAddFileModal: ReturnType<typeof vi.fn>;
 	matchesFilter: ReturnType<typeof vi.fn>;
+	filterText: string;
+	syncFilterFoldSession: ReturnType<typeof vi.fn>;
 	sortMode: string;
 	inboxSelectOrder: string[];
 	inboxRefByKey: Map<string, UnitRef>;
@@ -469,6 +471,8 @@ function fakeInboxSectionThis(app: App, infoByPath: Record<string, FakeRowInfo>)
 		plugin: { viewsManager: { setInboxMode: vi.fn() }, app: { vault: app.vault } },
 		openAddFileModal: vi.fn(),
 		matchesFilter: vi.fn(() => true),
+		filterText: "",
+		syncFilterFoldSession: vi.fn(),
 		sortMode: "alphabetical",
 		inboxSelectOrder: [],
 		inboxRefByKey: new Map(),

@@ -1287,6 +1287,14 @@ export class AtlasExplorerView extends ItemView {
 	 * range across two unrelated lists. */
 	private selectionAnchor: string | null = null;
 	private selectionAnchorScope: "bucket" | "inbox" | null = null;
+	/** Atlas-28 (G7, E5): the filter session's click-to-fold overrides for the Inbox's source rows, fold key to
+	 * whether the user left it unfolded. While a filter is active every source that shows is auto-unfolded, and a
+	 * click on its row only flips its entry here; the persisted `expandedInboxSources` is never read or written
+	 * for it. In memory only: it survives re-renders (a Tephra push, a vault change, a sort flip) and is dropped by
+	 * `syncFilterFoldSession` as soon as `filterText.trim()` changes or clears. */
+	private filterFoldOverrides = new Map<string, boolean>();
+	/** The `filterText.trim()` that `filterFoldOverrides` belongs to. */
+	private filterFoldQuery = "";
 	/** PR 20: the bucket's own node-list container from the most recent render — queried live at
 	 * shift-click time (`getBoundingClientRect().height > 0`) to build the visible row order a range
 	 * selects across, so a collapsed folder's hidden contents and a filtered-out row are both
@@ -3025,6 +3033,7 @@ export class AtlasExplorerView extends ItemView {
 					// Closing the reveal always returns to the unfiltered view — a hidden input still
 					// silently filtering the list would be confusing, with no visible query to explain it.
 					this.filterText = "";
+					this.syncFilterFoldSession();
 					this.restoreFoldStateAfterFilterClear();
 				}
 				withRenderCause("filter", () => void this.render());
@@ -3047,7 +3056,20 @@ export class AtlasExplorerView extends ItemView {
 		filterInput.addEventListener("input", () => {
 			const wasActive = !!this.filterText.trim();
 			this.filterText = filterInput.value;
+			this.syncFilterFoldSession();
 			if (wasActive && !this.filterText.trim()) this.restoreFoldStateAfterFilterClear();
+			this.openModuleModal?.setFilterText(this.filterText);
+			withRenderCause("filter", () => void this.render());
+		});
+		// Atlas-28 (E5): Escape in the filter box clears the filter, the same as emptying it by hand.
+		filterInput.addEventListener("keydown", (evt) => {
+			if (evt.key !== "Escape" || !this.filterText) return;
+			evt.preventDefault();
+			const wasActive = !!this.filterText.trim();
+			this.filterText = "";
+			filterInput.value = "";
+			this.syncFilterFoldSession();
+			if (wasActive) this.restoreFoldStateAfterFilterClear();
 			this.openModuleModal?.setFilterText(this.filterText);
 			withRenderCause("filter", () => void this.render());
 		});
@@ -3442,6 +3464,30 @@ export class AtlasExplorerView extends ItemView {
 		return text.toLowerCase().includes(this.filterText.trim().toLowerCase());
 	}
 
+	/** Atlas-28 (G7, E5): ties the filter session's fold overrides to the query they were made under. Called wherever
+	 * `filterText` is set and at the start of an Inbox render: once `filterText.trim()` differs from the query the
+	 * overrides belong to (edited to another query, or cleared, whitespace-only included), they are dropped, so the
+	 * next filter starts from fresh auto-expansion and an empty filter shows the persisted fold state again. */
+	private syncFilterFoldSession(): void {
+		const query = this.filterText.trim();
+		if (query === this.filterFoldQuery) return;
+		this.filterFoldOverrides.clear();
+		this.filterFoldQuery = query;
+	}
+
+	/** Atlas-28 (G8): folding a source row hides its units, so none of them stays selected. Takes the keys of the
+	 * source's drawn rows (the last render's `inboxSelectOrder` for the vault's row, `sourceSelectOrders` for any
+	 * other) out of `selectedInboxRefKeys`, leaves every other source's selection alone, and clears the shift-click
+	 * anchor when it pointed inside the folded source. */
+	private dropFoldedSourceSelection(section: InboxSection): void {
+		const order = section.kind === "vault" ? this.inboxSelectOrder : (this.sourceSelectOrders.get(section.key) ?? []);
+		for (const key of order) this.selectedInboxRefKeys.delete(key);
+		if (this.selectionAnchorScope === "inbox" && this.selectionAnchor !== null && order.includes(this.selectionAnchor)) {
+			this.selectionAnchor = null;
+			this.selectionAnchorScope = null;
+		}
+	}
+
 	/** PR 20 — F8's own spec: "Multi-select with shift/cmd-click; drag moves the whole selection."
 	 * Shared between bucket rows (keyed by node id) and inbox rows (keyed by ref key) — same
 	 * mechanics either way, just a different `scope`/`order`/selection `Set`. `order` is the visible
@@ -3469,17 +3515,14 @@ export class AtlasExplorerView extends ItemView {
 				const [lo, hi] = from <= to ? [from, to] : [to, from];
 				for (let i = lo; i <= hi; i++) selection.add(order[i]);
 			} else if (scope === "inbox" && from === -1 && to !== -1) {
-				// PR-4: the anchor is in another Inbox section. A range never crosses sections, so it selects only
-				// the anchor's own section: from the anchor to that section's edge facing the clicked one.
-				const lists = [this.inboxSelectOrder, ...this.sourceSelectOrders.values()];
-				const anchorList = lists.findIndex((list) => list.includes(this.selectionAnchor as string));
-				const clickedList = lists.indexOf(order);
-				if (anchorList !== -1 && clickedList !== -1) {
-					const own = lists[anchorList];
-					const a = own.indexOf(this.selectionAnchor);
-					const [lo, hi] = clickedList > anchorList ? [a, own.length - 1] : [0, a];
+				// Atlas-28 (G8): the anchor is in another Inbox source's list. A range never crosses sources, so
+				// the old selection goes and the clicked row starts a fresh single selection, anchored on it.
+				const anchor = this.selectionAnchor;
+				const anchoredElsewhere = [this.inboxSelectOrder, ...this.sourceSelectOrders.values()].some((list) => list !== order && list.includes(anchor));
+				if (anchoredElsewhere) {
 					selection.clear();
-					for (let i = lo; i <= hi; i++) selection.add(own[i]);
+					selection.add(key);
+					this.selectionAnchor = key;
 				}
 			}
 			withRenderCause("click", () => void this.render());
@@ -4011,6 +4054,9 @@ export class AtlasExplorerView extends ItemView {
 	 * Tephra sources existed. With Tephra on it is one root row per source, the vault included, sorted A–Z; an
 	 * unfolded source (`isInboxSourceExpanded`, persisted in `expandedInboxSources`) has its top-level units listed
 	 * one level under it. Only an unfolded source's units are resolved (E7): a folded one costs its `units.length`.
+	 * With a filter on (G7) every source's units are resolved instead: a source whose name matches shows all its
+	 * items, any other shows its matching ones, one with none is left out, and all of them start unfolded, with the
+	 * filter session's click-to-fold overrides (`filterFoldOverrides`) in place of the persisted fold state.
 	 * A superseded render (`isCurrent()` false) returns before it touches the selection orders, the paint signature
 	 * or the DOM. */
 	private async renderInboxSection(
@@ -4077,11 +4123,16 @@ export class AtlasExplorerView extends ItemView {
 		// Tephra off: one group with no source row. On: one group per root source row, in the order `groupInboxSections` gave.
 		const groups = plans ?? [{ section: null, units: inboxUnits, dismissed: dismissedUnits }];
 		const groupExpanded = (section: InboxSection | null): boolean => section === null || this.plugin.isInboxSourceExpanded(section.foldKey);
+		// Atlas-28 (G7, E5): fold overrides made under an earlier query don't carry over to this one.
+		this.syncFilterFoldSession();
+		const filtering = !!this.filterText.trim();
 		// PR-5 (G8): dismissed rows are merged into the exact same input list the rest of this
 		// function already sorts/selects/virtualizes — never a second container or render path.
+		// With a filter on every source's units are resolved, folded or not: a source shows when one of them matches
+		// (E7's skip is for the unfiltered render).
 		const resolvedGroups = await Promise.all(
 			groups.map(async ({ section, units, dismissed }) => {
-				if (!groupExpanded(section)) return [];
+				if (!filtering && !groupExpanded(section)) return [];
 				const combined = [...units.map((unit) => ({ unit, hidden: false })), ...dismissed.map((unit) => ({ unit, hidden: true }))];
 				return Promise.all(combined.map(async ({ unit, hidden }) => ({ unit, ref: unitToRef(unit), hidden, info: withRemoteRow(this.plugin, await this.resolveRef(unitToRef(unit)), unitToRef(unit)) })));
 			})
@@ -4103,16 +4154,28 @@ export class AtlasExplorerView extends ItemView {
 		this.sourceSelectOrders.clear();
 		const roots = plans === null ? [] : sourceRootsOf(this.plugin); // where each source sits: which are promoted folders
 		groups.forEach(({ section, units }, i) => {
-			const expanded = groupExpanded(section);
-			let sorted: typeof resolvedGroups[number] = [];
-			if (expanded) {
-				sorted = resolvedGroups[i]
-					.filter((r) => this.matchesFilter(r.info.text))
-					.sort((a, b) => compareInboxRows({ unit: a.unit, text: a.info.text }, { unit: b.unit, text: b.info.text }, alphabetical, lookup));
+			const resolved = resolvedGroups[i];
+			let shown: typeof resolved;
+			let expanded: boolean;
+			let count: number;
+			if (section !== null && filtering) {
+				// G7: a source whose display name matches shows every item; any other shows only its matching ones, and
+				// one with none is not listed. A dismissed row (revealed by Show Dismissed) counts as a match for the
+				// source to show, but never for its badge. Every source that shows starts unfolded; a click on its
+				// row changed that only for this filter session (`filterFoldOverrides`).
+				const nameMatches = this.matchesFilter(section.displayName);
+				shown = nameMatches ? resolved : resolved.filter((r) => this.matchesFilter(r.info.text));
+				if (!nameMatches && shown.length === 0) return;
+				expanded = this.filterFoldOverrides.get(section.foldKey) ?? true;
+				count = shown.filter((r) => !r.hidden).length;
+			} else {
+				expanded = groupExpanded(section);
+				shown = expanded ? resolved.filter((r) => this.matchesFilter(r.info.text)) : [];
+				// G6: the source's undismissed items: all of them, or, with the rows resolved (an unfolded source), the ones
+				// shown. A revealed dismissed row never counts.
+				count = expanded ? shown.filter((r) => !r.hidden).length : units.length;
 			}
-			// G6: the count badge is the source's undismissed items: all of them, or, with a filter on and the rows
-			// resolved to match against (an unfolded source), the ones that match. A revealed dismissed row never counts.
-			const count = expanded ? sorted.filter((r) => !r.hidden).length : units.length;
+			const sorted = expanded ? [...shown].sort((a, b) => compareInboxRows({ unit: a.unit, text: a.info.text }, { unit: b.unit, text: b.info.text }, alphabetical, lookup)) : [];
 			if (section !== null) rows.push({ kind: "source", section, expanded, count, icon: this.sourceRowIcon(section, roots) });
 			if (!expanded) return;
 			// The vault's units keep the Inbox's own shift-click order; a source's range is its own, never across sources.
@@ -4497,7 +4560,9 @@ export class AtlasExplorerView extends ItemView {
 	/** Atlas-28 (G4, G6, G8): a root source row of the Inbox: chevron, icon, name, count, the missing / offline /
 	 * remote markers the source's header used to carry, and a hover "+". A click, or Enter or Space on it, folds or
 	 * unfolds one layer of its units; the state is the persisted `expandedInboxSources`, read again at each toggle so a
-	 * quick run of clicks alternates deterministically. It is never draggable (F3). Its right-click menu is
+	 * quick run of clicks alternates deterministically. While a filter is on the click flips the filter session's
+	 * override instead and nothing is persisted (G7). Folding drops the source's units from the selection (G8).
+	 * It is never draggable (F3). Its right-click menu is
 	 * `showInboxSourceMenu`. On a narrow row the name is what gives way (`.atlas-row-inbox-source` in styles.css): the
 	 * count, markers and "+" stay in view. */
 	private renderInboxSourceRow(container: HTMLElement, entry: Extract<InboxListRow, { kind: "source" }>): HTMLElement {
@@ -4550,7 +4615,15 @@ export class AtlasExplorerView extends ItemView {
 		});
 
 		const toggle = () => {
-			this.plugin.setInboxSourceExpanded(section.foldKey, !this.plugin.isInboxSourceExpanded(section.foldKey));
+			// G7 (E5): with a filter on, a click only flips this source's override for the filter session (every source
+			// that shows starts unfolded); the persisted fold state is neither read nor written then.
+			this.syncFilterFoldSession();
+			const filtering = !!this.filterText.trim();
+			const wasExpanded = filtering ? (this.filterFoldOverrides.get(section.foldKey) ?? true) : this.plugin.isInboxSourceExpanded(section.foldKey);
+			// G8: folding hides the source's units, so they leave the selection (and the shift-click anchor) with it.
+			if (wasExpanded) this.dropFoldedSourceSelection(section);
+			if (filtering) this.filterFoldOverrides.set(section.foldKey, !wasExpanded);
+			else this.plugin.setInboxSourceExpanded(section.foldKey, !wasExpanded);
 			withRenderCause("click", () => void this.render());
 		};
 		row.addEventListener("click", toggle);

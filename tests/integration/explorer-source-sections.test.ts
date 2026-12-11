@@ -276,14 +276,17 @@ describe("Inbox root source rows (G1, Atlas-28 G2/G4)", () => {
 		await settle(h);
 		const selected = () => [...h.panel().querySelectorAll<HTMLElement>(".atlas-row.is-selected")].map((el) => el.dataset.selectKey).sort();
 		expect(selected()).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md", "file:Sources/a/a3.md"]);
-		// a shift-click in the other source, anchor still in `a`: the range stays in `a` (anchor to the edge facing `b`)
+		// a shift-click in the other source, anchor still in `a`: a range never crosses sources, so the selection
+		// starts again from the clicked row alone (Atlas-28 G8), and that row is the new anchor
 		click(row("Sources/b/b2.md"), true);
 		await settle(h);
-		expect(selected()).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md", "file:Sources/a/a3.md"]);
-		expect(selected().some((key) => key.startsWith("file:Sources/b/"))).toBe(false);
+		expect(selected()).toEqual(["file:Sources/b/b2.md"]);
+		click(row("Sources/b/b1.md"), true);
+		await settle(h);
+		expect(selected()).toEqual(["file:Sources/b/b1.md", "file:Sources/b/b2.md"]);
 	});
 
-	it("shift-click from a source's rows back toward the vault's selects only the source's rows above the anchor", async () => {
+	it("shift-click from a source's rows toward the vault's starts a fresh single selection on the clicked row", async () => {
 		h = makeSectionHarness({ bucketRows: 3, inboxRows: 3 });
 		plug(h, {
 			state: "online",
@@ -299,7 +302,129 @@ describe("Inbox root source rows (G1, Atlas-28 G2/G4)", () => {
 		click(row("inbox/00001.md"), true);
 		await settle(h);
 		const selected = [...h.panel().querySelectorAll<HTMLElement>(".atlas-row.is-selected")].map((el) => el.dataset.selectKey).sort();
-		expect(selected).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md"]);
+		expect(selected).toEqual(["file:inbox/00001.md"]);
+	});
+
+	describe("selection scoping and the source rows themselves (Atlas-28 G5, G8, F3)", () => {
+		const twoSources = (): Fake => ({
+			state: "online",
+			calls: [],
+			sources: [{ name: "a", path: "/a", status: "online" }, { name: "b", path: "/b", status: "online" }],
+			listings: {
+				a: listing(entry("a1.md", "markdown"), entry("a2.md", "markdown"), entry("a3.md", "markdown")),
+				b: listing(entry("b1.md", "markdown"), entry("b2.md", "markdown")),
+			},
+		});
+		const view = () => h!.explorer as unknown as {
+			selectedInboxRefKeys: Set<string>;
+			sourceSelectOrders: Map<string, string[]>;
+			selectionAnchor: string | null;
+			dragPayload: unknown;
+			buildInboxDragPayload: (ref: { kind: "file"; path: string }) => { kind: string; refs: Array<{ path: string }> };
+		};
+		const row = (path: string) => h!.panel().querySelector<HTMLElement>(`[data-select-key="file:${path}"]`)!;
+		const ctrl = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+		const selectedKeys = () => [...view().selectedInboxRefKeys].sort();
+
+		it("folding a source takes its rows out of the selection and the drag payload, and leaves the other source's alone", async () => {
+			h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
+			plug(h, twoSources());
+			await h.render();
+			ctrl(row("Sources/a/a1.md"));
+			await settle(h);
+			ctrl(row("Sources/b/b1.md"));
+			await settle(h);
+			ctrl(row("Sources/b/b2.md"));
+			await settle(h);
+			expect(selectedKeys()).toEqual(["file:Sources/a/a1.md", "file:Sources/b/b1.md", "file:Sources/b/b2.md"]);
+			// one multi-source payload while both are unfolded
+			expect(view().buildInboxDragPayload({ kind: "file", path: "Sources/a/a1.md" }).refs.map((r) => r.path).sort()).toEqual(["Sources/a/a1.md", "Sources/b/b1.md", "Sources/b/b2.md"]);
+
+			sourceRowEl(h, "b")!.click();
+			await settle(h);
+			expect(selectedKeys()).toEqual(["file:Sources/a/a1.md"]);
+			expect(h.panel().querySelector(".is-selected[data-select-key^='file:Sources/b/']")).toBeNull();
+			// the payload built from what is left never holds a row of the folded source
+			expect(view().buildInboxDragPayload({ kind: "file", path: "Sources/a/a1.md" }).refs.map((r) => r.path)).toEqual(["Sources/a/a1.md"]);
+		});
+
+		it("folding the source the anchor sits in clears the anchor, so the next shift-click starts fresh instead of ranging from a hidden row", async () => {
+			h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
+			plug(h, twoSources());
+			await h.render();
+			ctrl(row("Sources/b/b1.md"));
+			await settle(h);
+			expect(view().selectionAnchor).toBe("file:Sources/b/b1.md");
+			sourceRowEl(h, "b")!.click();
+			await settle(h);
+			expect(view().selectionAnchor).toBeNull();
+			expect(selectedKeys()).toEqual([]);
+			// unfolding does not bring the old selection back
+			sourceRowEl(h, "b")!.click();
+			await settle(h);
+			expect(selectedKeys()).toEqual([]);
+		});
+
+		it("GP-S1: shift range in A, shift-click in B resets to that one row, folding B clears it", async () => {
+			h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
+			plug(h, twoSources());
+			await h.render();
+			const click = (el: HTMLElement, shiftKey = false) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey, ctrlKey: !shiftKey }));
+			click(row("Sources/a/a1.md"));
+			await settle(h);
+			click(row("Sources/a/a3.md"), true);
+			await settle(h);
+			expect(selectedKeys()).toEqual(["file:Sources/a/a1.md", "file:Sources/a/a2.md", "file:Sources/a/a3.md"]);
+			click(row("Sources/b/b2.md"), true);
+			await settle(h);
+			expect(selectedKeys()).toEqual(["file:Sources/b/b2.md"]);
+			sourceRowEl(h, "b")!.click();
+			await settle(h);
+			expect(selectedKeys()).toEqual([]);
+			expect([...h.panel().querySelectorAll(".atlas-row.is-selected")]).toEqual([]);
+		});
+
+		it("F3: a source row is draggable=false, carries no select key, and no click on or across it selects it", async () => {
+			h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
+			plug(h, twoSources());
+			await h.render();
+			const rowsOfSources = [...h.panel().querySelectorAll<HTMLElement>(".atlas-row-inbox-source")];
+			expect(rowsOfSources).toHaveLength(3); // the vault's, a, b
+			for (const source of rowsOfSources) {
+				expect(source.getAttribute("draggable")).toBe("false");
+				expect(source.dataset.selectKey).toBeUndefined();
+				expect(source.hasAttribute("data-select-key")).toBe(false);
+			}
+			// ctrl-click, shift-click after an anchor in another source, and a plain click, all on source rows
+			const fire = (el: HTMLElement, init: MouseEventInit) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+			ctrl(row("Sources/a/a1.md"));
+			await settle(h);
+			fire(sourceRowEl(h, "b")!, { ctrlKey: true });
+			await settle(h);
+			fire(sourceRowEl(h, "b")!, { shiftKey: true });
+			await settle(h);
+			fire(sourceRowEl(h, "a")!, {});
+			await settle(h);
+			expect(selectedKeys().every((key) => key.startsWith("file:"))).toBe(true);
+			expect(selectedKeys().some((key) => key.includes("source"))).toBe(false);
+			for (const orderKeys of view().sourceSelectOrders.values()) expect(orderKeys.every((key) => key.startsWith("file:"))).toBe(true);
+			expect(view().sourceSelectOrders.has("source:a") || view().sourceSelectOrders.has("source:b")).toBe(true);
+			expect([...view().sourceSelectOrders.keys()].every((key) => key.startsWith("source:"))).toBe(true);
+		});
+
+		it("F3: a dragstart on a source row starts no drag and places nothing", async () => {
+			h = makeSectionHarness({ bucketRows: 3, inboxRows: 0 });
+			plug(h, twoSources());
+			await h.render();
+			const plugin = (h.explorer as unknown as { plugin: { viewsManager: Record<string, unknown> } }).plugin;
+			const place = vi.fn();
+			plugin.viewsManager.placeUnit = place;
+			for (const name of [null, "a", "b"] as const) {
+				sourceRowEl(h, name)!.dispatchEvent(new Event("dragstart", { bubbles: true }));
+				expect(view().dragPayload).toBeNull();
+			}
+			expect(place).not.toHaveBeenCalled();
+		});
 	});
 
 	it("overlapping renders: a superseded render draws no Inbox and the later one wins", async () => {

@@ -93,6 +93,8 @@ async function renderInbox(view: View): Promise<HTMLElement> {
 	const container = document.createElement("div");
 	Object.assign(fake, {
 		filterText: "",
+		filterFoldOverrides: new Map<string, boolean>(),
+		filterFoldQuery: "",
 		inboxCollapsed: false,
 		sourceSelectOrders: new Map<string, string[]>(),
 		selectedInboxRefKeys: new Set<string>(),

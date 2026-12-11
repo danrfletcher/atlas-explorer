@@ -405,6 +405,8 @@ type FakeSectionThis = {
 	/** Atlas-22 PR-5: the "+" asks whether the Tephra toggle is on; these header tests are the toggle-off Inbox. */
 	tephraSectionsOn: ReturnType<typeof vi.fn>;
 	matchesFilter: ReturnType<typeof vi.fn>;
+	filterText: string;
+	syncFilterFoldSession: ReturnType<typeof vi.fn>;
 	sortMode: string;
 	inboxSelectOrder: string[];
 	inboxRefByKey: Map<string, UnitRef>;
@@ -423,6 +425,8 @@ function fakeSectionThis(app: App): FakeSectionThis {
 		openAddFileModal: vi.fn(),
 		tephraSectionsOn: vi.fn(() => false),
 		matchesFilter: vi.fn(() => true),
+		filterText: "",
+		syncFilterFoldSession: vi.fn(),
 		sortMode: "alphabetical",
 		inboxSelectOrder: [],
 		inboxRefByKey: new Map(),
