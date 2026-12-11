@@ -25,8 +25,9 @@ export interface HierarchyChevronOptions {
 	shows: boolean;
 	/** A module (a real folder row): its left-click on an empty slot opens Module contents, not the popup. */
 	isModule: boolean;
-	/** Opens the popup under `anchor`. */
-	openPopup: (anchor: HTMLElement) => void;
+	/** Opens the popup under `anchor`. Absent on a row that has no popup of its own (a Disk row, which is a mirror):
+	 * its right-click then goes on to the row's menu, and its left-click opens Module contents on a module only. */
+	openPopup?: (anchor: HTMLElement) => void;
 	/** Opens "View module contents". Only called when `isModule` and the row shows no hierarchy. */
 	openModuleContents: () => void;
 }
@@ -50,7 +51,7 @@ export function wireHierarchyChevron(o: HierarchyChevronOptions): void {
 	chevron.addEventListener("pointerdown", track);
 
 	chevron.addEventListener("contextmenu", (evt) => {
-		if (touchLike()) return;
+		if (!o.openPopup || touchLike()) return;
 		evt.preventDefault();
 		evt.stopPropagation();
 		o.openPopup(chevron);
@@ -72,6 +73,6 @@ export function wireHierarchyChevron(o: HierarchyChevronOptions): void {
 		if (touchLike()) return;
 		evt.stopPropagation();
 		if (o.isModule) o.openModuleContents();
-		else o.openPopup(chevron);
+		else o.openPopup?.(chevron);
 	});
 }

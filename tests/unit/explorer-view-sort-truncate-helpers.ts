@@ -49,7 +49,7 @@ const proto = AtlasExplorerView.prototype as unknown as ProtoMethods;
 export { proto };
 
 export interface FakeExplorer {
-	plugin: { statusesManager: StatusesManager; settings: typeof DEFAULT_SETTINGS; viewsManager: { setApiItemStatus: ReturnType<typeof vi.fn>; managedRowFilterState: ReturnType<typeof vi.fn> } };
+	plugin: { statusesManager: StatusesManager; settings: typeof DEFAULT_SETTINGS; viewsManager: { setApiItemStatus: ReturnType<typeof vi.fn>; managedRowFilterState: ReturnType<typeof vi.fn>; showsDisk: ReturnType<typeof vi.fn> } };
 	filterText: string;
 	expandedTruncationGroups: Set<string>;
 	resolveRef: ReturnType<typeof vi.fn>;
@@ -90,7 +90,7 @@ export interface FakeExplorer {
  * covered directly in `explorer-view-api-items.test.ts` by calling the real `renderApiItemRow`. */
 export function makeFakeExplorer(sm: StatusesManager, overrides: Partial<FakeExplorer> = {}): FakeExplorer {
 	const fake: FakeExplorer = {
-		plugin: { statusesManager: sm, settings: DEFAULT_SETTINGS, viewsManager: { setApiItemStatus: vi.fn(), managedRowFilterState: vi.fn(() => "shown") } },
+		plugin: { statusesManager: sm, settings: DEFAULT_SETTINGS, viewsManager: { setApiItemStatus: vi.fn(), managedRowFilterState: vi.fn(() => "shown"), showsDisk: vi.fn(() => false) } },
 		filterText: "",
 		expandedTruncationGroups: new Set<string>(),
 		resolveRef: vi.fn(),

@@ -260,6 +260,19 @@ export interface ViewNode extends StatusGovernance {
 	/** The sort of this row's Disk hierarchy, which is derived and has no stored `Hierarchy` to carry its own
 	 * (a stored hierarchy keeps its sort on itself). Read and written only through `src/hierarchies.ts`. */
 	diskSort?: SortFields;
+	/** What a mirrored row (a Disk row, which has no `ViewNode` of its own) holds worth keeping, keyed by hierarchy id
+	 * and then by the row's file path. Only a row holding a status, note or fold state has an entry, and an untouched
+	 * Disk stores nothing. An entry for a path that no longer exists stays as an inert ref (it is never auto-removed,
+	 * and a rename Obsidian sees rewrites its key). Read and written only through `src/hierarchies.ts`. */
+	rowState?: Record<string, Record<string, DiskRowState>>;
+}
+
+/** The state a Disk row keeps: its own explicit status within the module's status set, an attached note, and its
+ * fold state. Absent fields mean the default; an entry with none of them is never stored. */
+export interface DiskRowState {
+	explicitStatusId?: string;
+	noteRef?: UnitRef;
+	collapsed?: boolean;
 }
 
 /** The two fields that make up a list's sort. They live on a `Hierarchy` (Sort children… is per hierarchy), on the

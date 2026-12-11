@@ -1,4 +1,4 @@
-import type { ApiItemState, Hierarchy, HierarchyDepth, HierarchyType, SortFields, SourceFields, StatusGovernance, ViewNode } from "./types";
+import { type ApiItemState, type DiskRowState, type Hierarchy, type HierarchyDepth, type HierarchyType, rewritePathString, type SortFields, type SourceFields, type StatusGovernance, type UnitRef, type ViewNode } from "./types";
 
 /**
  * The one module that knows how a row stores its children (PR-1 of "Hierarchies per item").
@@ -317,6 +317,7 @@ const STORED_TYPES: readonly string[] = ["meta", "folder", "api", "markdown-tabl
  * left with no hierarchy loses the key; a shown id that names nothing is dropped. Unknown extra fields on
  * the row and on its hierarchies are kept. */
 export function sanitizeHierarchyShape(node: ViewNode): void {
+	sanitizeRowState(node);
 	if (node.hierarchies === undefined) {
 		if (node.shownHierarchyId !== undefined && typeof node.shownHierarchyId !== "string") delete node.shownHierarchyId;
 		return;
@@ -740,4 +741,106 @@ export function storedHierarchyOf(node: ViewNode, id: string): HierarchyLike | u
 /** The type of the stored hierarchy `id` of the row (never Disk), or `undefined` when there is none. */
 export function storedTypeOf(node: ViewNode, id: string): HierarchyType | undefined {
 	return node.hierarchies?.find((h) => h.id === id)?.type;
+}
+
+// --- Disk row state (PR-5 of "Hierarchies per item") ---
+//
+// A Disk row is derived from the module's folder on every render and has no `ViewNode`. What it holds worth keeping
+// (a status, a note, a fold state) lives on the module row as `rowState[DISK_HIERARCHY_ID][filePath]`. A row nobody
+// has touched has no entry, so an untouched Disk stores nothing.
+
+function isUnitRefShape(raw: unknown): raw is UnitRef {
+	if (!raw || typeof raw !== "object") return false;
+	const ref = raw as { kind?: unknown; path?: unknown; subpath?: unknown };
+	if (typeof ref.path !== "string") return false;
+	if (ref.kind === "file" || ref.kind === "folder") return true;
+	return ref.kind === "block" && typeof ref.subpath === "string";
+}
+
+/** `data.json` is free-form: keeps only well-formed entries of `rowState` and drops the rest (and any entry or map
+ * left empty), so a hand-edited or corrupt value never throws later. An entry for a path that no longer exists is
+ * well-formed and stays: it is an inert ref, not an error. */
+export function sanitizeRowState(node: ViewNode): void {
+	const raw = node.rowState as unknown;
+	if (raw === undefined) return;
+	const kept: Record<string, Record<string, DiskRowState>> = {};
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		for (const [hid, byPath] of Object.entries(raw as Record<string, unknown>)) {
+			if (!byPath || typeof byPath !== "object" || Array.isArray(byPath)) continue;
+			const rows: Record<string, DiskRowState> = {};
+			for (const [path, value] of Object.entries(byPath as Record<string, unknown>)) {
+				if (path === "" || !value || typeof value !== "object" || Array.isArray(value)) continue;
+				const v = value as Partial<Record<keyof DiskRowState, unknown>>;
+				const clean: DiskRowState = {};
+				if (typeof v.explicitStatusId === "string" && v.explicitStatusId !== "") clean.explicitStatusId = v.explicitStatusId;
+				if (isUnitRefShape(v.noteRef)) clean.noteRef = v.noteRef;
+				if (v.collapsed === true) clean.collapsed = true;
+				if (Object.keys(clean).length > 0) rows[path] = clean;
+			}
+			if (Object.keys(rows).length > 0) kept[hid] = rows;
+		}
+	}
+	if (Object.keys(kept).length > 0) node.rowState = kept;
+	else delete node.rowState;
+}
+
+/** What the Disk row for `path` holds, or `undefined` for an untouched row. */
+export function diskRowStateOf(node: ViewNode, path: string): DiskRowState | undefined {
+	const byPath = node.rowState?.[DISK_HIERARCHY_ID];
+	return byPath && Object.prototype.hasOwnProperty.call(byPath, path) ? byPath[path] : undefined;
+}
+
+/** Every path that has a stored Disk row entry, present on disk or not. */
+export function diskRowPaths(node: ViewNode): string[] {
+	return Object.keys(node.rowState?.[DISK_HIERARCHY_ID] ?? {});
+}
+
+/** Sets or clears fields of the Disk row `path`'s state (a key set to `undefined` is cleared). The entry is created
+ * on the first field that holds something and removed again when nothing is left, so an untouched row (or one put
+ * back to its defaults) stores nothing. `true` when anything changed. */
+export function patchDiskRowState(node: ViewNode, path: string, patch: Partial<Record<keyof DiskRowState, DiskRowState[keyof DiskRowState] | undefined>>): boolean {
+	const before = diskRowStateOf(node, path);
+	const next: DiskRowState = { ...(before ?? {}) };
+	for (const key of Object.keys(patch) as (keyof DiskRowState)[]) {
+		const value = patch[key];
+		if (value === undefined || value === false) delete next[key];
+		else (next as Record<string, unknown>)[key] = value;
+	}
+	if (JSON.stringify(before ?? {}) === JSON.stringify(next)) return false;
+	if (Object.keys(next).length === 0) {
+		const byPath = node.rowState?.[DISK_HIERARCHY_ID];
+		if (byPath) delete byPath[path];
+		if (byPath && Object.keys(byPath).length === 0) delete node.rowState![DISK_HIERARCHY_ID];
+		if (node.rowState && Object.keys(node.rowState).length === 0) delete node.rowState;
+		return true;
+	}
+	node.rowState ??= {};
+	(node.rowState[DISK_HIERARCHY_ID] ??= {})[path] = next;
+	return true;
+}
+
+/** A rename Obsidian saw: rewrites each stored Disk row key (and its note ref) equal to `oldPath` or under it, so
+ * the row keeps its state under the new name. Same exact-or-`old/` rule as every other stored ref. `true` when a key
+ * or ref changed. A key that would land on one already stored keeps the one already there. */
+export function rewriteDiskRowPaths(node: ViewNode, oldPath: string, newPath: string): boolean {
+	const byPath = node.rowState?.[DISK_HIERARCHY_ID];
+	if (!byPath) return false;
+	let changed = false;
+	const next: Record<string, DiskRowState> = {};
+	for (const [path, state] of Object.entries(byPath)) {
+		const rewritten = rewritePathString(path, oldPath, newPath);
+		let value = state;
+		if (state.noteRef) {
+			const ref = state.noteRef;
+			const noteRef = rewritePathString(ref.path, oldPath, newPath) === ref.path ? ref : { ...ref, path: rewritePathString(ref.path, oldPath, newPath) };
+			if (noteRef !== ref) {
+				value = { ...state, noteRef };
+				changed = true;
+			}
+		}
+		if (rewritten !== path) changed = true;
+		if (!(rewritten in next)) next[rewritten] = value;
+	}
+	if (changed) node.rowState![DISK_HIERARCHY_ID] = next;
+	return changed;
 }

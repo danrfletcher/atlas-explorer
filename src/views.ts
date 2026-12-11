@@ -24,6 +24,7 @@ import {
 	ClickAction,
 	CsvSourceConfig,
 	DEFAULT_VIEW_NAME,
+	DiskRowState,
 	FolderSourceConfig,
 	Hierarchy,
 	MarkdownTableSourceConfig,
@@ -1581,7 +1582,26 @@ export class ViewsManager {
 	 * for an unknown row. Reading never stores anything: a row with nothing under it still has no hierarchy. */
 	getHierarchyEntries(viewId: string, nodeId: string): hier.HierarchyEntry[] {
 		const host = this.hierarchyHost(viewId, nodeId);
-		return host ? hier.hierarchyEntriesOf(host.node) : [];
+		if (!host) return [];
+		const entries = hier.hierarchyEntriesOf(host.node);
+		return this.isDiskOffered(host.view, host.node) ? entries : entries.filter((entry) => entry.id !== hier.DISK_HIERARCHY_ID);
+	}
+
+	/** Whether this row can show a Disk hierarchy (PR-5, E11): a real on-disk folder of the vault. Never the vault root,
+	 * and never a row an Outside-Vault Folder source manages (its ref is a name under a path outside the vault). */
+	isDiskOffered(view: View, node: ViewNode): boolean {
+		if (!hier.isModuleNode(node) || !node.ref) return false;
+		const path = node.ref.path;
+		if (path === "" || path === "/" || path === ".") return false;
+		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return true;
+		const owner = this.findNode(view.root, node.folderSourceOwnerId)?.node;
+		return (owner ? hier.sourceFieldsOf(owner) : undefined)?.folderSource?.location !== "outside";
+	}
+
+	/** The row for `nodeId` and whether it currently shows an offered Disk hierarchy, for the explorer's render. */
+	showsDisk(viewId: string, node: ViewNode): boolean {
+		const view = this.getView(viewId);
+		return !!view && hier.isDiskShown(node) && this.isDiskOffered(view, node);
 	}
 
 	/** The shared hierarchy-name rule for this row's current hierarchies. `selfId` is the hierarchy being renamed. */
@@ -1625,9 +1645,54 @@ export class ViewsManager {
 	/** Shows `hierarchyId` on this row of this view only (another view's copy of the item keeps its own). */
 	switchHierarchy(viewId: string, nodeId: string, hierarchyId: string): boolean {
 		const host = this.hierarchyHost(viewId, nodeId);
-		if (!host || !hier.showHierarchy(host.node, hierarchyId)) return false;
+		if (!host || (hierarchyId === hier.DISK_HIERARCHY_ID && !this.isDiskOffered(host.view, host.node))) return false;
+		if (!hier.showHierarchy(host.node, hierarchyId)) return false;
 		this.save();
 		return true;
+	}
+
+	/** PR-5 (G19): sets, or with `undefined` clears, the explicit status of one Disk row of a module. The row has no
+	 * `ViewNode`, so its state is kept on the module under its file path, and only once it holds something. */
+	setDiskRowStatus(viewId: string, nodeId: string, path: string, statusId: string | undefined): void {
+		this.patchDiskRow(viewId, nodeId, path, { explicitStatusId: statusId });
+	}
+
+	/** PR-5 (G19): attaches, or with `undefined` clears, the note a Disk row opens. */
+	setDiskRowNoteRef(viewId: string, nodeId: string, path: string, noteRef: UnitRef | undefined): void {
+		this.patchDiskRow(viewId, nodeId, path, { noteRef });
+	}
+
+	/** PR-5 (G19): the fold state of a Disk row. Only a collapsed row is stored; unfolded is the default. */
+	setDiskRowCollapsed(viewId: string, nodeId: string, path: string, collapsed: boolean): void {
+		this.patchDiskRow(viewId, nodeId, path, { collapsed });
+	}
+
+	private patchDiskRow(viewId: string, nodeId: string, path: string, patch: Parameters<typeof hier.patchDiskRowState>[2]): void {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host || !this.isDiskOffered(host.view, host.node)) return;
+		if (hier.patchDiskRowState(host.node, path, patch)) this.save();
+	}
+
+	/** What the Disk row for `path` of a module holds (`undefined` while untouched). */
+	getDiskRowState(viewId: string, nodeId: string, path: string): DiskRowState | undefined {
+		const host = this.hierarchyHost(viewId, nodeId);
+		return host ? hier.diskRowStateOf(host.node, path) : undefined;
+	}
+
+	/** PR-5: the ids of the rows in `viewId` that show Disk and whose folder is one of `folderPaths`, so the
+	 * live-refresh path can repaint them when a child is created, deleted or renamed. */
+	getDiskShownNodeIds(viewId: string, folderPaths: Set<string>): string[] {
+		const view = this.getView(viewId);
+		if (!view) return [];
+		const ids: string[] = [];
+		const walk = (nodes: ViewNode[]): void => {
+			for (const node of nodes) {
+				if (node.ref?.kind === "folder" && folderPaths.has(node.ref.path) && hier.isDiskShown(node) && this.isDiskOffered(view, node)) ids.push(node.id);
+				for (const list of hier.allChildLists(node)) walk(list);
+			}
+		};
+		walk(view.root);
+		return ids;
 	}
 
 	/** What deleting a stored hierarchy would take out of the view: the unit rows (they return to the inbox) and
@@ -2409,6 +2474,9 @@ export class ViewsManager {
 			// rewrite, or the default click (G9) silently does nothing once the target moves.
 			// Every hierarchy of the row is rewritten, shown or not: refs inside a hierarchy that is not currently
 			// shown go stale on the same renames.
+			// PR-5 (E10): a Disk row's stored state is keyed by its file path, so it moves with the rename. The module's
+			// own folder rename is covered too: every key under the old folder is under it by prefix.
+			if (hier.rewriteDiskRowPaths(node, oldPath, newPath)) changed = true;
 			for (const holder of hier.hierarchyListOf(node)) {
 				if (holder.apiItemState) {
 					for (const item of Object.values(holder.apiItemState)) {

@@ -71,7 +71,7 @@ function makeRig(app: App, opts: { status?: boolean } = {}): Rig {
 		plugin: {
 			app,
 			settings: { ...DEFAULT_SETTINGS },
-			viewsManager: { managedRowFilterState: vi.fn(() => "shown"), setNodeCollapsed, setExplicitStatus },
+			viewsManager: { managedRowFilterState: vi.fn(() => "shown"), showsDisk: vi.fn(() => false), setNodeCollapsed, setExplicitStatus },
 			statusesManager: {
 				findSortGovernor: () => null,
 				resolveNodeStatus: () => (opts.status ? status : null),

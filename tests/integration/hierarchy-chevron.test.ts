@@ -54,6 +54,7 @@ function rig(): Rig {
 		renderFoldableChildren: proto.renderFoldableChildren, // the real fold: its wrapper and click handler are under test
 		computeEffectiveCollapsed: vi.fn(async () => false),
 		renderNodeList: vi.fn(async () => {}),
+		renderDiskRows: vi.fn(async () => {}), // the Disk rows themselves are covered by disk-hierarchy-explorer.test.ts
 		render: vi.fn(async () => {}),
 		renderConnectionDots: proto.renderConnectionDots,
 		renderSortIndicator: vi.fn(),

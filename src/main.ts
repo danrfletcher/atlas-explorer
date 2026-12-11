@@ -122,6 +122,9 @@ interface AtlasData {
 	hierarchiesVersion?: number;
 }
 
+/** Prefix of the `folderLiveRefresh` key for a module's Disk repaint (as opposed to a Folder source's node id). */
+const DISK_REFRESH_KEY_PREFIX = "disk:";
+
 export default class AtlasPlugin extends Plugin {
 	declare settings: AtlasSettings;
 	manualPromotions: UnitRef[];
@@ -770,10 +773,20 @@ export default class AtlasPlugin extends Plugin {
 		for (const nodeId of this.viewsManager.getInsideFolderSourceNodeIds(view.id, parents)) {
 			this.folderLiveRefresh.schedule(nodeId);
 		}
+		// PR-5: a module showing Disk repaints through the same debounce, so a burst of creates is one repaint. Its key
+		// carries a prefix so it can never collide with (or be taken for) a Folder source's node id.
+		for (const nodeId of this.viewsManager.getDiskShownNodeIds(view.id, parents)) {
+			this.folderLiveRefresh.schedule(`${DISK_REFRESH_KEY_PREFIX}${nodeId}`);
+		}
 	}
 
 	/** PR-1 (G5): the debounced refresh itself — always the active view, same as every other source trigger. */
 	private refreshInsideFolderSource(nodeId: string): void {
+		if (nodeId.startsWith(DISK_REFRESH_KEY_PREFIX)) {
+			// A Disk hierarchy stores nothing to refresh: the rows are read from the vault at render, so a repaint is all it needs.
+			withRenderCause("folder-source-refresh", () => this.viewsManager.notifyChange());
+			return;
+		}
 		const view = this.viewsManager.getActiveView();
 		withRenderCause("folder-source-refresh", () => this.viewsManager.refreshFolderSource(view.id, nodeId));
 	}

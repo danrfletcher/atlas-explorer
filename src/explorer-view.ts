@@ -44,6 +44,7 @@ import { ClickActionModal, ClickActionTarget } from "./click-action-modal";
 import { StatusDefinition, pluralizeStatusLabel } from "./statuses";
 import { openStatusPickerPopup } from "./status-popup";
 import { createInterfaceNote, findInterfaceNote } from "./interface-notes";
+import { listDiskEntries, listModuleEntries, orderDiskEntries } from "./module-listing";
 import { refTargetExists, suppressMiddleButtonAutoscroll, wireMiddleClickOpen } from "./middle-click-open";
 import { addBlock } from "./commands";
 import { addCreateModuleItem, startCreateModule, unitForRef } from "./create-module";
@@ -616,18 +617,18 @@ export class ModuleContentsModal extends Modal {
 	 * persist call triggers a full external re-render) — it's just a class toggle plus a debounced
 	 * write, so no delayed-persist trick is needed. */
 	private renderTree(folder: TFolder, container: HTMLElement, depth: number, leaveHiddenOut: boolean): number {
-		let leftOut = 0;
-		for (const child of folder.children) {
-			if (child instanceof TFolder && this.callbacks.isPromotedRoot?.(child.path)) continue;
-			// G20: this item's own flag. With Show hidden off the row is not rendered at all, and a hidden
-			// folder takes its whole subtree with it (those rows are never built, so they keep their own flags
-			// and unhiding the folder brings them back). With it on, the row is dimmed in place, and so is
-			// everything under a hidden folder (via the `atlas-module-hidden-branch` class on its wrapper).
-			const hidden = this.callbacks.isItemHidden(child.path);
-			if (hidden && leaveHiddenOut) {
-				leftOut++;
-				continue;
-			}
+		// The shared listing (`module-listing.ts`) decides which entries show, the same one Disk uses. G20: with Show
+		// hidden off a hidden row is not rendered at all, and a hidden folder takes its whole subtree with it (those
+		// rows are never built, so they keep their own flags and unhiding the folder brings them back). With it on,
+		// the row is dimmed in place, and so is everything under a hidden folder (via the
+		// `atlas-module-hidden-branch` class on its wrapper).
+		const listing = listModuleEntries(folder, {
+			isHidden: (path) => this.callbacks.isItemHidden(path),
+			leaveHiddenOut,
+			isPromotedRoot: (path) => this.callbacks.isPromotedRoot?.(path) ?? false,
+		});
+		const leftOut = listing.leftOut;
+		for (const { entry: child, hidden } of listing.entries) {
 			const row = container.createDiv({ cls: "atlas-row atlas-row-internal" });
 			const isFolder = child instanceof TFolder;
 			row.style.paddingLeft = `${depth * 16 + 16}px`;
@@ -2314,6 +2315,127 @@ export class AtlasExplorerView extends ItemView {
 		});
 	}
 
+	/** PR-5: the stand-in node a Disk row is judged by wherever the status code wants a `ViewNode`. It is never put in
+	 * a view: the id is the row's path under a prefix no real node id can have, and the only state it carries is the
+	 * row's own explicit status. */
+	private pseudoNodeForDiskRow(path: string, explicitStatusId: string | undefined): ViewNode {
+		return { id: `disk:${path}`, type: "unit", explicitStatusId };
+	}
+
+	/** PR-5 (G22/G19): the Disk hierarchy of a module, one level, drawn under its row. The rows are read live from the
+	 * vault on every render through the same listing Module contents uses (`module-listing.ts`), so a created or
+	 * deleted file appears or goes without a refresh button, and nothing is stored until a row holds a status, note
+	 * or fold state. They are mirrors: no `ViewNode`, never counted as placed, no pill, not draggable. */
+	private async renderDiskRows(node: ViewNode, container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[]): Promise<void> {
+		const modulePath = node.ref?.path;
+		if (!modulePath) return;
+		const sm = this.plugin.statusesManager;
+		const filterActive = !!this.filterText.trim();
+		const listed = orderDiskEntries(
+			listDiskEntries(this.plugin.app.vault, modulePath, {
+				isHidden: (path) => this.plugin.isModuleItemHidden(path),
+				isPromotedRoot: (path) => getPromotedRoots().some((root) => root.vaultPath === path),
+				isExcluded: (path) => this.plugin.unitIndex.isExcludedPath(path),
+			})
+		);
+		interface DiskResolved {
+			entry: TAbstractFile;
+			pseudo: ViewNode;
+			status: StatusDefinition | null;
+		}
+		const rows: DiskResolved[] = [];
+		for (const entry of listed) {
+			if (filterActive && !this.matchesFilter(entry.name)) continue;
+			const pseudo = this.pseudoNodeForDiskRow(entry.path, this.plugin.viewsManager.getDiskRowState(view.id, node.id, entry.path)?.explicitStatusId);
+			const governor = sm.findGoverningAncestor(ancestors, pseudo);
+			const status = governor ? sm.resolveNodeStatus(ancestors, pseudo) : null;
+			// Hide beats everything but an active filter, same as for a placed row.
+			if (!filterActive && status && governor && ((status.isCompleted && governor.hideCompleted) || (status.isCancelled && governor.hideCancelled))) continue;
+			rows.push({ entry, pseudo, status });
+		}
+
+		const directGovernor = withShownSort(node);
+		const sortGovernor = sm.findSortGovernor(ancestors);
+		const active = activeSortFor(directGovernor, sortGovernor);
+		if (active?.mode === "status" && sortGovernor?.statusSetId) {
+			const setId = sortGovernor.statusSetId;
+			const rankOf = (r: DiskResolved): number => (r.status ? (sm.rankOf(setId, r.status.id) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY);
+			const compareRank = (x: number, y: number): number => (x === y ? 0 : x - y);
+			rows.sort((a, b) => (active.reverse ? compareRank(rankOf(b), rankOf(a)) : compareRank(rankOf(a), rankOf(b))));
+		}
+		const directMode = currentSortMode(directGovernor);
+		if (directMode === "alphabetical" || directMode === "modified") {
+			const keyOf = (r: DiskResolved): SortKey => ({
+				name: directMode === "alphabetical" ? r.entry.name : "",
+				// A file's own time; a folder has none of its own, so it uses its interface note's, as Modified does elsewhere.
+				mtime: directMode === "modified" ? this.resolvedMtimeForSort(r.entry instanceof TFolder ? { kind: "folder", path: r.entry.path } : { kind: "file", path: r.entry.path }) : null,
+				placedAt: null,
+			});
+			rows.sort((a, b) => compareSortKeys(directMode, !!directGovernor.sortReverse, keyOf(a), keyOf(b)));
+		}
+
+		for (const { entry, pseudo } of rows) this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors);
+		this.swallowDiskDrops(container);
+	}
+
+	/** PR-5 (fence): a Disk row is a mirror, never a drop target. Without this a drop on one bubbles to the bucket-root
+	 * zone and places the dragged inbox file at the view root. `dragover` is stopped without `preventDefault`, so the
+	 * browser also shows no drop cursor; `drop` is stopped and ignored, so nothing moves and the inbox is unchanged.
+	 * PR-6 can turn the ignore into a refusal notice. */
+	private swallowDiskDrops(el: HTMLElement): void {
+		el.addEventListener("dragover", (evt) => evt.stopPropagation());
+		el.addEventListener("drop", (evt) => {
+			evt.preventDefault();
+			evt.stopPropagation();
+			this.dragPayload = null;
+		});
+	}
+
+	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, moduleNode: ViewNode, depth: number, ancestors: StatusGovernance[]): void {
+		const isFolder = entry instanceof TFolder;
+		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
+		row.style.paddingLeft = `${depth * 16}px`;
+		row.dataset.diskPath = entry.path;
+		const chevron = row.createDiv({ cls: "atlas-chevron" }); // the slot keeps icons aligned; only a folder gets the hover chevron
+		const iconEl = row.createDiv({ cls: "atlas-icon" });
+		// Like an API row, the status dot goes to its own setter: the row has no `ViewNode` for `setExplicitStatus`.
+		this.renderRowIcon(iconEl, view, pseudo, ancestors, isFolder ? "folder" : "file", (statusId) =>
+			this.plugin.viewsManager.setDiskRowStatus(view.id, moduleNode.id, entry.path, statusId)
+		);
+		row.createSpan({ cls: "atlas-row-text", text: entry.name });
+		if (isFolder) {
+			// A child folder is a leaf: it never expands here, and the chevron on the left keeps "View module contents".
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: false,
+				isModule: true,
+				openModuleContents: () => this.openModuleContentsModal(entry.path),
+			});
+		}
+		row.addEventListener("mousedown", suppressMiddleButtonAutoscroll);
+		row.addEventListener("click", (evt) => {
+			if (clickHitsRowControl(evt, row, false)) return;
+			if (entry instanceof TFile) void this.openRef({ kind: "file", path: entry.path });
+			else if (isFolder) {
+				const note = findInterfaceNote(this.plugin.app, entry, this.plugin.settings);
+				if (note) void this.openRef({ kind: "file", path: note.path });
+			}
+		});
+		row.addEventListener("contextmenu", (evt) => {
+			evt.preventDefault();
+			const menu = new Menu();
+			if (entry instanceof TFile) {
+				menu.addItem((item) => item.setTitle("Open").setIcon("file-text").onClick(() => void this.openRef({ kind: "file", path: entry.path })));
+			}
+			if (isFolder) {
+				menu.addItem((item) => item.setTitle("View module contents").setIcon("list-tree").onClick(() => this.openModuleContentsModal(entry.path)));
+			}
+			menu.addItem((item) => item.setTitle("Reveal in native explorer").setIcon("folder-open").onClick(() => this.revealInNativeExplorer(entry.path)));
+			menu.showAtMouseEvent(evt);
+		});
+	}
+
 	/** R18: does this Folder's own API rows (not its real `children`) contain a filter match? Used
 	 * alongside `subtreeHasMatch` everywhere a collapsed Folder needs to be force-revealed, or bypass
 	 * truncation grouping, for a matching descendant — API rows are a Folder's rows too, just not
@@ -3766,6 +3888,8 @@ export class AtlasExplorerView extends ItemView {
 		// `renderApiItems` pass with no sort/truncate logic of its own.
 		const apiOwner = nodeHasApiRows(node) ? node : undefined;
 		await this.renderNodeList(childrenOf(node), childrenInner, view, depth + 1, [node, ...ancestors], apiOwner);
+		// PR-5: a module showing Disk has no stored children to draw (`childrenOf` is empty); its rows come live from the folder.
+		if (this.plugin.viewsManager.showsDisk(view.id, node)) await this.renderDiskRows(node, childrenInner, view, depth + 1, [node, ...ancestors]);
 
 		// Local optimistic state, not `node.collapsed` — real bug caught in review: `node.collapsed`
 		// only updates once the delayed `setNodeCollapsed` below actually runs, so a second click
