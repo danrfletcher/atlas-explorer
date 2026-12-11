@@ -1,4 +1,5 @@
 import { type ApiItemState, type DiskRowState, type Hierarchy, type HierarchyDepth, type HierarchyType, rewritePathString, type SortFields, type SourceFields, type StatusGovernance, type UnitRef, type ViewNode } from "./types";
+import { isHierarchyDepth } from "./hierarchy-depth";
 
 /**
  * The one module that knows how a row stores its children (PR-1 of "Hierarchies per item").
@@ -318,6 +319,7 @@ const STORED_TYPES: readonly string[] = ["meta", "folder", "api", "markdown-tabl
  * the row and on its hierarchies are kept. */
 export function sanitizeHierarchyShape(node: ViewNode): void {
 	sanitizeRowState(node);
+	sanitizeDepth(node);
 	if (node.hierarchies === undefined) {
 		if (node.shownHierarchyId !== undefined && typeof node.shownHierarchyId !== "string") delete node.shownHierarchyId;
 		return;
@@ -381,6 +383,11 @@ export function cloneHierarchyData(
 	cloneChild: (child: ViewNode) => ViewNode,
 	cloneFields: (fields: SourceFields) => SourceFields
 ): void {
+	// `clone` was made as `{ ...node }`, which shares the Disk stores by reference: an own copy each, so changing a
+	// depth or a Disk row's state on one row never changes the other's. Depth is keyed by hierarchy id; Disk's id is
+	// fixed and a stored hierarchy's is re-keyed below.
+	if (node.depth) clone.depth = copyDepth(node.depth, new Map());
+	if (node.rowState) clone.rowState = copyRowState(node.rowState);
 	if (!node.hierarchies) {
 		if (node.diskSort) clone.diskSort = { ...node.diskSort };
 		if (!isLegacy(node)) return;
@@ -416,11 +423,23 @@ export function cloneHierarchyData(
 		else delete clone.shownHierarchyId;
 	}
 	if (node.diskSort) clone.diskSort = { ...node.diskSort };
-	if (node.depth) {
-		const depth: Record<string, Record<string, HierarchyDepth>> = {};
-		for (const [hid, byRow] of Object.entries(node.depth)) depth[idMap.get(hid) ?? hid] = { ...byRow };
-		clone.depth = depth;
+	if (node.depth) clone.depth = copyDepth(node.depth, idMap);
+}
+
+function copyDepth(depth: NonNullable<ViewNode["depth"]>, idMap: Map<string, string>): NonNullable<ViewNode["depth"]> {
+	const out: NonNullable<ViewNode["depth"]> = {};
+	for (const [hid, byRow] of Object.entries(depth)) out[idMap.get(hid) ?? hid] = { ...byRow };
+	return out;
+}
+
+function copyRowState(rowState: NonNullable<ViewNode["rowState"]>): NonNullable<ViewNode["rowState"]> {
+	const out: NonNullable<ViewNode["rowState"]> = {};
+	for (const [hid, byPath] of Object.entries(rowState)) {
+		const rows: Record<string, DiskRowState> = {};
+		for (const [path, state] of Object.entries(byPath)) rows[path] = { ...state, ...(state.noteRef ? { noteRef: { ...state.noteRef } } : {}) };
+		out[hid] = rows;
 	}
+	return out;
 }
 
 /** The hierarchy (or legacy row) whose `apiItemState` holds the row `itemId`. Placeholder rows live on the
@@ -842,6 +861,95 @@ export function rewriteDiskRowPaths(node: ViewNode, oldPath: string, newPath: st
 		if (!(rewritten in next)) next[rewritten] = value;
 	}
 	if (changed) node.rowState![DISK_HIERARCHY_ID] = next;
+	return changed;
+}
+
+// --- depth settings (PR-7 of "Hierarchies per item") ---
+//
+// `ViewNode.depth` is a sparse map: hierarchy id, then row key (a vault path), then one of `off` | `one` | `all`.
+// Disk's slice is `depth[DISK_HIERARCHY_ID]`, and a module's own Disk setting is the entry under the module's own
+// path. Only a row the user set holds an entry; a descendant is never given one by a change on an ancestor (the rule
+// in `hierarchy-depth.ts` resolves it live). Keyed by hierarchy id so a second hierarchy on the same folder has a
+// slice of its own.
+
+/** One hierarchy's slice of the row's depth map (`undefined` while the row has none). Read-only: write with `setStoredDepth`. */
+export function depthMapOf(node: ViewNode, hierarchyId: string): Readonly<Record<string, HierarchyDepth>> | undefined {
+	const byHierarchy = node.depth;
+	return byHierarchy && Object.prototype.hasOwnProperty.call(byHierarchy, hierarchyId) ? byHierarchy[hierarchyId] : undefined;
+}
+
+/** Sets, or with `undefined` removes, the depth of one row in one hierarchy. Removing leaves no key behind (the map
+ * never stores a default) and drops a slice and then the whole map once they are empty. `true` when anything changed. */
+export function setStoredDepth(node: ViewNode, hierarchyId: string, rowKey: string, depth: HierarchyDepth | undefined): boolean {
+	const slice = depthMapOf(node, hierarchyId);
+	const before = slice && Object.prototype.hasOwnProperty.call(slice, rowKey) ? slice[rowKey] : undefined;
+	if (before === depth) return false;
+	if (depth === undefined) {
+		const next = { ...slice };
+		delete next[rowKey];
+		if (Object.keys(next).length > 0) node.depth![hierarchyId] = next;
+		else {
+			delete node.depth![hierarchyId];
+			if (Object.keys(node.depth!).length === 0) delete node.depth;
+		}
+		return true;
+	}
+	node.depth ??= {};
+	node.depth[hierarchyId] = { ...slice, [rowKey]: depth };
+	return true;
+}
+
+/** `data.json` is free-form: keeps only well-formed depth entries and drops the rest, without replacing anything with
+ * a guess. Dropped: a state that is not exactly `off`, `one` or `all` (a number, a string such as `"2"`, `null`), an
+ * empty or `__proto__` row key, a slice that is not an object, and an empty slice or map. On a module's Disk slice
+ * also a key that is not the module's own path or inside it (a foreign row key), and `off` on the module's own path
+ * (the module's Disk is never Off). A row that is not a module has no Disk slice. An entry for a path that no longer
+ * exists is well-formed and stays: it is an inert ref. */
+export function sanitizeDepth(node: ViewNode): void {
+	const raw = node.depth as unknown;
+	if (raw === undefined) return;
+	const kept: Record<string, Record<string, HierarchyDepth>> = {};
+	const modulePath = isModuleNode(node) ? node.ref?.path : undefined;
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		for (const [hid, byRow] of Object.entries(raw as Record<string, unknown>)) {
+			if (hid === "" || hid === "__proto__" || !byRow || typeof byRow !== "object" || Array.isArray(byRow)) continue;
+			const isDisk = hid === DISK_HIERARCHY_ID;
+			if (isDisk && modulePath === undefined) continue;
+			const rows: Record<string, HierarchyDepth> = {};
+			for (const [key, value] of Object.entries(byRow as Record<string, unknown>)) {
+				if (key === "" || key === "__proto__" || !isHierarchyDepth(value)) continue;
+				if (isDisk && modulePath !== undefined) {
+					if (key !== modulePath && !key.startsWith(`${modulePath}/`)) continue;
+					if (key === modulePath && value === "off") continue;
+				}
+				rows[key] = value;
+			}
+			if (Object.keys(rows).length > 0) kept[hid] = rows;
+		}
+	}
+	if (Object.keys(kept).length > 0) node.depth = kept;
+	else delete node.depth;
+}
+
+/** A rename Obsidian saw: rewrites each depth row key equal to `oldPath` or under it (the module's own folder and any
+ * folder row below it), in every hierarchy's slice, by the same exact-or-`old/` rule as every other stored ref. A key
+ * that would land on one already stored keeps the one already there. `true` when a key changed. */
+export function rewriteDepthPaths(node: ViewNode, oldPath: string, newPath: string): boolean {
+	if (!node.depth) return false;
+	let changed = false;
+	for (const [hid, byRow] of Object.entries(node.depth)) {
+		let sliceChanged = false;
+		const next: Record<string, HierarchyDepth> = {};
+		for (const [key, value] of Object.entries(byRow)) {
+			const rewritten = rewritePathString(key, oldPath, newPath);
+			if (rewritten !== key) sliceChanged = true;
+			if (!Object.prototype.hasOwnProperty.call(next, rewritten)) next[rewritten] = value;
+		}
+		if (sliceChanged) {
+			node.depth[hid] = next;
+			changed = true;
+		}
+	}
 	return changed;
 }
 

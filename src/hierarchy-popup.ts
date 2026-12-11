@@ -1,11 +1,14 @@
 import { Menu, setIcon } from "obsidian";
 import type { HierarchyEntry } from "./hierarchies";
+import { DEPTH_LABELS, type DepthMenuModel } from "./hierarchy-depth";
+import type { HierarchyDepth } from "./types";
 
 /**
  * The hierarchy popup (PR-2 of "Hierarchies per item"): opened by right-clicking an item's chevron. It lists the
  * item's hierarchies, Disk first on a module, then in creation order, and a + button. Picking an entry shows that
  * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click; Disk's right-click has
- * one entry, Show hidden / Hide hidden (PR-6), and nothing else.
+ * no Rename, Delete or Edit: it offers the depth choices (PR-7: One level and All levels on a module's Disk; Off,
+ * One level, All levels and Reset on a folder row's), then Show hidden / Hide hidden (PR-6) on a module.
  *
  * It is an Atlas-owned DOM element (not an Obsidian `Menu`), the same kind of anchored popup the status picker
  * is, so the entries can show a check and a lock and rename can happen inline. Only one is open at a time: opening
@@ -33,8 +36,22 @@ export interface HierarchyPopupOptions {
 	onDelete: (id: string) => void;
 	/** Whether an entry has Delete (only a Meta hierarchy does in this PR; a sourced one's wording is a later PR's). */
 	canDelete: (entry: HierarchyEntry) => boolean;
-	/** The Disk entry's right-click menu (Show hidden / Hide hidden). Absent: Disk has no menu at all. */
+	/** The Disk entry's Show hidden / Hide hidden item, after the depth choices. Absent: no such item. */
 	diskShowHidden?: DiskShowHiddenMenu;
+	/** PR-7 (G7/G18): the Disk entry's depth choices. Absent: Disk's right-click has no depth items. */
+	diskDepth?: DiskDepthMenu;
+	/** False on a folder row's popup (a Disk folder row has no hierarchy of its own to add to): no "New hierarchy"
+	 * button is drawn. Default true. */
+	allowCreate?: boolean;
+}
+
+/** The Disk entry's depth choices (PR-7). Read each time the menu opens, so the checked one is never stale. */
+export interface DiskDepthMenu {
+	model: () => DepthMenuModel;
+	/** A choice was made. */
+	set: (depth: HierarchyDepth) => void;
+	/** Reset was chosen (only offered while `model().showReset`). */
+	reset: () => void;
 }
 
 /** The Disk entry's own right-click (PR-6, G21): Show hidden / Hide hidden for the module in this view. Disk has no
@@ -174,20 +191,50 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 				evt.preventDefault();
 				evt.stopPropagation();
 				if (entry.locked) {
-					// Disk: a fixed name, nothing to rename, delete or edit. Its one entry is Show hidden / Hide hidden.
-					const showHidden = entry.type === "disk" ? opts.diskShowHidden : undefined;
-					if (!showHidden) return;
-					const on = showHidden.isOn();
+					// Disk: a fixed name, nothing to rename, delete or edit. Its entries are the depth choices (PR-7), then
+					// Show hidden / Hide hidden (PR-6).
+					if (entry.type !== "disk") return;
+					const showHidden = opts.diskShowHidden;
+					const depthMenu = opts.diskDepth;
+					if (!showHidden && !depthMenu) return;
 					const diskMenu = new Menu();
-					diskMenu.addItem((item) =>
-						item
-							.setTitle(on ? "Hide hidden" : "Show hidden")
-							.setIcon(on ? "eye-off" : "eye")
-							.onClick(() => {
-								close();
-								showHidden.set(!on);
-							})
-					);
+					if (depthMenu) {
+						const { choices, current, showReset } = depthMenu.model();
+						for (const choice of choices) {
+							diskMenu.addItem((item) =>
+								item
+									.setTitle(DEPTH_LABELS[choice])
+									.setChecked(choice === current)
+									.onClick(() => {
+										close();
+										depthMenu.set(choice);
+									})
+							);
+						}
+						if (showReset) {
+							diskMenu.addItem((item) =>
+								item
+									.setTitle("Reset")
+									.setIcon("rotate-ccw")
+									.onClick(() => {
+										close();
+										depthMenu.reset();
+									})
+							);
+						}
+					}
+					if (showHidden) {
+						const on = showHidden.isOn();
+						diskMenu.addItem((item) =>
+							item
+								.setTitle(on ? "Hide hidden" : "Show hidden")
+								.setIcon(on ? "eye-off" : "eye")
+								.onClick(() => {
+									close();
+									showHidden.set(!on);
+								})
+						);
+					}
 					diskMenu.showAtMouseEvent(evt);
 					return;
 				}
@@ -208,18 +255,20 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 			});
 		}
 
-		const add = popup.createDiv({ cls: "atlas-hierarchy-add" });
-		add.createSpan({ cls: "atlas-hierarchy-add-icon", text: "+" });
-		add.createSpan({ cls: "atlas-hierarchy-add-label", text: "New hierarchy" });
-		add.addEventListener("click", (evt) => {
-			evt.stopPropagation();
-			if (editing) editing.cancel();
-			close();
-			void opts.onCreate().then((created) => {
-				// The new hierarchy is in the list. The row was re-rendered, so the popup comes back at the spot it had.
-				if (created) openHierarchyPopup({ ...opts, position: anchorRect });
+		if (opts.allowCreate !== false) {
+			const add = popup.createDiv({ cls: "atlas-hierarchy-add" });
+			add.createSpan({ cls: "atlas-hierarchy-add-icon", text: "+" });
+			add.createSpan({ cls: "atlas-hierarchy-add-label", text: "New hierarchy" });
+			add.addEventListener("click", (evt) => {
+				evt.stopPropagation();
+				if (editing) editing.cancel();
+				close();
+				void opts.onCreate().then((created) => {
+					// The new hierarchy is in the list. The row was re-rendered, so the popup comes back at the spot it had.
+					if (created) openHierarchyPopup({ ...opts, position: anchorRect });
+				});
 			});
-		});
+		}
 		win.requestAnimationFrame(reposition);
 	};
 

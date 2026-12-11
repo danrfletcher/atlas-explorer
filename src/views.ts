@@ -2,6 +2,7 @@ import { App, TFile } from "obsidian";
 import type { UnitIndex } from "./unit-index";
 import { clampRefreshMinutes } from "./api-refresh-timer";
 import * as hier from "./hierarchies";
+import { isHierarchyDepth, isWithinRoot, ownDepthOf, resolveDepth } from "./hierarchy-depth";
 import { type NameValidation, validateHierarchyName } from "./name-rules";
 import { withRenderCause } from "./render-log";
 import {
@@ -27,6 +28,7 @@ import {
 	DiskRowState,
 	FolderSourceConfig,
 	Hierarchy,
+	HierarchyDepth,
 	MarkdownTableSourceConfig,
 	PLACEHOLDER_ROW_KIND,
 	SourceFields,
@@ -1679,6 +1681,36 @@ export class ViewsManager {
 		return host ? hier.diskRowStateOf(host.node, path) : undefined;
 	}
 
+	/** PR-7 (G7): the depth `rowPath` of a module's Disk resolves to, and whether the row has a setting of its own.
+	 * `rowPath` is the module's own folder (its Disk) or a folder shown under it. Read live from the stored map on
+	 * every call and never cached, so a change on an ancestor shows at once with nothing written to a descendant. An
+	 * unknown row reads as Off. */
+	getDiskDepth(viewId: string, nodeId: string, rowPath: string): { depth: HierarchyDepth; own: boolean } {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const root = host?.node.ref?.path;
+		if (!host || root === undefined || !hier.isModuleNode(host.node)) return { depth: "off", own: false };
+		const map = hier.depthMapOf(host.node, hier.DISK_HIERARCHY_ID);
+		return { depth: resolveDepth(map, root, rowPath), own: ownDepthOf(map, rowPath) !== undefined };
+	}
+
+	/** PR-7 (G7/G18): sets the depth of one row of a module's Disk, or with `undefined` removes the row's own setting
+	 * (Reset: the key leaves the map, nothing is stored in its place). Only this row's entry is written: its
+	 * descendants follow it by the live rule. Refused (`false`, nothing written) for a row that is not the module's
+	 * folder or inside it, for Off on the module's own Disk (it offers One level or All levels), and for a module that
+	 * cannot show Disk. `false` too when nothing changed, so a repeated choice neither saves nor repaints. Plugin data
+	 * only: no file or folder is created, renamed, moved or deleted. */
+	setDiskDepth(viewId: string, nodeId: string, rowPath: string, depth: HierarchyDepth | undefined): boolean {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const root = host?.node.ref?.path;
+		if (!host || root === undefined || !this.isDiskOffered(host.view, host.node)) return false;
+		if (!isWithinRoot(root, rowPath)) return false;
+		if (depth !== undefined && !isHierarchyDepth(depth)) return false;
+		if (rowPath === root && depth === "off") return false;
+		if (!hier.setStoredDepth(host.node, hier.DISK_HIERARCHY_ID, rowPath, depth)) return false;
+		this.save();
+		return true;
+	}
+
 	/** PR-5: the ids of the rows in `viewId` that show Disk and whose folder is one of `folderPaths`, so the
 	 * live-refresh path can repaint them when a child is created, deleted or renamed. */
 	getDiskShownNodeIds(viewId: string, folderPaths: Set<string>): string[] {
@@ -2477,6 +2509,8 @@ export class ViewsManager {
 			// PR-5 (E10): a Disk row's stored state is keyed by its file path, so it moves with the rename. The module's
 			// own folder rename is covered too: every key under the old folder is under it by prefix.
 			if (hier.rewriteDiskRowPaths(node, oldPath, newPath)) changed = true;
+			// PR-7 (E2): a depth setting is keyed by the same vault paths, in every hierarchy's slice.
+			if (hier.rewriteDepthPaths(node, oldPath, newPath)) changed = true;
 			for (const holder of hier.hierarchyListOf(node)) {
 				if (holder.apiItemState) {
 					for (const item of Object.values(holder.apiItemState)) {

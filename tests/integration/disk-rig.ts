@@ -66,6 +66,7 @@ export function rig(files: string[], folders: string[], opts: { hidden?: Record<
 		Object.assign(fake, {
 			pseudoNodeForDiskRow: proto.pseudoNodeForDiskRow,
 			renderDiskRow: proto.renderDiskRow,
+			renderDiskRows: proto.renderDiskRows, // PR-7: a folder row that lists its children draws them through the same call
 			openRef: vi.fn(async (ref: { path: string }) => void opened.push(ref.path)),
 			openModuleContentsModal: vi.fn((path: string) => void modalsOpened.push(path)),
 			revealInNativeExplorer: vi.fn(),

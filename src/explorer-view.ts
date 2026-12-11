@@ -1,18 +1,20 @@
 import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal, Notice, Platform, TAbstractFile, TFile, TFolder, WorkspaceLeaf, renderResults, setIcon, setTooltip } from "obsidian";
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
-import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
-import { DISK_HIERARCHY_NAME, childrenOf, isDiskShown, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
+import { ApiItemState, ClickAction, HierarchyDepth, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
+import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, childrenOf, isDiskShown, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
 import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
 import { removalConfirmMessage } from "./removal-confirm";
 import { wireHierarchyChevron } from "./hierarchy-chevron";
-import { closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
+import { depthChoicesFor } from "./hierarchy-depth";
+import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
 import { openNameTypeDialog } from "./name-dialog";
 import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
 	MetaTarget,
 	RemovalResult,
+	ViewsManager,
 	collectApiSourceNodeIdPairs,
 	collectOutsideFolderSourceNodeIdPairs,
 	flattenMetaFolders,
@@ -45,7 +47,7 @@ import { ClickActionModal, ClickActionTarget } from "./click-action-modal";
 import { StatusDefinition, pluralizeStatusLabel } from "./statuses";
 import { openStatusPickerPopup } from "./status-popup";
 import { createInterfaceNote, findInterfaceNote } from "./interface-notes";
-import { listDiskRows, listModuleEntries } from "./module-listing";
+import { type DiskListingRules, listDiskRows, listModuleEntries } from "./module-listing";
 import { refTargetExists, suppressMiddleButtonAutoscroll, wireMiddleClickOpen } from "./middle-click-open";
 import { addBlock } from "./commands";
 import { addCreateModuleItem, startCreateModule, unitForRef } from "./create-module";
@@ -1187,6 +1189,63 @@ async function openTFile(plugin: Pick<AtlasPlugin, "app" | "settings">, file: TF
 		return;
 	}
 	await plugin.app.workspace.getLeaf(newTab).openFile(file);
+}
+
+/** PR-7 (G7): whether a Disk folder row lists its children (its depth resolves to One level or All levels; Off keeps
+ * it a leaf) and whether it is folded. Read live on every render, so a change on an ancestor shows with nothing written
+ * to this row. A fold never hides a filter match. */
+function diskFolderState(plugin: AtlasPlugin, filterActive: boolean, entry: TAbstractFile, view: View, moduleNode: ViewNode): { depth: HierarchyDepth; listsChildren: boolean; folded: boolean } {
+	if (!(entry instanceof TFolder)) return { depth: "off", listsChildren: false, folded: false };
+	const vm = plugin.viewsManager;
+	const depth = vm.getDiskDepth(view.id, moduleNode.id, entry.path).depth;
+	const listsChildren = depth !== "off";
+	const folded = listsChildren && vm.getDiskRowState(view.id, moduleNode.id, entry.path)?.collapsed === true && !filterActive;
+	return { depth, listsChildren, folded };
+}
+
+/** PR-7 (G7): whether a folder's listed rows hold a name match for the active filter, looking only as deep as the
+ * folder's own depth lists (an Off folder lists nothing, so nothing under it can match). */
+function diskFolderHasFilterMatch(plugin: AtlasPlugin, matches: (name: string) => boolean, view: View, moduleNode: ViewNode, folderPath: string, rules: DiskListingRules, showHidden: boolean): boolean {
+	if (plugin.viewsManager.getDiskDepth(view.id, moduleNode.id, folderPath).depth === "off") return false;
+	const children = listDiskRows(plugin.app.vault, folderPath, rules, { showHidden }).rows;
+	return children.some(({ entry }) => matches(entry.name) || (entry instanceof TFolder && diskFolderHasFilterMatch(plugin, matches, view, moduleNode, entry.path, rules, showHidden)));
+}
+
+/** PR-7 (G7/G18): the Disk entry's depth choices for one row of a module's Disk (the module's own folder, or a folder
+ * row under it). Plugin data only: a choice writes the row's one `depth` entry and the save repaints. A function, not a
+ * method, so the popup opener that uses it needs nothing from the view. */
+function diskDepthMenu(vm: ViewsManager, view: View, moduleNode: ViewNode, rowPath: string): DiskDepthMenu {
+	const rootPath = moduleNode.ref?.path ?? rowPath;
+	return {
+		model: () => {
+			const resolved = vm.getDiskDepth(view.id, moduleNode.id, rowPath);
+			return { choices: depthChoicesFor(rootPath, rowPath), current: resolved.depth, showReset: rowPath !== rootPath && resolved.own };
+		},
+		set: (depth) => {
+			vm.setDiskDepth(view.id, moduleNode.id, rowPath, depth);
+		},
+		reset: () => {
+			vm.setDiskDepth(view.id, moduleNode.id, rowPath, undefined);
+		},
+	};
+}
+
+/** PR-7 (G7): the popup a Disk folder row's chevron opens: its one Disk entry (marked while the row lists its
+ * children), whose right-click holds the depth choices. A folder row has no hierarchy to switch or add, so a click on
+ * the entry only closes the popup and there is no "New hierarchy". */
+function openDiskFolderPopup(vm: ViewsManager, moduleNode: ViewNode, view: View, rowPath: string, anchor: HTMLElement): void {
+	openHierarchyPopup({
+		anchor,
+		allowCreate: false,
+		getEntries: () => [{ id: DISK_HIERARCHY_ID, name: DISK_HIERARCHY_NAME, type: "disk", shown: vm.getDiskDepth(view.id, moduleNode.id, rowPath).depth !== "off", locked: true }],
+		onSwitch: () => {},
+		onCreate: () => Promise.resolve(false),
+		validateRename: () => ({ valid: false, message: "Disk can't be renamed" }),
+		onRename: () => {},
+		onDelete: () => {},
+		canDelete: () => false,
+		diskDepth: diskDepthMenu(vm, view, moduleNode, rowPath),
+	});
 }
 
 export class AtlasExplorerView extends ItemView {
@@ -2340,25 +2399,25 @@ export class AtlasExplorerView extends ItemView {
 	 * vault on every render through the same listing Module contents uses (`module-listing.ts`), so a created or
 	 * deleted file appears or goes without a refresh button, and nothing is stored until a row holds a status, note
 	 * or fold state. They are mirrors: no `ViewNode`, never counted as placed, no pill, not draggable. */
-	private async renderDiskRows(node: ViewNode, container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[]): Promise<void> {
+	private async renderDiskRows(node: ViewNode, container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[], parentPath?: string): Promise<void> {
 		const modulePath = node.ref?.path;
 		if (!modulePath) return;
+		// PR-7 (G7): `parentPath` is the folder whose direct children are listed. Absent, it is the module's own folder
+		// (its Disk); a folder row that resolves to One level or All levels lists its own children through the same call.
+		const listPath = parentPath ?? modulePath;
+		const isTopLevel = listPath === modulePath;
 		const sm = this.plugin.statusesManager;
 		const filterActive = !!this.filterText.trim();
 		// PR-6 (G21): Show hidden is per module and per view, off by default. With it off a hidden row (and everything
 		// under a hidden folder) is not listed at all, so it never takes a slot of the row cap; with it on it is
 		// listed dimmed and its menu offers Unhide.
 		const showHidden = this.plugin.isShowHiddenInModule(view.id, modulePath);
-		const listed = listDiskRows(
-			this.plugin.app.vault,
-			modulePath,
-			{
-				isHidden: (path) => this.plugin.isModuleItemHidden(path),
-				isPromotedRoot: (path) => getPromotedRoots().some((root) => root.vaultPath === path),
-				isExcluded: (path) => this.plugin.unitIndex.isExcludedPath(path),
-			},
-			{ showHidden }
-		).rows;
+		const listRules = {
+			isHidden: (path: string) => this.plugin.isModuleItemHidden(path),
+			isPromotedRoot: (path: string) => getPromotedRoots().some((root) => root.vaultPath === path),
+			isExcluded: (path: string) => this.plugin.unitIndex.isExcludedPath(path),
+		};
+		const listed = listDiskRows(this.plugin.app.vault, listPath, listRules, { showHidden }).rows;
 		interface DiskResolved {
 			entry: TAbstractFile;
 			hidden: boolean;
@@ -2367,7 +2426,8 @@ export class AtlasExplorerView extends ItemView {
 		}
 		const rows: DiskResolved[] = [];
 		for (const { entry, hidden } of listed) {
-			if (filterActive && !this.matchesFilter(entry.name)) continue;
+			// PR-7: a folder that does not match itself still shows while a row under it (as far as its depth lists) does.
+			if (filterActive && !this.matchesFilter(entry.name) && !(entry instanceof TFolder && diskFolderHasFilterMatch(this.plugin, (name) => this.matchesFilter(name), view, node, entry.path, listRules, showHidden))) continue;
 			const pseudo = this.pseudoNodeForDiskRow(entry.path, this.plugin.viewsManager.getDiskRowState(view.id, node.id, entry.path)?.explicitStatusId);
 			const governor = sm.findGoverningAncestor(ancestors, pseudo);
 			const status = governor ? sm.resolveNodeStatus(ancestors, pseudo) : null;
@@ -2396,9 +2456,15 @@ export class AtlasExplorerView extends ItemView {
 			rows.sort((a, b) => compareSortKeys(directMode, !!directGovernor.sortReverse, keyOf(a), keyOf(b)));
 		}
 
-		for (const { entry, pseudo, hidden } of rows) this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors, hidden);
+		for (const { entry, pseudo, hidden } of rows) {
+			this.renderDiskRow(entry, pseudo, container, view, node, depth, ancestors, hidden);
+			// PR-7 (G7): the rows under a folder that lists its children, drawn straight after it in the same container.
+			const state = diskFolderState(this.plugin, filterActive, entry, view, node);
+			if (state.listsChildren && !state.folded) await this.renderDiskRows(node, container, view, depth + 1, ancestors, entry.path);
+		}
 		// PR-6 (G9): a Disk row is a mirror, never a drop target; a drop on the rows is refused with a Notice naming Disk.
-		wireReadOnlyDropRefusal(container, readOnlyShownHierarchy(node) ?? { type: "disk", name: DISK_HIERARCHY_NAME }, {
+		// Wired once per module's list: a nested folder's rows sit inside the same container, so they are covered.
+		if (isTopLevel) wireReadOnlyDropRefusal(container, readOnlyShownHierarchy(node) ?? { type: "disk", name: DISK_HIERARCHY_NAME }, {
 			isDragging: () => !!this.dragPayload,
 			clearIndicators: () => {
 				this.clearDropIndicator();
@@ -2412,6 +2478,8 @@ export class AtlasExplorerView extends ItemView {
 
 	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, moduleNode: ViewNode, depth: number, ancestors: StatusGovernance[], hidden = false): void {
 		const isFolder = entry instanceof TFolder;
+		const vm = this.plugin.viewsManager;
+		const { depth: folderDepth, listsChildren, folded } = diskFolderState(this.plugin, !!this.filterText.trim(), entry, view, moduleNode);
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
 		row.style.paddingLeft = `${depth * 16}px`;
 		row.dataset.diskPath = entry.path;
@@ -2427,14 +2495,27 @@ export class AtlasExplorerView extends ItemView {
 		);
 		row.createSpan({ cls: "atlas-row-text", text: entry.name });
 		if (isFolder) {
-			// A child folder is a leaf: it never expands here, and the chevron on the left keeps "View module contents".
+			// PR-7 (G7): Off keeps the hover chevron, whose left-click is still "View module contents"; One level and All
+			// levels draw the fold chevron instead, and its left-click folds. Either way the chevron's right-click opens
+			// the popup with the one Disk entry, where the depth is set (the row's own menu gets nothing new, F1).
 			wireHierarchyChevron({
 				chevron,
 				row,
-				shows: false,
+				shows: listsChildren,
 				isModule: true,
+				openPopup: (anchor) => openDiskFolderPopup(this.plugin.viewsManager, moduleNode, view, entry.path, anchor),
 				openModuleContents: () => this.openModuleContentsModal(entry.path),
 			});
+			// What the row resolved to, for styling and for a test to read; never stored.
+			row.dataset.diskDepth = folderDepth;
+			row.toggleClass("atlas-row-disk-folded", folded);
+			if (listsChildren) {
+				setIcon(chevron, folded ? "chevron-right" : "chevron-down");
+				chevron.addEventListener("click", (evt) => {
+					evt.stopPropagation();
+					vm.setDiskRowCollapsed(view.id, moduleNode.id, entry.path, !folded);
+				});
+			}
 		}
 		row.addEventListener("mousedown", suppressMiddleButtonAutoscroll);
 		row.addEventListener("click", (evt) => {
@@ -6408,6 +6489,8 @@ export class AtlasExplorerView extends ItemView {
 			canDelete: (entry) => entry.type === "meta",
 			// PR-6 (G21): Show hidden / Hide hidden on the Disk entry's right-click, per module per view. Plugin data only;
 			// the tree is repainted because the plugin's setter only schedules the save.
+			// PR-7 (G7): the module's own Disk offers One level (the default) and All levels, never Off, and no Reset.
+			diskDepth: node.ref?.kind === "folder" ? diskDepthMenu(vm, view, node, node.ref.path) : undefined,
 			diskShowHidden: node.ref?.kind === "folder" ? {
 						isOn: () => this.plugin.isShowHiddenInModule(view.id, node.ref!.path),
 						set: (show) => {

@@ -222,12 +222,13 @@ describe("G4: delete", () => {
 		expect(vm.getHierarchyEntries(view.id, node.id).map((e) => e.name)).toEqual(["Disk", "Meta"]);
 	});
 
-	// PR-6 (G21): Disk's right-click has one entry, Show hidden / Hide hidden, and never Rename or Delete.
-	it("Disk has no delete or rename: its right-click offers only Show hidden, and picking it switches it on for this module and view", async () => {
+	// PR-6 (G21): Disk's right-click never has Rename or Delete. PR-7 (G7, GP3) puts the depth choices (One level, All
+	// levels) before PR-6's Show hidden / Hide hidden, which is unchanged and still last.
+	it("Disk has no delete or rename: its right-click offers the depth choices then Show hidden, and picking it switches it on for this module and view", async () => {
 		await openPopup();
 		rightClick(entry("Disk"));
 		expect(menus).toHaveLength(1);
-		expect(menus[0].items.map((i) => i.title)).toEqual(["Show hidden"]);
+		expect(menus[0].items.map((i) => i.title)).toEqual(["One level", "All levels", "Show hidden"]);
 		clickMenuItem("Show hidden");
 		expect(shownHidden.has(`${view.id}|FDE Play`)).toBe(true);
 		expect(fake.queueRender).toHaveBeenCalled();
@@ -238,7 +239,7 @@ describe("G4: delete", () => {
 		shownHidden.add(`${view.id}|FDE Play`);
 		await openPopup();
 		rightClick(entry("Disk"));
-		expect(menus[0].items.map((i) => i.title)).toEqual(["Hide hidden"]);
+		expect(menus[0].items.map((i) => i.title)).toEqual(["One level", "All levels", "Hide hidden"]);
 		clickMenuItem("Hide hidden");
 		expect(shownHidden.size).toBe(0);
 	});
