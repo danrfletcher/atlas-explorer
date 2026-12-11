@@ -6,7 +6,7 @@ title: Data sources
 
 # Data sources
 
-A **data source** fills a Folder (or any other view item) with rows pulled from somewhere else. Right-click the item and choose **Data source…**, pick a **Source type**, and save. There are four types:
+A **data source is a hierarchy**: one named child list of an item, filled with rows pulled from somewhere else (see [Hierarchies](using-the-explorer.md#hierarchies)). To make one, right-click the item's chevron to open the hierarchy popup, click **+**, enter a **name**, pick a **type** and fill in that type's settings under it, then **Create**. There are four types:
 
 | Type | Rows come from |
 |---|---|
@@ -15,11 +15,17 @@ A **data source** fills a Folder (or any other view item) with rows pulled from 
 | **Markdown table** | A table inside a note in your vault. |
 | **CSV** | A `.csv` file in your vault. |
 
-A data source can sit on a Folder **or on any view item** (a module, a file, a block), and an item that holds one can still have its own nested children. Rows from a source behave like any other child of that item: they can have a [status](statuses.md), a note, be [sorted](sorting.md), and be nested under each other.
+A data-source hierarchy can sit on a Folder **or on any view item** (a module, a file, a block). Anything you place by hand under the same item goes in a separate **Meta** hierarchy, shown one at a time with the source, never mixed into its list. Rows from a source can have a [status](statuses.md) and a note, and are ordered by the hierarchy's [sort](sorting.md#sorting-per-hierarchy); each can hold its own Meta hierarchy, but a row can't be dragged out of its hierarchy and nothing can be dropped into it.
 
 **A source only ever reads.** It never writes back to the API, the file or the folder. A source's output is always one flat list of rows.
 
-On the item's right-click menu, a sourced item also offers **Refresh now** and **Remove data source**. Removing a source keeps its current rows as plain rows and just stops refreshing. Removing an item that holds a source from the view asks you to confirm first.
+Manage a data source from its entry in the hierarchy popup:
+
+- **Edit...** opens the same dialog, filled in. The type is fixed; **Save** changes the name and settings and refreshes by the Fill mode below.
+- **Refresh now** is on the entry's right-click.
+- **Delete** removes the hierarchy and **deletes its rows**, with their statuses and notes. A confirmation counts them first (for example "12 rows, 3 with statuses"; items you placed under those rows go to the inbox). There is no Detach and no way to keep the rows as plain rows.
+- A hierarchy name is unique on its item, ignoring case.
+- Removing an item that holds a source from the view asks you to confirm first.
 
 ## Fill mode
 
@@ -46,7 +52,7 @@ Pulls rows from a JSON endpoint.
 
 **JavaScript mapping.** The mapping mode toggle switches to a function `(response) => [{ id, label, secondary, extra }]` (`secondary` and `extra` optional). Switching pre-fills the equivalent code; switching back to drag mapping warns that the code will be discarded. The function runs with Atlas's full trust, with no sandbox, and only the request itself has a time limit.
 
-**Refresh.** Two independent toggles, both off by default: **Refresh when Atlas view loads**, and **Refresh every** N minutes (minimum 5, runs only while the view is open; stale views refresh on next visit). **Refresh now** is always on the menu. A connection dot on the item shows the last result; if the endpoint is unreachable, the dot goes red with a tooltip ("unreachable, last updated 3 h ago") and rows still show from the cache. On mobile, API sources show their cached rows and don't fetch.
+**Refresh.** Two independent toggles, both off by default: **Refresh when Atlas view loads**, and **Refresh every** N minutes (minimum 5, runs only while the view is open; stale views refresh on next visit). **Refresh now** is always on the hierarchy's right-click. A connection dot on the item shows the last result; if the endpoint is unreachable, the dot goes red with a tooltip ("unreachable, last updated 3 h ago") and rows still show from the cache. On mobile, API sources show their cached rows and don't fetch.
 
 ### Source click action
 
@@ -111,7 +117,7 @@ Removing a *not found* row is per row (**Remove**), with no bulk action and no u
 
 ## Folder
 
-Fills the item with the children of a folder, **one level** by default. A Folder hierarchy has the same depth choices as Disk: right-click its entry in the hierarchy popup for **One level** or **All levels** (and **Reset** once you have changed it). A sub-folder row it lists reaches **Off**, **One level** and **All levels** from its own chevron's right-click (open the popup, then right-click the Folder hierarchy's entry); a sub-folder follows the nearest setting above it and starts **Off** under One level. **Off** lists nothing under that folder and leaves **View module contents** on its chevron. The depth is read live from the folder, never copied: Atlas stores only the choices you make, never changes a file or folder, and a folder with more than 500 children draws 500 and an **N more. Show 500 more** row. The same works for an Outside vault folder, whose rows can't be dragged or opened. A Folder hierarchy beside a module's own Disk keeps its own depth; deleting the Folder hierarchy removes its choices and leaves Disk's. **Show hidden** belongs to Disk only. The vault root can't be a Folder path: **/**, **.**, blank and the like are refused, in **+** and in **Edit...** alike.
+Fills the item with the children of a folder. It lists **one level** by default and can list the whole subtree: see [Depth](using-the-explorer.md#depth) for what **Off**, **One level**, **All levels** and **Reset** do. Right-click its entry in the hierarchy popup for **One level** or **All levels** (and **Reset** once you have changed it). A sub-folder row it lists reaches **Off**, **One level** and **All levels** from its own chevron's right-click (open the popup, then right-click the Folder hierarchy's entry); a sub-folder follows the nearest setting above it and starts **Off** under One level. **Off** lists nothing under that folder and leaves **View module contents** on its chevron. The depth is read live from the folder, never copied: Atlas stores only the choices you make, never changes a file or folder, and a folder with more than 500 children draws 500 and an **N more. Show 500 more** row. The same works for an Outside vault folder, whose rows can't be dragged or opened. A Folder hierarchy beside a module's own Disk keeps its own depth; deleting the Folder hierarchy removes its choices and leaves Disk's. **Show hidden** belongs to Disk only. The vault root can't be a Folder path: **/**, **.**, blank and the like are refused, in **+** and in **Edit...** alike.
 
 - **Location**: **Inside vault** (pick a vault folder with the search box) or **Outside vault** (an absolute path on this device; a connection dot shows green when the path resolves and red when it doesn't).
 - **Show files** / **Show folders**: which kinds of child to list.

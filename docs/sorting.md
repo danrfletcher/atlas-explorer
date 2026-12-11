@@ -40,4 +40,4 @@ Drop on a row's **top or bottom quarter** to place the dragged item next to that
 
 ## Sorting per hierarchy
 
-A row with several hierarchies (Disk, Meta, data sources) keeps one sort for each. **Sort children…** sets the sort of the hierarchy the row shows; switching hierarchy from the chevron shows that hierarchy's own sort. Duplicate copies every hierarchy's sort. Statuses stay on the row, so sorting by status works in any hierarchy.
+A row with several [hierarchies](using-the-explorer.md#hierarchies) (Disk, Meta, data sources) keeps one sort for each. **Sort children…** sets the sort of the hierarchy the row shows; switching hierarchy from the chevron shows that hierarchy's own sort. Duplicate copies every hierarchy's sort. Statuses stay on the row, so sorting by status works in any hierarchy.

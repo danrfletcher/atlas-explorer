@@ -6,7 +6,7 @@ title: Statuses
 
 # Statuses
 
-Statuses let you mark items with a colored dot (Triage, In progress, Complete…) without ever moving a file. A status belongs to an item *in the explorer*, not to a folder on disk.
+Statuses let you mark items with a colored dot (Triage, In progress, Complete…) without ever moving a file. A status belongs to an item *in the explorer*, not to a folder on disk, and not to a [hierarchy](using-the-explorer.md#hierarchies): it stays on the item when you switch an item's hierarchy, and a Disk row and a Meta row of the same file carry their own.
 
 ## Status sets
 

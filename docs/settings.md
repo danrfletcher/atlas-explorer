@@ -149,6 +149,6 @@ Everything else is on the explorer's right-click menus; see [Using the explorer]
 
 ## Where Atlas keeps its data
 
-In the plugin's `data.json`: your settings, views and their trees, manual promotions, dismissed and added items, status sets and the data-source configuration and cached rows. Two things are deliberately kept on the device only and never synced: **API headers** and **outside-the-vault folder paths** (both can hold things that are specific to one machine or secret), and the MCP port and token.
+In the plugin's `data.json`: your settings, views and their trees (each item's hierarchies, which one it shows, and the depth you set on a Disk or Folder hierarchy), the Show hidden choice per module and per view, manual promotions, dismissed and added items, status sets and the data-source configuration and cached rows. The first time a version with hierarchies loads your data, it keeps a copy of the old file as `data.pre-hierarchies.json` next to it (see [Upgrading](upgrading.md)). Two things are deliberately kept on the device only and never synced: **API headers** and **outside-the-vault folder paths** (both can hold things that are specific to one machine or secret), and the MCP port and token.
 
 The render log is separate: `render-log.json` in the plugin folder (see **Copy render log** above), so log writes never rewrite `data.json`.
