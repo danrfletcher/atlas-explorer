@@ -562,7 +562,25 @@ describe("E6 — deleting a Folder removes its itemState along with source/cache
 		expect(vm.getNode(view.id, folder.id)).toBeNull();
 	});
 
-	it("deleting a Folder promotes its children up one level rather than discarding them (existing invariant, unaffected by API fields)", () => {
+	it("deleting a Folder that shows its Meta hierarchy promotes its children up one level rather than discarding them", () => {
+		const vm = makeManager();
+		const view = vm.getViews()[0];
+		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
+		const child = vm.addMetaFolder(view.id, folder.id, "Child")!;
+		vm.setApiSource(view.id, folder.id, makeSource());
+		// PR-3: setting a source makes it the shown hierarchy, and only the shown Meta hierarchy lifts; show Meta again.
+		const meta = vm.getNode(view.id, folder.id)!.hierarchies!.find((h) => h.type === "meta")!;
+		vm.switchHierarchy(view.id, folder.id, meta.id);
+
+		vm.deleteMetaFolder(view.id, folder.id);
+
+		expect(vm.getNode(view.id, child.id)).not.toBeNull();
+		expect(view.root.map((n) => n.id)).toContain(child.id);
+	});
+
+	// PR-3 reverses the old rule for this case: with the source shown nothing lifts, and what was hand-placed in the
+	// Meta hierarchy goes back to the inbox (an Atlas folder in it is only arrangement and is lost).
+	it("deleting a Folder that shows its API source lifts nothing", () => {
 		const vm = makeManager();
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
@@ -571,7 +589,8 @@ describe("E6 — deleting a Folder removes its itemState along with source/cache
 
 		vm.deleteMetaFolder(view.id, folder.id);
 
-		expect(vm.getNode(view.id, child.id)).not.toBeNull();
+		expect(vm.getNode(view.id, child.id)).toBeNull();
+		expect(view.root).toHaveLength(0);
 	});
 });
 

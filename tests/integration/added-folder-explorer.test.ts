@@ -571,6 +571,33 @@ describe("Atlas #13 PR-2 — module-icon drop keeps a placed file where it was p
 		});
 	});
 
+	describe("a demoted block's removal clears the device-local source state of rows it took with it (PR-3)", () => {
+		it("a block row holding an API source has its device-local state cleared when the post-move clean-up removes it", async () => {
+			const block: UnitRef = { kind: "block", path: "Note.md", subpath: "^b1" };
+			const ctx = makePr2Ctx(["Note.md"]);
+			const forget = vi.fn();
+			(ctx.explorer.plugin as unknown as { forgetDeviceLocalSourceState: unknown }).forgetDeviceLocalSourceState = forget;
+			ctx.index.addManualPromotion(block);
+			ctx.index.onMetadataResolved();
+			const holder = ctx.views.placeUnit(ctx.view.id, block, null)!;
+			holder.hierarchies = [
+				{ id: "h-api", name: "API", type: "api", children: [], apiItemState: {}, apiSource: { type: "api", url: "https://api.example.com/items", method: "GET", mapping: { idField: "id", labelField: "name" }, mode: "merge", refreshOnViewLoad: false } },
+			] as unknown as ViewNode["hierarchies"];
+			holder.shownHierarchyId = "h-api";
+			ctx.index.removeManualPromotion(block); // nothing keeps it a unit after the move
+
+			await dragNodeOntoMod(ctx, ctx.view.id, holder.id);
+			confirms[0].onConfirm();
+			await flush();
+			expect(forget).not.toHaveBeenCalled();
+			ctx.app.metadataCache.trigger("resolved");
+
+			expect(refsOf(ctx.views.getViews()[0])).toEqual([]);
+			expect(forget).toHaveBeenCalledTimes(1);
+			expect(forget).toHaveBeenCalledWith(holder.id);
+		});
+	});
+
 	describe("unchanged behaviour guards (F7)", () => {
 		it("the confirm text and 'Add' label are unchanged, and exactly one fileManager.renameFile (plus its vault rename) is the only write", async () => {
 			const ctx = makePr2Ctx(["Note.md"]);

@@ -68,7 +68,7 @@ describe("the shown hierarchy is what placement and drag use", () => {
 	});
 });
 
-describe("remove from view lifts the children of every hierarchy one level", () => {
+describe("remove from view follows the one removal rule (PR-3)", () => {
 	it("a Meta-only row lifts its children to where the row sat", () => {
 		const vm = load();
 		vm.unplaceNode("v", "meta-only");
@@ -76,17 +76,34 @@ describe("remove from view lifts the children of every hierarchy one level", () 
 		expect(vm.getNode("v", "meta-only")).toBeNull();
 	});
 
-	it("a row with both and an Inside Vault Folder source lifts the hand-placed and the managed rows, released from the source (0.11.0 rule)", () => {
+	// PR-3 changes this rule: 0.11.0 lifted every child, managed or not. Now only the shown Meta hierarchy lifts;
+	// the Folder source's rows are deleted with the row (they are mirrors of the folder, so they simply reappear
+	// as inbox rows).
+	it("a row with both and an Inside Vault Folder source, showing Meta, lifts the hand-placed rows and deletes the source rows", () => {
 		const vm = load();
 		vm.unplaceNode("v", "both");
-		const root = vm.getView("v")!.root;
-		expect(ids(root)).toEqual(expect.arrayContaining(["b-m", "b-s"]));
-		expect(root.find((n) => n.id === "b-s")).not.toHaveProperty("folderSourceManaged");
+		const rootIds = ids(vm.getView("v")!.root);
+		expect(rootIds).toEqual(["meta-only", "src-only", "b-m"]);
+		expect(vm.getNode("v", "b-s")).toBeNull();
 	});
 
-	it("an Outside Vault Folder source drops its managed rows with the row and lifts the hand-placed ones", () => {
+	// PR-3 changes this rule too: setFolderSource makes the source the shown hierarchy, and with a sourced hierarchy
+	// shown nothing lifts, so the hand-placed row goes back to the inbox with the managed ones deleted.
+	it("an Outside Vault Folder source that is shown lifts nothing: the hand-placed row goes to the inbox", () => {
 		const vm = load();
 		vm.setFolderSource("v", "both", { ...FOLDER, location: "outside" } as FolderSourceConfig);
+		vm.unplaceNode("v", "both");
+		const rootIds = ids(vm.getView("v")!.root);
+		expect(rootIds).not.toContain("b-m");
+		expect(rootIds).not.toContain("b-s");
+		expect(vm.getNode("v", "b-m")).toBeNull();
+	});
+
+	it("an Outside Vault Folder source with Meta shown lifts the hand-placed row and drops the managed ones", () => {
+		const vm = load();
+		vm.setFolderSource("v", "both", { ...FOLDER, location: "outside" } as FolderSourceConfig);
+		const meta = vm.getNode("v", "both")!.hierarchies!.find((h) => h.type === "meta")!;
+		vm.switchHierarchy("v", "both", meta.id);
 		vm.unplaceNode("v", "both");
 		const rootIds = ids(vm.getView("v")!.root);
 		expect(rootIds).toContain("b-m");

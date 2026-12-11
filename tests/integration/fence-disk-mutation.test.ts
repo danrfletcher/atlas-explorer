@@ -5,6 +5,8 @@ import { DEFAULT_SETTINGS } from "../../src/settings";
 import type { AtlasSettings } from "../../src/settings";
 import { StatusesManager } from "../../src/statuses";
 import { AtlasExplorerView } from "../../src/explorer-view";
+import { ViewsManager } from "../../src/views";
+import type { ViewNode } from "../../src/types";
 import { openRepaintRig, RepaintRig } from "./repaint-rig";
 import { buildFixture, inboxKeys, keysOf } from "../auto-promotion-fixtures";
 import type { Fixture } from "../auto-promotion-fixtures";
@@ -135,5 +137,80 @@ describe("fence F1: no vault mutation from the auto-promotion switch", () => {
 		expect(g.mutatingCalls()).toEqual([]);
 		expect(g.fired()).toEqual([]);
 		expect(DEFAULT_SETTINGS.autoPromotion).toBe(false);
+	});
+});
+
+/** Hierarchies per item (PR-3, F2): removal, Duplicate (Meta) and Sort children… only rearrange Atlas's own data.
+ * They never write to the vault or edit a note, whichever hierarchy is shown. The same guard as above, driven
+ * through the real `ViewsManager` over a Folder with Meta, a second Meta, an API and a CSV hierarchy, and a
+ * module that shows Disk. */
+describe("fence F2 (hierarchies): removal, Duplicate and Sort make no vault write", () => {
+	const unitRow = (id: string, path: string): ViewNode => ({ id, type: "unit", ref: { kind: "file", path }, children: [] }) as ViewNode;
+	const folderRow = (id: string, shown: string): ViewNode =>
+		({
+			id,
+			type: "meta",
+			label: id,
+			shownHierarchyId: shown,
+			hierarchies: [
+				{ id: `${id}-m`, name: "Meta", type: "meta", children: [unitRow(`${id}-a`, "A.md")] },
+				{ id: `${id}-x`, name: "Example 2", type: "meta", children: [unitRow(`${id}-b`, "B.md")] },
+				{ id: `${id}-api`, name: "API", type: "api", children: [], apiSource: { type: "api", url: "https://x.test/i", method: "GET", mapping: { idField: "id", labelField: "n" }, mode: "merge", refreshOnViewLoad: false } },
+				{ id: `${id}-csv`, name: "CSV", type: "csv", children: [], csvSource: { type: "csv", path: "Boats.csv", mapping: { idField: "id", labelField: "n" }, mode: "merge" } },
+			],
+		}) as unknown as ViewNode;
+	const moduleRow: ViewNode = { id: "mod", type: "unit", ref: { kind: "folder", path: "FDE Play" }, children: [], shownHierarchyId: "disk" } as unknown as ViewNode;
+
+	function rig() {
+		const fx = buildFixture();
+		const g = guard(fx);
+		for (const path of ["A.md", "B.md", "Boats.csv"]) if (!fx.app.vault.getAbstractFileByPath(path)) fx.app.vault.seedFile(path);
+		const view = { id: "fence", name: "Fence", inboxMode: "view" as const, root: [folderRow("f-meta", "f-meta-m"), folderRow("f-api", "f-api-api"), folderRow("f-csv", "f-csv-csv"), moduleRow] };
+		const vm = new ViewsManager(fx.app as unknown as App, [view], "fence", () => {});
+		return { fx, g, vm, files: () => fx.app.vault.getFiles().map((f) => f.path).sort() };
+	}
+
+	it("Remove from view and Delete folder on every shown hierarchy, and on a module showing Disk, write nothing", () => {
+		const { fx, g, vm, files } = rig();
+		const before = files();
+		const calls = fx.app.vault.calls.length;
+		vm.unplaceNode("fence", "f-meta");
+		vm.deleteMetaFolder("fence", "f-api");
+		vm.unplaceNode("fence", "f-csv");
+		vm.unplaceNode("fence", "mod");
+		expect(g.mutatingCalls()).toEqual([]);
+		expect(g.fired()).toEqual([]);
+		expect(fx.app.vault.calls.length).toBe(calls);
+		expect(files()).toEqual(before);
+		expect(fx.app.vault.contents.size).toBe(0);
+	});
+
+	it("Duplicate on every shown hierarchy writes nothing", () => {
+		const { fx, g, vm, files } = rig();
+		const before = files();
+		const calls = fx.app.vault.calls.length;
+		for (const id of ["f-meta", "f-api", "f-csv", "mod"]) vm.duplicateNode("fence", id);
+		expect(g.mutatingCalls()).toEqual([]);
+		expect(g.fired()).toEqual([]);
+		expect(fx.app.vault.calls.length).toBe(calls);
+		expect(files()).toEqual(before);
+		expect(fx.app.vault.contents.size).toBe(0);
+	});
+
+	it("Sort children… on every hierarchy, switching between them, writes nothing", () => {
+		const { fx, g, vm, files } = rig();
+		const before = files();
+		const calls = fx.app.vault.calls.length;
+		for (const hid of ["f-meta-m", "f-meta-x", "f-meta-api", "f-meta-csv"]) {
+			vm.switchHierarchy("fence", "f-meta", hid);
+			vm.updateStatusGovernance("fence", "f-meta", { sortMode: "alphabetical", sortReverse: true });
+			vm.updateStatusGovernance("fence", "f-meta", { sortMode: undefined });
+		}
+		vm.updateStatusGovernance("fence", "mod", { sortMode: "modified" });
+		expect(g.mutatingCalls()).toEqual([]);
+		expect(g.fired()).toEqual([]);
+		expect(fx.app.vault.calls.length).toBe(calls);
+		expect(files()).toEqual(before);
+		expect(fx.app.vault.contents.size).toBe(0);
 	});
 });

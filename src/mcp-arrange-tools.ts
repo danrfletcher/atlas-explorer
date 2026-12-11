@@ -5,7 +5,7 @@ import { resolveViewForWrite, vaultIdentity, viewIdentity } from "./mcp-status-t
 import { UnitIndex } from "./unit-index";
 import { UnitRef, View, ViewNode, nodeHoldsLiveDataSource, unitRefsEqual, unitToRef } from "./types";
 import { ViewsManager } from "./views";
-import { childrenOf as shownChildrenOf, flatChildren } from "./hierarchies";
+import { childrenOf as shownChildrenOf, subtreeOf } from "./hierarchies";
 
 /**
  * PR-3.F1: the five arranging MCP tools — `add_node`, `move_node`, `remove_node`, `create_folder`,
@@ -393,24 +393,24 @@ export function createMoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 	};
 }
 
-/** G5: removes exactly one node instance by id via `ViewsManager.unplaceNode` — its children lift
- * up one level into its old slot (the UI's own "Remove from view" behaviour), including
- * `unplaceNode`'s own `promotableChildren` filter for a Folder-source-owner's managed children. The
- * reply's `liftedChildIds` is only the subset of the removed node's own direct children that are
- * still findable in the view immediately afterward — a managed child `promotableChildren` dropped
- * along with its Outside-Vault owner is correctly absent from it, never misreported as "lifted".
+/** G5: removes exactly one node instance by id via `ViewsManager.unplaceNode`, which applies the one shared
+ * removal rule (PR-3 of "Hierarchies per item"): the shown Meta hierarchy's rows lift into its old slot, the
+ * other Meta hierarchies' rows go back to the inbox, source rows are deleted and Disk is dropped; a
+ * Folder-source-owner's own managed children are dropped by `promotableChildren`. There is no confirmation
+ * here: the caller named the node. The reply's `liftedChildIds` is the rows that now sit in its old slot,
+ * never a row that was dropped or sent to the inbox.
  *
- * R3 review: also matches the UI's "Remove from view" in clearing a sourced node's device-local
- * state (its `ApiHeadersStore` headers and/or `FolderSourcePathStore` Outside-Vault path) before
- * unplacing it — otherwise a removed API/CSV/table/Folder-sourced node's bearer token or Outside
- * path would linger on the device under a dead node id. The reply's `sourceRemoved` says whether
- * this happened, standing in for the UI's own confirmation dialog for a sourced node. */
+ * R3 review: also matches the UI's "Remove from view" in clearing device-local state (`ApiHeadersStore`
+ * headers and/or `FolderSourcePathStore` Outside-Vault path) for every removed row that held a data source, in
+ * any hierarchy — otherwise a removed API/CSV/table/Folder-sourced node's bearer token or Outside path would
+ * linger on the device under a dead node id. State is cleared only for rows the removal really took out, after
+ * it ran. The reply's `sourceRemoved` says whether the removed node itself held one. */
 export function createRemoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 	return {
 		name: "remove_node",
 		description:
-			'Removes exactly one node instance by id from a view. Its children lift up one level into its old slot — matching "Remove from view" in the UI — never discarded ' +
-			'silently. If the node holds a live data source (API, CSV, Markdown-table or Folder), its device-local headers and/or Outside-Vault path are cleared too, same as ' +
+			'Removes exactly one node instance by id from a view. The rows of the hierarchy it shows lift up one level into its old slot — matching "Remove from view" in the UI — never discarded ' +
+			'silently; rows of its other Atlas-folder hierarchies go back to the inbox, and data-source rows are deleted. If the node holds a live data source (API, CSV, Markdown-table or Folder), its device-local headers and/or Outside-Vault path are cleared too, same as ' +
 			'the UI\'s own "Remove from view" — the reply\'s "sourceRemoved" says whether this happened. Never touches the filesystem.',
 		inputSchema: {
 			type: "object",
@@ -427,13 +427,14 @@ export function createRemoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			if (!node) {
 				throw new McpArrangeNodeNotFoundError(`remove_node: no node with id "${nodeId}" was found in view "${view.name}".`);
 			}
-			const directChildIds = flatChildren(node).map((c) => c.id);
 			const sourceRemoved = nodeHoldsLiveDataSource(node);
-			if (sourceRemoved) ctx.forgetDeviceLocalSourceState(nodeId);
+			// Rows that hold a source, found before the removal (their ids are what the device-local stores key on).
+			const sourcedIds = new Set(subtreeOf([node]).filter(nodeHoldsLiveDataSource).map((row) => row.id));
 
-			viewsManager.unplaceNode(view.id, nodeId);
+			const result = viewsManager.unplaceNode(view.id, nodeId);
+			for (const id of result?.removedNodeIds ?? []) if (sourcedIds.has(id)) ctx.forgetDeviceLocalSourceState(id);
 
-			const liftedChildIds = directChildIds.filter((id) => viewsManager.getNode(view.id, id) !== null);
+			const liftedChildIds = result?.liftedIds ?? [];
 			return { vault: vaultIdentity(ctx), view: viewIdentity(view), removedNodeId: nodeId, liftedChildIds, sourceRemoved };
 		},
 	};

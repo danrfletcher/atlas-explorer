@@ -226,7 +226,7 @@ describe("attribution through the real stores, wired the way main.ts wires them"
 		index.onChange(() => env.fireUnitIndexChange());
 		// The stores the drop path reads and writes are the real ones.
 		const vm = ex.plugin.viewsManager as unknown as Record<string, unknown>;
-		for (const key of ["getView", "moveNode", "placeUnit", "unplaceNode"]) {
+		for (const key of ["getView", "moveNode", "placeUnit", "unplaceNode", "describeRemoval", "getNode"]) {
 			vm[key] = (...args: unknown[]) => (views as unknown as Record<string, (...a: unknown[]) => unknown>)[key](...args);
 		}
 		return { views, index, viewId: views.getViews()[0].id };

@@ -1,4 +1,4 @@
-import { hasSource } from "./hierarchies";
+import { hasAnySource } from "./hierarchies";
 
 
 /** A stable reference to a unit, persisted in plugin data (manual promotions, later views). */
@@ -257,7 +257,15 @@ export interface ViewNode extends StatusGovernance {
 	/** Sparse depth settings, keyed by hierarchy id and then by row key. Declared for the Disk and
 	 * Folder depth settings that a later PR writes; nothing writes it yet. */
 	depth?: Record<string, Record<string, HierarchyDepth>>;
+	/** The sort of this row's Disk hierarchy, which is derived and has no stored `Hierarchy` to carry its own
+	 * (a stored hierarchy keeps its sort on itself). Read and written only through `src/hierarchies.ts`. */
+	diskSort?: SortFields;
 }
+
+/** The two fields that make up a list's sort. They live on a `Hierarchy` (Sort children… is per hierarchy), on the
+ * row itself only while the row has no hierarchy (or is still in the pre-hierarchies shape), and on `View` for
+ * the view root. */
+export type SortFields = Pick<StatusGovernance, "sortMode" | "sortReverse">;
 
 /** What kind of child list a hierarchy is. `disk` is declared for a later PR and is never stored. */
 export type HierarchyType = "meta" | "disk" | "folder" | "api" | "markdown-table" | "csv";
@@ -318,7 +326,7 @@ export interface SourceFields {
  * under the item while it is the shown hierarchy; a data-source hierarchy also holds that source's
  * config, cache and per-row state. A Meta hierarchy holds hand-placed rows (and, for a row that
  * only has static source rows left from a removed data source, those rows' state). */
-export interface Hierarchy extends SourceFields {
+export interface Hierarchy extends SourceFields, SortFields {
 	id: string;
 	name: string;
 	type: HierarchyType;
@@ -326,12 +334,12 @@ export interface Hierarchy extends SourceFields {
 }
 
 /** PR-1 (G15), shared with PR-3.F1's `remove_node` MCP tool: true when a node holds a live data
- * source — its device-local headers (`ApiHeadersStore`) and/or Outside-Vault path
+ * source in any of its hierarchies, shown or not (PR-3 of "Hierarchies per item") — its device-local headers (`ApiHeadersStore`) and/or Outside-Vault path
  * (`FolderSourcePathStore`) are what a removal would otherwise leave behind on this device. A
  * single source of truth so the explorer's own "Remove from view" and the MCP's `remove_node`
  * can never drift on which nodes count. */
 export function nodeHoldsLiveDataSource(node: ViewNode): boolean {
-	return hasSource(node);
+	return hasAnySource(node);
 }
 
 /** A single request header, e.g. `Authorization: Bearer …`. Never persisted in `data.json` — see

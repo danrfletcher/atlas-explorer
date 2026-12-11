@@ -2,7 +2,8 @@ import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
-import { childrenOf, itemHolderOf, shownFieldsOf, showsHierarchy, sourceFieldsOf } from "./hierarchies";
+import { childrenOf, itemHolderOf, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
+import { removalConfirmMessage } from "./removal-confirm";
 import { wireHierarchyChevron } from "./hierarchy-chevron";
 import { closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
 import { openNameTypeDialog } from "./name-dialog";
@@ -10,6 +11,7 @@ import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
 	MetaTarget,
+	RemovalResult,
 	collectApiSourceNodeIdPairs,
 	collectOutsideFolderSourceNodeIdPairs,
 	flattenMetaFolders,
@@ -795,6 +797,18 @@ interface SourceMenuHost {
 	refreshFolderSource(view: View, node: ViewNode): void;
 	refreshCsvSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
 	refreshMarkdownTableSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
+}
+
+/** Runs one removal (PR-3 of "Hierarchies per item") and then clears the device-local source state (headers,
+ * Outside-Vault path) of every row that held a source, in any of its hierarchies, and really left the view. It is
+ * called only after the confirmation, so a cancel never reaches it; a row that is already gone removes nothing and
+ * clears nothing, and a row that lifted into the old slot keeps its state. */
+function removeRowByRule(plugin: Pick<AtlasPlugin, "viewsManager" | "forgetDeviceLocalSourceState">, viewId: string, nodeId: string, remove: (nodeId: string) => RemovalResult | null): void {
+	const node = plugin.viewsManager.getNode(viewId, nodeId);
+	if (!node) return;
+	const sourcedIds = new Set(subtreeOf([node]).filter(nodeHoldsLiveDataSource).map((row) => row.id));
+	const result = remove(nodeId);
+	for (const id of result?.removedNodeIds ?? []) if (sourcedIds.has(id)) plugin.forgetDeviceLocalSourceState(id);
 }
 
 /** Display name for a unit node, from its ref's basename — used where a row's own label isn't to hand. */
@@ -3290,7 +3304,8 @@ export class AtlasExplorerView extends ItemView {
 		// wrongly kept applying an inherited status sort even after this list's own direct parent
 		// was switched to an explicit non-status mode (or explicit Manual), since neither of those
 		// ever clears `sortGovernor` itself — only `activeSortFor`'s own-setting-wins rule does.
-		const directGovernor = ancestors[0];
+		// PR-3 of "Hierarchies per item": the parent's sort is the sort of the hierarchy it shows.
+		const directGovernor = ancestors[0] ? withShownSort(ancestors[0]) : undefined;
 		const sortGovernor = sm.findSortGovernor(ancestors);
 		const activeStatusSort = activeSortFor(directGovernor ?? {}, sortGovernor);
 		if (activeStatusSort?.mode === "status" && sortGovernor?.statusSetId) {
@@ -3865,7 +3880,7 @@ export class AtlasExplorerView extends ItemView {
 			// PR-2 (G13): shows only when this Folder's own children are actually sorted
 			// (`findSortGovernor` with `node` prepended — same convention `renderNodeList` itself
 			// uses when it recurses into `node.children` below).
-			this.renderSortIndicator(row, node, this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
+			this.renderSortIndicator(row, withShownSort(node), this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
 
 			// PR 20: a meta row's plain click has no open target — safe to bind unconditionally, since
 			// with no Click action (Atlas-18) the behavior ("nothing happens") is preserved exactly for a
@@ -3962,8 +3977,8 @@ export class AtlasExplorerView extends ItemView {
 		// A row with no children has nothing to sort, so the status sort it would only inherit from
 		// a governor above is not shown (that would put an icon on every leaf in a sorted list); an
 		// explicitly set own mode still shows.
-		if (childrenOf(node).length > 0 || node.sortMode !== undefined) {
-			this.renderSortIndicator(row, node, this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
+		if (childrenOf(node).length > 0 || sortFieldsOf(node).sortMode !== undefined) {
+			this.renderSortIndicator(row, withShownSort(node), this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
 		}
 		if (info.secondary) row.createSpan({ cls: "atlas-row-secondary", text: info.secondary });
 		if (info.missing) row.createSpan({ cls: "atlas-row-secondary", text: "(missing)" });
@@ -4863,7 +4878,7 @@ export class AtlasExplorerView extends ItemView {
 		const ancestors = parentId === null ? [view] : (this.ancestorChainFor(view.root, parentId, [view]) ?? [view]);
 		const sm = this.plugin.statusesManager;
 		const sortGovernor = sm ? sm.findSortGovernor(ancestors) : null;
-		return activeSortFor(ancestors[0] ?? {}, sortGovernor);
+		return activeSortFor(ancestors[0] ? withShownSort(ancestors[0]) : {}, sortGovernor);
 	}
 
 	/** PR-4 (G22): the drop's effective target list is an Outside-Vault source Folder's own
@@ -4999,7 +5014,11 @@ export class AtlasExplorerView extends ItemView {
 				this.plugin.app.metadataCache.offref(offRef);
 				const stillAUnit = this.plugin.unitIndex.getUnits().some((u) => unitRefKey(unitToRef(u)) === unitRefKey(newRef));
 				if (!stillAUnit) {
-					for (const v of this.plugin.viewsManager.getViews()) this.plugin.viewsManager.unplaceUnit(v.id, newRef);
+					// The removal rule can drop whole subtrees with the block's row, so clear the device-local
+					// source state (headers, Outside-Vault path) of every sourced row that really left a view.
+					for (const v of this.plugin.viewsManager.getViews()) {
+						for (const id of this.plugin.viewsManager.unplaceUnit(v.id, newRef)) this.plugin.forgetDeviceLocalSourceState(id);
+					}
 				}
 			});
 		};
@@ -5085,7 +5104,7 @@ export class AtlasExplorerView extends ItemView {
 		// PR-1 (G6): "Sort children…" on every bucket row that can hold children — a unit row too,
 		// not just a Folder, since any row can be nested under (F6).
 		const unitStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
-		addSortMenuItem(menu, evt, node, unitStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
+		addSortMenuItem(menu, evt, withShownSort(node), unitStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
 		addSourceAndStatusItems(menu, this.plugin, this, view, node, true);
 		menu.addSeparator();
 		// PR-2.F1 (G6/G7): "Add under…" sits directly above "Duplicate (Meta)". Eligibility is judged
@@ -5794,31 +5813,35 @@ export class AtlasExplorerView extends ItemView {
 		this.plugin.forgetDeviceLocalSourceState(nodeId);
 	}
 
-	/** PR-1 (G15a/b): the one "remove these units from the view" path, used by Remove from view, the
-	 * Delete key (single and multi-selection), drag-to-inbox and a missing row's own remove button.
-	 * Units holding a live source get a single confirm for the whole batch; confirming clears each one's
-	 * device-local state, cancelling changes nothing (`after` runs only once removal has happened).
-	 * Units without a live source are removed straight away, as before. */
+	/** PR-1 (G15a/b), PR-3 of "Hierarchies per item": the one "remove these units from the view" path, used by
+	 * Remove from view, the Delete key (single and multi-selection), drag-to-inbox and a missing row's own
+	 * remove button. Every row goes through `ViewsManager.unplaceNode`, the one removal rule (the shown Meta
+	 * hierarchy lifts, other Meta hierarchies go to the inbox, source rows are deleted). A confirmation appears
+	 * only when something beyond a plain removal would happen (`removalConfirmMessage`); one confirmation covers
+	 * the whole batch. Confirming clears the device-local state of every row that left the view, in any of its
+	 * hierarchies; cancelling changes nothing (`after` runs only once removal has happened). */
 	private removeUnitsFromView(viewId: string, units: ViewNode[], after?: () => void, cause?: RenderTriggerKind): void {
 		const removeUnits = () => {
-			for (const node of units) {
-				if (this.holdsLiveDataSource(node)) this.forgetDeviceLocalSourceState(node.id);
-				this.plugin.viewsManager.unplaceNode(viewId, node.id);
-			}
+			for (const node of units) removeRowByRule(this.plugin, viewId, node.id, (id) => this.plugin.viewsManager.unplaceNode(viewId, id));
 			after?.();
 		};
 		// Render log: `cause` names the gesture behind the removal. The confirm modal runs `removeAll`
 		// later, outside the caller's own `withRenderCause`, so the cause is re-applied here.
 		const removeAll = () => (cause ? withRenderCause(cause, removeUnits) : removeUnits());
-		const sourced = units.filter((node) => this.holdsLiveDataSource(node));
-		if (sourced.length === 0) {
+		const message = removalConfirmMessage({
+			verb: "Remove",
+			names: units.map(unitBasename),
+			sourcedNames: units.filter((node) => this.holdsLiveDataSource(node)).map(unitBasename),
+			impact: this.plugin.viewsManager.describeRemoval(
+				viewId,
+				units.map((node) => node.id)
+			),
+			keepSourceWording: true,
+		});
+		if (message === null) {
 			removeAll();
 			return;
 		}
-		const message =
-			sourced.length === 1
-				? `Remove "${unitBasename(sourced[0])}" from this view? Its data source will stop refreshing, and its saved headers and folder path on this device will be deleted. Nothing on disk changes.`
-				: `Remove ${sourced.length} items with data sources from this view? Their data sources will stop refreshing, and their saved headers and folder paths on this device will be deleted. Nothing on disk changes.`;
 		new ConfirmModal(this.plugin.app, message, "Remove", removeAll).open();
 	}
 
@@ -5853,7 +5876,7 @@ export class AtlasExplorerView extends ItemView {
 		addSwapItems(menu, this, view, node, node.label ?? "");
 		// PR-1 (G6): "Sort children…" on every Folder, any depth, whether it has children yet or not.
 		const folderStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
-		addSortMenuItem(menu, evt, node, folderStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
+		addSortMenuItem(menu, evt, withShownSort(node), folderStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
 		addSourceAndStatusItems(menu, this.plugin, this, view, node);
 		menu.addSeparator();
 		menu.addItem((item) =>
@@ -5861,18 +5884,23 @@ export class AtlasExplorerView extends ItemView {
 				.setTitle("Delete folder")
 				.setIcon("trash-2")
 				.onClick(() => {
-					new ConfirmModal(
-						this.plugin.app,
-						`Delete "${node.label}"? Its contents move up one level — nothing on disk changes.`,
-						"Delete",
-						() => {
-							// E6: the device-local headers entry has no home in the synced view data, so
-							// it's cleaned up here rather than inside `deleteMetaFolder` itself. PR-1 (G15e):
-							// the stored Outside-Vault path goes with it.
-							this.forgetDeviceLocalSourceState(node.id);
-							this.plugin.viewsManager.deleteMetaFolder(view.id, node.id);
-						}
-					).open();
+					// PR-3 of "Hierarchies per item": the same shared rule and the same confirmation text as
+					// Remove from view, but with Delete folder's own wording when nothing beyond lifting happens.
+					const message =
+						removalConfirmMessage({
+							verb: "Delete",
+							names: [node.label ?? ""],
+							sourcedNames: [],
+							impact: this.plugin.viewsManager.describeRemoval(view.id, [node.id]),
+							keepSourceWording: false,
+						}) ?? `Delete "${node.label}"? Its contents move up one level — nothing on disk changes.`;
+					new ConfirmModal(this.plugin.app, message, "Delete", () => {
+						// E6: the device-local headers entry has no home in the synced view data, so
+						// it's cleaned up here rather than inside `deleteMetaFolder` itself. PR-1 (G15e):
+						// the stored Outside-Vault path goes with it. PR-3: for every removed row that held a
+						// source, in any hierarchy, once the rule ran after the confirmation.
+						removeRowByRule(this.plugin, view.id, node.id, (id) => this.plugin.viewsManager.deleteMetaFolder(view.id, id));
+					}).open();
 				})
 		);
 		menu.showAtMouseEvent(evt);

@@ -46,7 +46,7 @@ Every folder is a unit: a **module** whose **interface** is a note saying what t
 - A view's **inbox** is every unit not placed in that view. Switch the inbox between **This view** and **Global**: the global inbox is every unit placed in no view at all.
 - Placing or removing a unit in the view never touches disk.
 - Any block, file or module can be the organizational parent of any other view item, the same way a Folder can: drag one onto another's row to nest it. A parent gets a chevron and folds like a Folder. Duplicates are allowed: the same unit can sit in a view more than once, and **Remove from view** removes only the one you chose.
-- Removing or deleting a unit or Folder lifts its children up one level.
+- Removing or deleting a unit or Folder lifts the children of the hierarchy it shows up one level, in order. Items only in its other Meta hierarchies go to the inbox, rows that came from a data source go away, and a row showing Disk lifts nothing. A confirmation appears only when more than a plain removal would happen. Nothing on disk changes.
 
 ## Missing and renamed things
 

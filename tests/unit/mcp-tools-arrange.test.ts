@@ -977,3 +977,52 @@ describe("F4 — none of the five tools touches explicitStatusId/apiItemState or
 		expect(node?.apiItemState).toBeUndefined();
 	});
 });
+
+// --- PR-3 of "Hierarchies per item": remove_node follows the one removal rule -----------------------------------
+
+describe("remove_node — PR-3: the shared removal rule across hierarchies", () => {
+	const API = { type: "api", url: "https://api.example.com/items", method: "GET", mapping: { idField: "id", labelField: "name" }, mode: "merge", refreshOnViewLoad: false };
+
+	function multi(shown: string): ViewNode {
+		return {
+			id: "row",
+			type: "meta",
+			label: "Row",
+			shownHierarchyId: shown,
+			hierarchies: [
+				{ id: "h-meta", name: "Meta", type: "meta", children: [unitNode("m1", { kind: "file", path: "m1.md" }), unitNode("m2", { kind: "file", path: "m2.md" })] },
+				{ id: "h-ex", name: "Example 2", type: "meta", children: [unitNode("e1", { kind: "file", path: "e1.md" })] },
+				{ id: "h-api", name: "API", type: "api", children: [], apiSource: API },
+			],
+		} as unknown as ViewNode;
+	}
+
+	it("with Meta shown it lifts the shown hierarchy in order, sends the other Meta's items to the inbox, and clears the hidden source's state", () => {
+		const { ctx, view, forgottenNodeIds } = setup([multi("h-meta")]);
+		const result = createRemoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "row" }) as Record<string, unknown>;
+		expect(result.liftedChildIds).toEqual(["m1", "m2"]);
+		expect(view.root.map((n) => n.id)).toEqual(["m1", "m2"]);
+		expect(result.sourceRemoved).toBe(true);
+		expect(forgottenNodeIds).toEqual(["row"]);
+	});
+
+	it("with the API hierarchy shown nothing lifts and every Meta item goes to the inbox", () => {
+		const { ctx, view, forgottenNodeIds } = setup([multi("h-api")]);
+		const result = createRemoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "row" }) as Record<string, unknown>;
+		expect(result.liftedChildIds).toEqual([]);
+		expect(view.root).toEqual([]);
+		expect(forgottenNodeIds).toEqual(["row"]);
+	});
+
+	it("removing a plain row inside a sourced hierarchy's subtree clears only the sourced rows that really left the view", () => {
+		const nestedSourced = { id: "inner", type: "meta", label: "Inner", hierarchies: [{ id: "ih", name: "API", type: "api", children: [], apiSource: API }], shownHierarchyId: "ih" } as unknown as ViewNode;
+		const holder = { id: "holder", type: "meta", label: "Holder", hierarchies: [{ id: "hh", name: "Meta", type: "meta", children: [nestedSourced] }], shownHierarchyId: "hh" } as unknown as ViewNode;
+		const { ctx, view, forgottenNodeIds } = setup([holder]);
+		createRemoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "holder" });
+		// The sourced row lifted to the root, still in the view, so its state stays.
+		expect(view.root.map((n) => n.id)).toEqual(["inner"]);
+		expect(forgottenNodeIds).toEqual([]);
+		createRemoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "inner" });
+		expect(forgottenNodeIds).toEqual(["inner"]);
+	});
+});

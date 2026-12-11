@@ -39,7 +39,7 @@ The panel is a fixed **toolbar** above **one scroll area** holding the **View** 
 
 ### Right-click a Folder row
 
-**Click action…**, **Rename folder** (or F2), **Add under…**, **Replace with…**, **Swap with…**, **Sort children…**, **Statuses**, **Data source…**, **Duplicate (Meta)** and **Delete folder** (its children move up one level).
+**Click action…**, **Rename folder** (or F2), **Add under…**, **Replace with…**, **Swap with…**, **Sort children…**, **Statuses**, **Data source…**, **Duplicate (Meta)** and **Delete folder** (the children of the hierarchy it shows move up one level; see [Concepts](concepts.md) for the other hierarchies).
 
 ### Right-click an API item row
 

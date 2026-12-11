@@ -1,4 +1,4 @@
-import type { Hierarchy, HierarchyDepth, HierarchyType, SourceFields, ViewNode } from "./types";
+import type { ApiItemState, Hierarchy, HierarchyDepth, HierarchyType, SortFields, SourceFields, StatusGovernance, ViewNode } from "./types";
 
 /**
  * The one module that knows how a row stores its children (PR-1 of "Hierarchies per item").
@@ -42,7 +42,7 @@ export const SOURCE_HIERARCHY_NAMES: Record<Exclude<HierarchyType, "meta" | "dis
 };
 
 /** A child list and the source fields stored next to it: a `Hierarchy`, or a legacy row itself. */
-export interface HierarchyLike extends SourceFields {
+export interface HierarchyLike extends SourceFields, SortFields {
 	children: ViewNode[];
 }
 
@@ -113,6 +113,14 @@ export function allChildLists(node: ViewNode): ViewNode[][] {
 	return hierarchyListOf(node).map((h) => h.children);
 }
 
+/** The child lists a Duplicate copies, in stored order: every hierarchy's except a stored Disk hierarchy, which
+ * is intrinsic to the row and derived again for the copy. An original and its clone line up list by list. */
+export function copiedChildLists(node: ViewNode): ViewNode[][] {
+	return hierarchyListOf(node)
+		.filter((h) => (h as Partial<Hierarchy>).type !== "disk")
+		.map((h) => h.children);
+}
+
 /** Every child of the row across every hierarchy, as a new array: the shown hierarchy's rows first, then the
  * others' in stored order. What a removal lifts one level (as before hierarchies, nothing under a removed
  * row is dropped), and what a read that must see every row uses. A caller must not splice the result. */
@@ -165,7 +173,10 @@ export function ensureMetaHierarchy(node: ViewNode): HierarchyLike {
 	const existing = node.hierarchies?.find((h) => h.type === "meta");
 	if (existing) return existing;
 	const meta: Hierarchy = { id: generateHierarchyId(), name: META_HIERARCHY_NAME, type: "meta", children: [] };
-	if (!node.hierarchies) node.hierarchies = [];
+	if (!node.hierarchies) {
+		node.hierarchies = [];
+		moveSort(node, meta);
+	}
 	node.hierarchies.push(meta);
 	return meta;
 }
@@ -212,7 +223,10 @@ export function ensureSourceFields(node: ViewNode, type: "folder" | "api" | "mar
 		return existing;
 	}
 	const created: Hierarchy = { id: generateHierarchyId(), name: SOURCE_HIERARCHY_NAMES[type], type, children: [] };
-	if (!node.hierarchies) node.hierarchies = [];
+	if (!node.hierarchies) {
+		node.hierarchies = [];
+		moveSort(node, created);
+	}
 	const meta = node.hierarchies.find((h) => h.type === "meta");
 	if (meta && hasStaticRows(meta)) {
 		created.apiItemState = meta.apiItemState;
@@ -284,6 +298,8 @@ export function pruneEmptyHierarchies(nodes: ViewNode[]): void {
 		const kept = list.filter((h) => !isDisposableMeta(node, h));
 		const keepsShown = isDiskShown(node);
 		if (kept.length === 0) {
+			// The row goes back to having no hierarchy, so the sort the dropped Meta carried is the row's own again.
+			for (const dropped of list) if (dropped.sortMode !== undefined || dropped.sortReverse !== undefined) moveSort(dropped, node);
 			delete node.hierarchies;
 			if (!keepsShown) delete node.shownHierarchyId;
 			return;
@@ -365,6 +381,7 @@ export function cloneHierarchyData(
 	cloneFields: (fields: SourceFields) => SourceFields
 ): void {
 	if (!node.hierarchies) {
+		if (node.diskSort) clone.diskSort = { ...node.diskSort };
 		if (!isLegacy(node)) return;
 		const holder = legacyHolder(clone);
 		holder.children = legacyHolder(node).children.map(cloneChild);
@@ -373,18 +390,31 @@ export function cloneHierarchyData(
 		return;
 	}
 	const idMap = new Map<string, string>();
-	clone.hierarchies = node.hierarchies.map((h) => {
-		const id = generateHierarchyId();
-		idMap.set(h.id, id);
-		const copy: Hierarchy = { ...h, id, children: h.children.map(cloneChild) };
-		stripSourceFields(copy);
-		return Object.assign(copy, cloneFields(h));
-	});
-	if (node.shownHierarchyId !== undefined) {
+	// Disk is intrinsic to a row, not copied: a stored Disk hierarchy (a later PR keeps Disk-row state there) is left
+	// behind, and a module's duplicate derives its own Disk from the same folder. Showing Disk is kept.
+	let showsDisk = isDiskShown(node);
+	clone.hierarchies = node.hierarchies
+		.filter((h) => {
+			if (h.type !== "disk") return true;
+			if (node.shownHierarchyId === h.id) showsDisk = true;
+			return false;
+		})
+		.map((h) => {
+			const id = generateHierarchyId();
+			idMap.set(h.id, id);
+			const copy: Hierarchy = { ...h, id, children: h.children.map(cloneChild) };
+			stripSourceFields(copy);
+			return Object.assign(copy, cloneFields(h));
+		});
+	if (clone.hierarchies.length === 0) delete clone.hierarchies;
+	if (showsDisk) clone.shownHierarchyId = DISK_HIERARCHY_ID;
+	else if (node.shownHierarchyId !== undefined) {
+		// The clone shows the hierarchy at the same position as the original's, found through the new ids.
 		const mapped = idMap.get(node.shownHierarchyId);
 		if (mapped) clone.shownHierarchyId = mapped;
 		else delete clone.shownHierarchyId;
 	}
+	if (node.diskSort) clone.diskSort = { ...node.diskSort };
 	if (node.depth) {
 		const depth: Record<string, Record<string, HierarchyDepth>> = {};
 		for (const [hid, byRow] of Object.entries(node.depth)) depth[idMap.get(hid) ?? hid] = { ...byRow };
@@ -433,6 +463,180 @@ export function showsHierarchy(node: ViewNode): boolean {
 	return node.hierarchies.some((h) => h === shown && h.type === "meta");
 }
 
+// --- sort: per hierarchy (PR-3 of "Hierarchies per item") ---
+
+/** Moves `from`'s sort onto `to` (unless `to` already has one) and clears it from `from`. */
+function moveSort(from: SortFields, to: SortFields): void {
+	if (to.sortMode === undefined && to.sortReverse === undefined) {
+		if (from.sortMode !== undefined) to.sortMode = from.sortMode;
+		if (from.sortReverse !== undefined) to.sortReverse = from.sortReverse;
+	}
+	delete from.sortMode;
+	delete from.sortReverse;
+}
+
+/** Whether `node` stores its list sort on a hierarchy (or on the Disk slot) rather than on the row itself. */
+function sortIsPerHierarchy(node: ViewNode): boolean {
+	return isDiskShown(node) || (node.hierarchies !== undefined && shownHierarchyOf(node) !== undefined);
+}
+
+/** The object that holds the sort of the list the row shows: the shown hierarchy, or `diskSort` while Disk is
+ * shown, or the row itself when it has no hierarchy (then the sort is just its own, as before hierarchies) or is
+ * still in the old shape. `undefined` for Disk with nothing stored yet. */
+function sortHolderOf(node: ViewNode): SortFields | undefined {
+	if (isDiskShown(node)) return node.diskSort;
+	return sortIsPerHierarchy(node) ? shownHierarchyOf(node) : node;
+}
+
+/** The sort (mode and Reverse) of the list the row shows now. Sort children… is per hierarchy: switching the shown
+ * hierarchy switches this. A copy, never the stored object. */
+export function sortFieldsOf(node: ViewNode): SortFields {
+	const holder = sortHolderOf(node);
+	const out: SortFields = {};
+	if (holder?.sortMode !== undefined) out.sortMode = holder.sortMode;
+	if (holder?.sortReverse !== undefined) out.sortReverse = holder.sortReverse;
+	return out;
+}
+
+/** A sort change: a key present with `undefined` clears that field. */
+export type SortFieldsPatch = { [K in keyof SortFields]?: SortFields[K] | undefined };
+
+/** Writes the sort of the list the row shows now; a key present in `patch` with `undefined` clears it. Touches no
+ * other hierarchy. */
+export function setSortFields(node: ViewNode, patch: SortFieldsPatch): void {
+	const apply = (target: SortFields): void => {
+		for (const key of ["sortMode", "sortReverse"] as const) {
+			if (!(key in patch)) continue;
+			if (patch[key] === undefined) delete target[key];
+			else (target as Record<string, unknown>)[key] = patch[key];
+		}
+	};
+	if (isDiskShown(node)) {
+		const target: SortFields = { ...node.diskSort };
+		apply(target);
+		if (target.sortMode === undefined && target.sortReverse === undefined) delete node.diskSort;
+		else node.diskSort = target;
+		return;
+	}
+	apply(sortHolderOf(node) ?? node);
+}
+
+/** The governor as the sort code must read it: for a row, its own fields with the sort of the hierarchy it shows
+ * (a wrapper that reads everything else, including the status fields and the id, from the row, so a status
+ * governor is still read from the nodes whichever hierarchy is shown). The view root and a row with no hierarchy
+ * come back unchanged. Read-only: a write goes through `setSortFields`. */
+export function withShownSort<T extends StatusGovernance>(governor: T): T {
+	const node = governor as unknown as ViewNode;
+	if ((node.type !== "meta" && node.type !== "unit") || !sortIsPerHierarchy(node)) return governor;
+	const sort = sortFieldsOf(node);
+	return Object.create(governor, {
+		sortMode: { value: sort.sortMode, enumerable: true, writable: true, configurable: true },
+		sortReverse: { value: sort.sortReverse, enumerable: true, writable: true, configurable: true },
+	}) as T;
+}
+
+/** A plain copy of the row's governance with the shown hierarchy's sort in place of the row's own, for a modal
+ * that edits a copy and sends its changes back as patches. */
+export function governanceSnapshot(node: ViewNode): StatusGovernance {
+	const copy: StatusGovernance & Partial<ViewNode> = { ...node };
+	if (sortIsPerHierarchy(node)) {
+		delete copy.sortMode;
+		delete copy.sortReverse;
+		Object.assign(copy, sortFieldsOf(node));
+	}
+	return copy;
+}
+
+/** A row that has a hierarchy keeps no sort of its own. Data written before sort became per hierarchy has the
+ * sort on the row, and it reads as the sort of the hierarchy the row shows, so nothing re-sorts visibly. Run on
+ * load; idempotent. */
+export function claimRowSorts(nodes: ViewNode[]): void {
+	walkTree(nodes, (node) => {
+		if (node.sortMode === undefined && node.sortReverse === undefined) return;
+		if (!sortIsPerHierarchy(node)) return;
+		if (isDiskShown(node)) {
+			const slot: SortFields = node.diskSort ?? {};
+			moveSort(node, slot);
+			if (slot.sortMode !== undefined || slot.sortReverse !== undefined) node.diskSort = slot;
+			return;
+		}
+		const shown = shownHierarchyOf(node);
+		if (shown) moveSort(node, shown);
+	});
+}
+
+// --- removal: one rule (PR-3 of "Hierarchies per item") ---
+
+/** What removing a row does to what is under it, decided by the hierarchy the row shows. */
+export interface RemovalPlan {
+	/** Rows that go into the removed row's old slot, in order: the shown Meta hierarchy's rows. */
+	lifted: ViewNode[];
+	/** Top rows of every Meta hierarchy that does not lift (not shown, or nothing lifts), with its name: they go
+	 * back to the inbox with everything under them (an Atlas Folder in them is only arrangement and is lost). */
+	toInbox: { name: string; rows: ViewNode[] }[];
+	/** Top rows of every sourced hierarchy: deleted, with their statuses and notes and what is placed under them. */
+	sourceRows: ViewNode[];
+	/** The rows of sourced hierarchies that have no node (API, CSV and Markdown Table rows, and a Folder source's
+	 * "not found" placeholders): deleted with the hierarchy. */
+	syntheticRows: ApiItemState[];
+	/** The row shows Disk (or stores a Disk hierarchy): nothing lifts and its rows, which are mirrors of the folder
+	 * and not placed anywhere, are dropped. */
+	diskDropped: boolean;
+}
+
+/** The rule for removing a row (Remove from view, the Delete key, drag to the inbox, a missing row's Remove,
+ * Delete folder and the MCP `remove_node` all use it):
+ *  - with a Meta hierarchy shown, its rows lift into the row's slot in order; the rows of every other Meta
+ *    hierarchy go back to the inbox;
+ *  - with a sourced hierarchy or Disk shown, nothing lifts: every Meta hierarchy's rows go to the inbox, source
+ *    rows are deleted and Disk is dropped;
+ *  - a row that sits in a sourced hierarchy of its parent (`inSourcedList`) lifts nothing either, because its slot
+ *    is inside a sourced list, where nothing hand-placed may sit; its Meta rows go to the inbox.
+ * A row still in the pre-hierarchies shape is one list and lifts all of it, as it always did. */
+export function planRemoval(node: ViewNode, inSourcedList: boolean): RemovalPlan {
+	const plan: RemovalPlan = { lifted: [], toInbox: [], sourceRows: [], syntheticRows: [], diskDropped: false };
+	if (isLegacy(node)) {
+		plan.lifted = [...legacyHolder(node).children];
+		return plan;
+	}
+	const shown = shownHierarchyOf(node);
+	// Whether Disk is the shown hierarchy is settled before the walk, so a stored Disk hierarchy that is not
+	// shown cannot stop a shown Meta hierarchy later in the list from lifting: it only marks Disk as dropped.
+	const diskShown = isDiskShown(node) || (shown as Hierarchy | undefined)?.type === "disk";
+	plan.diskDropped = diskShown;
+	for (const h of node.hierarchies ?? []) {
+		if (h.type === "disk") {
+			plan.diskDropped = true;
+		} else if (isSourceType(h.type)) {
+			plan.sourceRows.push(...h.children);
+			for (const state of Object.values(h.apiItemState ?? {})) plan.syntheticRows.push(state);
+		} else if (h === shown && !inSourcedList && !diskShown) {
+			plan.lifted = [...h.children];
+		} else if (h.children.length > 0) {
+			plan.toInbox.push({ name: h.name, rows: [...h.children] });
+		}
+	}
+	return plan;
+}
+
+/** `rows` and every row under them, in every hierarchy, each once. */
+export function subtreeOf(rows: ViewNode[]): ViewNode[] {
+	const out: ViewNode[] = [];
+	walkTree(rows, (node) => void out.push(node));
+	return out;
+}
+
+/** Whether any hierarchy of the row (shown or not) holds a data source. What the device-local headers and
+ * Outside-Vault paths, which are keyed by the row, belong to. */
+export function hasAnySource(node: ViewNode): boolean {
+	return hierarchyListOf(node).some((h) => sourceTypeOf(h) !== undefined);
+}
+
+/** Whether any hierarchy of the row holds a Folder source. */
+export function hasAnyFolderSource(node: ViewNode): boolean {
+	return hierarchyListOf(node).some((h) => h.folderSource !== undefined);
+}
+
 /** One line of the hierarchy popup. */
 export interface HierarchyEntry {
 	id: string;
@@ -466,7 +670,10 @@ export function isLegacyRow(node: ViewNode): boolean {
 export function addMetaHierarchy(node: ViewNode, name: string): Hierarchy | undefined {
 	if (isLegacy(node)) return undefined;
 	const created: Hierarchy = { id: generateHierarchyId(), name, type: "meta", children: [] };
-	if (!node.hierarchies) node.hierarchies = [];
+	if (!node.hierarchies) {
+		node.hierarchies = [];
+		moveSort(node, created);
+	}
 	node.hierarchies.push(created);
 	return created;
 }

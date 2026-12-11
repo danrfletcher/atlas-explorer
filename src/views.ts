@@ -25,6 +25,7 @@ import {
 	CsvSourceConfig,
 	DEFAULT_VIEW_NAME,
 	FolderSourceConfig,
+	Hierarchy,
 	MarkdownTableSourceConfig,
 	PLACEHOLDER_ROW_KIND,
 	SourceFields,
@@ -34,6 +35,7 @@ import {
 	View,
 	ViewNode,
 	createEmptyView,
+	nodeHoldsLiveDataSource,
 	rewritePathString,
 	rewriteRefKeyPath,
 	rewriteRefPath,
@@ -62,6 +64,37 @@ function metadataCacheIdle(app: App): boolean {
 
 function generateNodeId(): string {
 	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** What a removal took out of the view (PR-3 of "Hierarchies per item"). `removedNodeIds` lists the removed row
+ * and every row that left the tree with it (source rows, and the rows of hierarchies that went to the inbox), so
+ * a caller clears device-local state (`forgetDeviceLocalSourceState`) for each; `liftedIds` the rows that now
+ * sit in its old slot. */
+export interface RemovalResult {
+	removedNodeIds: string[];
+	liftedIds: string[];
+}
+
+/** What a removal of one or more rows would do, for its confirmation. Nothing is changed to compute it. */
+export interface RemovalImpact {
+	/** Source rows deleted: nodes of Folder-source hierarchies plus API, CSV and Markdown Table rows. */
+	rows: number;
+	rowsWithStatus: number;
+	rowsWithNote: number;
+	/** Items placed under source rows that go back to the inbox. */
+	placedItems: number;
+	/** Items in non-lifting Meta hierarchies that go back to the inbox. */
+	inboxItems: number;
+	/** Atlas folders among the rows going to the inbox; they are arrangement only, so they are lost. */
+	inboxFolders: number;
+	/** Names of the hierarchies that go to the inbox. */
+	inboxHierarchyNames: string[];
+	/** Rows that lift into the removed row's slot. */
+	lifted: number;
+	/** Some removed row holds a data source, so its device-local headers and path are cleared. */
+	holdsLiveSource: boolean;
+	/** Something beyond a plain removal happens, so ask first. */
+	needsConfirm: boolean;
 }
 
 /** R20/E9: a `noteRef` loaded from `data.json` can be any JSON value — validates it actually has the
@@ -481,6 +514,9 @@ export function resolveExtraFields(mapping: ApiFieldMapping | undefined | null):
 function sanitizeViewsApiFields(views: View[]): void {
 	for (const view of views) {
 		for (const node of view.root) sanitizeApiFields(node);
+		// PR-3 of "Hierarchies per item": a sort saved on the row (data written before sort became per hierarchy)
+		// reads as the sort of the hierarchy the row shows, so nothing re-sorts after the upgrade.
+		hier.claimRowSorts(view.root);
 	}
 }
 
@@ -583,8 +619,8 @@ export interface ApiSourceIdPair {
  * identical shape and order (both built by `cloneNode`), so the Nth child of the Nth hierarchy of one is the
  * Nth child of the Nth hierarchy of the other. */
 function forEachHierarchyPair(original: ViewNode, clone: ViewNode, visit: (original: ViewNode, clone: ViewNode) => void): void {
-	const originalLists = hier.allChildLists(original);
-	const cloneLists = hier.allChildLists(clone);
+	const originalLists = hier.copiedChildLists(original);
+	const cloneLists = hier.copiedChildLists(clone);
 	for (let h = 0; h < originalLists.length; h++) {
 		for (let i = 0; i < originalLists[h].length; i++) visit(originalLists[h][i], cloneLists[h][i]);
 	}
@@ -598,7 +634,7 @@ function forEachHierarchyPair(original: ViewNode, clone: ViewNode, visit: (origi
  * duplicated subtree too, not just the duplicated node itself. */
 export function collectApiSourceNodeIdPairs(original: ViewNode, clone: ViewNode): ApiSourceIdPair[] {
 	const pairs: ApiSourceIdPair[] = [];
-	if (hier.sourceFieldsOf(original).apiSource) pairs.push({ originalId: original.id, cloneId: clone.id });
+	if (hier.hierarchyListOf(original).some((h) => h.apiSource)) pairs.push({ originalId: original.id, cloneId: clone.id });
 	forEachHierarchyPair(original, clone, (o, c) => pairs.push(...collectApiSourceNodeIdPairs(o, c)));
 	return pairs;
 }
@@ -608,7 +644,7 @@ export function collectApiSourceNodeIdPairs(original: ViewNode, clone: ViewNode)
  * same id-pairing approach, scoped to `folderSource?.location === "outside"` instead of `apiSource`. */
 export function collectOutsideFolderSourceNodeIdPairs(original: ViewNode, clone: ViewNode): ApiSourceIdPair[] {
 	const pairs: ApiSourceIdPair[] = [];
-	if (hier.sourceFieldsOf(original).folderSource?.location === "outside") pairs.push({ originalId: original.id, cloneId: clone.id });
+	if (hier.hierarchyListOf(original).some((h) => h.folderSource?.location === "outside")) pairs.push({ originalId: original.id, cloneId: clone.id });
 	forEachHierarchyPair(original, clone, (o, c) => pairs.push(...collectOutsideFolderSourceNodeIdPairs(o, c)));
 	return pairs;
 }
@@ -726,7 +762,10 @@ export class ViewsManager {
 	private save(): void {
 		// "Rows with no children store nothing": an empty Meta hierarchy (a placement was removed, a move emptied it) is
 		// dropped here, before anything is written, so `data.json` never carries one.
-		for (const view of this.views) hier.pruneEmptyHierarchies(view.root);
+		for (const view of this.views) {
+			hier.pruneEmptyHierarchies(view.root);
+			hier.claimRowSorts(view.root);
+		}
 		this.persist();
 		this.notifyChange(true);
 	}
@@ -1049,19 +1088,29 @@ export class ViewsManager {
 	 * so this loops until none are left rather than stopping after the first match (which used to
 	 * leave stale duplicates behind). For removing one specific row the user is actually looking at,
 	 * use `unplaceNode` instead — this one doesn't know or care which instance you meant. PR 12: each
-	 * removal promotes that instance's own children up one level, the same rule `deleteMetaFolder`
-	 * already applies for meta folders — nothing organizational should silently vanish. */
-	unplaceUnit(viewId: string, ref: UnitRef): void {
+	 * removal follows the shared removal rule (`removeByRule`), the same one `unplaceNode` and
+	 * `deleteMetaFolder` apply — nothing organizational should silently vanish.
+	 *
+	 * The rule can drop whole subtrees (source rows, Disk, the rows of Meta hierarchies that do not lift), so
+	 * this returns the ids of the removed rows that held a live data source in any of their hierarchies: the
+	 * caller clears each one's device-local state (`forgetDeviceLocalSourceState`: API headers, Outside-Vault
+	 * path), which is keyed by node id and would otherwise outlive the row. A row that lifted keeps its state
+	 * and is not listed. */
+	unplaceUnit(viewId: string, ref: UnitRef): string[] {
 		const view = this.getView(viewId);
-		if (!view) return;
+		if (!view) return [];
+		const sourcedRemoved = new Set<string>();
 		let changed = false;
 		let found = this.findUnitNode(view.root, ref);
 		while (found) {
-			found.siblings.splice(found.index, 1, ...hier.flatChildren(found.node));
+			const sourcedIds = new Set(hier.subtreeOf([found.node]).filter(nodeHoldsLiveDataSource).map((row) => row.id));
+			const result = this.removeByRule(view, found);
+			for (const id of result.removedNodeIds) if (sourcedIds.has(id)) sourcedRemoved.add(id);
 			changed = true;
 			found = this.findUnitNode(view.root, ref);
 		}
 		if (changed) this.save();
+		return [...sourcedRemoved];
 	}
 
 	/** PR-1 T5: a folder-source owner's own managed children (`folderSourceManaged` with
@@ -1091,9 +1140,9 @@ export class ViewsManager {
 	 * rows if the user ever re-nests it underneath. `releaseManagedChildren`, called by both callers of
 	 * this method, clears `folderSourceManaged`/`folderSourceOwnerId`/`folderSourceHiddenAtSave` from
 	 * every row the removed owner manages anywhere in the view, not just these direct children. */
-	private promotableChildren(node: ViewNode): ViewNode[] {
+	private promotableChildren(node: ViewNode, rows: ViewNode[]): ViewNode[] {
 		const dropsManagedChildren = hier.sourceFieldsOf(node).folderSource?.location === "outside";
-		return hier.flatChildren(node).filter((child) => !(dropsManagedChildren && child.folderSourceManaged && child.folderSourceOwnerId === node.id));
+		return rows.filter((child) => !(dropsManagedChildren && child.folderSourceManaged && child.folderSourceOwnerId === node.id));
 	}
 
 	/** R1 fix (round 2): releases every row `node` still manages anywhere in `view` once `node` itself is
@@ -1125,17 +1174,149 @@ export class ViewsManager {
 	/** Removes one specific node instance by id, regardless of what other placements of the same
 	 * unit (if any, via PR 13's duplication) might also exist — this is what "Remove from view",
 	 * the Delete key, and dragging a row back to the inbox all actually mean: get rid of *this* row,
-	 * not every copy of the unit it happens to reference. Same children-promotion rule as
-	 * `unplaceUnit`/`deleteMetaFolder`, minus this node's own managed children (`promotableChildren`). */
-	unplaceNode(viewId: string, nodeId: string): void {
+	 * not every copy of the unit it happens to reference. PR-3 of "Hierarchies per item": the one
+	 * removal rule (`removeByRule`) decides what happens to what is under it, by the hierarchy the row
+	 * shows. Returns what left the view and what lifted, so a caller can clear device-local state for
+	 * every row that is gone (after its confirmation); `null` for a row that is not in the view (a
+	 * repeat removal is a no-op). */
+	unplaceNode(viewId: string, nodeId: string): RemovalResult | null {
 		const view = this.getView(viewId);
-		if (!view) return;
+		if (!view) return null;
 		const found = this.findNode(view.root, nodeId);
-		if (!found) return;
-		this.rememberFolderSourceRemoval(view, found.node);
-		found.siblings.splice(found.index, 1, ...this.promotableChildren(found.node));
-		this.releaseManagedChildren(view, found.node);
+		if (!found) return null;
+		const result = this.removeByRule(view, found);
 		this.save();
+		return result;
+	}
+
+	/** The one removal rule, applied to a row found in `view` (`hier.planRemoval` says what lifts, what goes
+	 * to the inbox and what is deleted). It changes the tree and nothing else: no save, no device-local state.
+	 * A lifted row stays placed; a row sent to the inbox is simply no longer in the tree, so it is an
+	 * ordinary unplaced inbox row unless the same unit is placed elsewhere in the view (`isPlaced`, which keys on
+	 * the unit's ref, so it stays placed and never reaches the inbox). Nothing here writes to disk. */
+	private removeByRule(view: View, found: FoundNode): RemovalResult {
+		const { node } = found;
+		const plan = this.planRemovalFor(view, found);
+		const lifted = this.promotableChildren(node, plan.lifted);
+		const droppedManaged = plan.lifted.filter((row) => !lifted.includes(row));
+		const dropped = hier.subtreeOf([...droppedManaged, ...plan.sourceRows, ...plan.toInbox.flatMap((group) => group.rows)]);
+		// Only the removed row itself is remembered on its owner's `removedRefs`. A managed row of another
+		// Folder source that was hand-nested under it and now goes to the inbox is not: the user removed its
+		// ancestor, not it, so it comes back to its own source as a fresh row on the next refresh.
+		this.rememberFolderSourceRemoval(view, node);
+		found.siblings.splice(found.index, 1, ...lifted);
+		this.releaseManagedChildren(view, node);
+		for (const row of dropped) if (hier.hasAnyFolderSource(row)) this.releaseManagedChildren(view, row);
+		return { removedNodeIds: [node.id, ...dropped.map((row) => row.id)], liftedIds: lifted.map((row) => row.id) };
+	}
+
+	/** The row whose sourced hierarchy holds `siblings`, or `undefined` when `siblings` is not a sourced list (the
+	 * view root, a Meta hierarchy, a row's own legacy list): a row in a sourced list cannot lift hand-placed rows
+	 * into its slot. */
+	private sourcedListOwner(view: View, siblings: ViewNode[]): ViewNode | undefined {
+		let owner: ViewNode | undefined;
+		hier.walkTree(view.root, (parent) => {
+			const entry = hier.childListEntries(parent).find((candidate) => candidate.list === siblings);
+			if (entry && hier.isSourceType((entry.holder as Hierarchy).type)) owner = parent;
+			return entry !== undefined;
+		});
+		return owner;
+	}
+
+	/** `hier.planRemoval` for a row found in `view`, with one addition: a row that sits in a Folder source's list
+	 * and carries Meta rows of its own sends them to the inbox, except a row that same source manages (one the
+	 * user nested under it by hand). That one is a source row, not a hand-placed one, so it lifts into the removed
+	 * row's slot in the source's list and stays managed, as it did before removal followed the hierarchy. */
+	private planRemovalFor(view: View, found: FoundNode): hier.RemovalPlan {
+		const owner = this.sourcedListOwner(view, found.siblings);
+		const plan = hier.planRemoval(found.node, owner !== undefined);
+		if (!owner) return plan;
+		const managedHere = (row: ViewNode): boolean => row.folderSourceManaged === true && row.folderSourceOwnerId === owner.id;
+		for (const group of plan.toInbox) {
+			plan.lifted.push(...group.rows.filter(managedHere));
+			group.rows = group.rows.filter((row) => !managedHere(row));
+		}
+		plan.toInbox = plan.toInbox.filter((group) => group.rows.length > 0);
+		return plan;
+	}
+
+	/** What removing these rows would do, for the confirmation (nothing is changed): how many source rows are
+	 * deleted and how many of those carry a status or a note, how many placed items and how many items of other
+	 * hierarchies go back to the inbox (a unit that is also placed elsewhere in the view stays placed, so it is not
+	 * counted), what lifts, and whether any row holds a live data source. `needsConfirm` is true only when
+	 * something beyond a plain removal would happen: source rows deleted, or a non-empty Meta hierarchy that does
+	 * not lift. Several rows are summed once each (a row selected twice, or under another selected row, counts once). */
+	describeRemoval(viewId: string, nodeIds: string[]): RemovalImpact {
+		const impact: RemovalImpact = {
+			rows: 0,
+			rowsWithStatus: 0,
+			rowsWithNote: 0,
+			placedItems: 0,
+			inboxItems: 0,
+			inboxFolders: 0,
+			inboxHierarchyNames: [],
+			lifted: 0,
+			holdsLiveSource: false,
+			needsConfirm: false,
+		};
+		const view = this.getView(viewId);
+		if (!view) return impact;
+		const selected = new Set<ViewNode>();
+		const sourceRows = new Set<ViewNode>();
+		const synthetic = new Set<ApiItemState>();
+		const inboxRows = new Set<ViewNode>();
+		const names = new Set<string>();
+		const lifted = new Set<ViewNode>();
+		for (const id of nodeIds) {
+			const found = this.findNode(view.root, id);
+			if (!found || selected.has(found.node)) continue;
+			selected.add(found.node);
+			const plan = this.planRemovalFor(view, found);
+			if (hier.hasAnySource(found.node)) impact.holdsLiveSource = true;
+			for (const row of this.promotableChildren(found.node, plan.lifted)) lifted.add(row);
+			for (const row of plan.sourceRows) sourceRows.add(row);
+			for (const state of plan.syntheticRows) synthetic.add(state);
+			for (const group of plan.toInbox) {
+				names.add(group.name);
+				for (const row of group.rows) inboxRows.add(row);
+			}
+		}
+		const sourceTops = hier.subtreeOf([...sourceRows]);
+		const gone = new Set<ViewNode>([...selected, ...sourceTops, ...hier.subtreeOf([...inboxRows])]);
+		// A unit still placed somewhere that stays is not sent to the inbox.
+		const staying = new Set<string>();
+		hier.walkTree(view.root, (row) => {
+			if (!gone.has(row) && row.type === "unit" && row.ref) staying.add(unitRefKey(row.ref));
+		});
+		const countUnits = (rows: ViewNode[]): number => {
+			const seen = new Set<string>();
+			for (const row of rows) {
+				if (row.type === "meta") impact.inboxFolders++;
+				else if (row.ref) {
+					const key = unitRefKey(row.ref);
+					if (!staying.has(key)) seen.add(key);
+				}
+			}
+			return seen.size;
+		};
+		impact.rows = synthetic.size;
+		for (const row of sourceTops) {
+			if (!sourceRows.has(row) && !row.folderSourceManaged) continue;
+			impact.rows++;
+			if (row.explicitStatusId !== undefined) impact.rowsWithStatus++;
+		}
+		for (const state of synthetic) {
+			if (state.explicitStatusId !== undefined) impact.rowsWithStatus++;
+			if (state.noteRef !== undefined) impact.rowsWithNote++;
+		}
+		// Items hand-placed under source rows (not the source rows themselves) go back to the inbox.
+		const handPlaced = sourceTops.filter((row) => !sourceRows.has(row) && !row.folderSourceManaged);
+		impact.placedItems = countUnits(handPlaced);
+		impact.inboxItems = countUnits(hier.subtreeOf([...inboxRows]));
+		impact.inboxHierarchyNames = [...names];
+		impact.lifted = lifted.size;
+		impact.needsConfirm = impact.rows > 0 || sourceRows.size > 0 || inboxRows.size > 0;
+		return impact;
 	}
 
 	/** R1 fix: when a Folder-source-managed row is removed from the view entirely (not moved or
@@ -1258,14 +1439,16 @@ export class ViewsManager {
 	/** Deleting a meta folder moves its children up one level, at the position it occupied — never
 	 * deletes the children themselves, and never touches disk (they're labels, not folders).
 	 * PR-1 T5: an Atlas folder can be a folder-source owner too, so it shares `unplaceNode`'s
-	 * `promotableChildren` rule — its own managed children are dropped with it, not orphaned. */
-	deleteMetaFolder(viewId: string, nodeId: string): void {
+	 * `promotableChildren` rule — its own managed children are dropped with it, not orphaned.
+	 * PR-3 of "Hierarchies per item": it calls the same `removeByRule` as `unplaceNode`, so the two never
+	 * drift; only the "is it an Atlas folder" guard differs. */
+	deleteMetaFolder(viewId: string, nodeId: string): RemovalResult | null {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
-		if (!view || !found || found.node.type !== "meta") return;
-		found.siblings.splice(found.index, 1, ...this.promotableChildren(found.node));
-		this.releaseManagedChildren(view, found.node);
+		if (!view || !found || found.node.type !== "meta") return null;
+		const result = this.removeByRule(view, found);
 		this.save();
+		return result;
 	}
 
 	/** PR 13: deep-clones a node (unit or meta) — including its whole meta-nested subtree, if it
@@ -1324,8 +1507,9 @@ export class ViewsManager {
 
 		// PR-4: same reference-sharing hazard as `apiSource` above — a shallow `{...node}` spread
 		// would leave both nodes' `folderSource` pointing at the very same object.
-		if (hier.sourceFieldsOf(node).folderSource) {
-			for (const list of hier.allChildLists(clone)) remapFolderSourceOwner(list, node.id, clone.id);
+		// PR-3: per hierarchy, so a row holding more than one sourced hierarchy hands each one's managed rows to the clone.
+		for (const { list, holder } of hier.childListEntries(clone)) {
+			if (holder.folderSource) remapFolderSourceOwner(list, node.id, clone.id);
 		}
 
 		return clone;
@@ -1568,13 +1752,33 @@ export class ViewsManager {
 	 * the "Statuses" modal doesn't need two parallel code paths for what's otherwise the same UI. */
 	getStatusGovernance(viewId: string, nodeId: string | null): StatusGovernance | null {
 		if (nodeId === null) return this.getView(viewId) ?? null;
-		return this.getNode(viewId, nodeId);
+		const node = this.getNode(viewId, nodeId);
+		// PR-3 of "Hierarchies per item": a row's sort is the sort of the hierarchy it shows, so the copy the Statuses
+		// modal edits carries that one (everything else is the row's own).
+		return node ? hier.governanceSnapshot(node) : null;
 	}
 
+	/** Writes governance fields. PR-3 of "Hierarchies per item": `sortMode` and `sortReverse` on a row go to the
+	 * hierarchy the row shows (`hier.setSortFields`), never to the row and never to another hierarchy; every other
+	 * field is the row's own, and the view root keeps its own sort. */
 	updateStatusGovernance(viewId: string, nodeId: string | null, patch: Partial<StatusGovernance>): void {
-		const target: StatusGovernance | null = nodeId === null ? this.getView(viewId) ?? null : this.getNode(viewId, nodeId);
+		const view = this.getView(viewId);
+		const node = nodeId === null ? null : this.getNode(viewId, nodeId);
+		const target: StatusGovernance | null = nodeId === null ? view ?? null : node;
 		if (!target) return;
-		Object.assign(target, patch);
+		if (node) {
+			const rest: Partial<StatusGovernance> = { ...patch };
+			const sort: hier.SortFieldsPatch = {};
+			for (const key of ["sortMode", "sortReverse"] as const) {
+				if (!(key in patch)) continue;
+				(sort as Record<string, unknown>)[key] = patch[key];
+				delete rest[key];
+			}
+			Object.assign(node, rest);
+			if (Object.keys(sort).length > 0) hier.setSortFields(node, sort);
+		} else {
+			Object.assign(target, patch);
+		}
 		this.save();
 	}
 

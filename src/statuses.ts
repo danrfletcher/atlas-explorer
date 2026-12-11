@@ -1,4 +1,5 @@
 import { ApplyToConfig, StatusGovernance, ViewNode } from "./types";
+import { withShownSort } from "./hierarchies";
 
 /**
  * PR 14 — foundation for the File Folder Status Sets port (ported from
@@ -243,7 +244,9 @@ export class StatusesManager {
 			const governor = ancestors[i];
 			if (!governor.statusEnabled || !governor.statusSetId) continue;
 			if (i > 0 && !governor.inheritToSubfolders) return null;
-			return governor;
+			// PR-3 of "Hierarchies per item": the governor's sort is the sort of the hierarchy it shows; its status
+			// fields still come from the node itself, whichever hierarchy that is.
+			return withShownSort(governor);
 		}
 		return null;
 	}
