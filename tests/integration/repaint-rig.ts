@@ -14,6 +14,7 @@ import { makeSectionHarness, SectionHarness } from "../explorer-header-fixtures"
 import type { ViewNode } from "../../src/types";
 import type { ViewsManager } from "../../src/views";
 
+import { childrenOf } from "../../src/hierarchies";
 /** What the explorer asks of the unit index. The real `UnitIndex` satisfies it. */
 export interface RigUnitIndex {
 	getUnits(): unknown[];
@@ -78,7 +79,7 @@ export async function openRepaintRig(parts: {
 				const row = container.createDiv({ cls: "atlas-row atlas-row-unit" });
 				row.dataset.selectKey = node.id;
 				row.createSpan({ cls: "atlas-row-text", text: node.ref?.path ?? node.label ?? "" });
-				draw(node.children);
+				draw(childrenOf(node));
 			}
 		};
 		draw(nodes);

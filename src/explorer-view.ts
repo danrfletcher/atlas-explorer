@@ -1,18 +1,27 @@
 import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal, Notice, Platform, TAbstractFile, TFile, TFolder, WorkspaceLeaf, renderResults, setIcon, setTooltip } from "obsidian";
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
-import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
+import { ApiItemState, ClickAction, FolderSourceConfig, HierarchyDepth, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
+import { depthMapOf, DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, type HierarchyEntry, type HierarchyLike, childrenOf, draftSourceFacet, folderSourceOf, isDiskShown, isLegacyRow, isSourceType, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, newSourceHierarchy, showsHierarchy, sortFieldsOf, sourceFacet, sourceFieldsOf, sourceHierarchiesOf, sourceHierarchyOf, sourceStoreKey, subtreeOf, withShownSort } from "./hierarchies";
+import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
+import { hierarchyDeleteConfirmMessage, removalConfirmMessage } from "./removal-confirm";
+import { disposeChevronHoldsIn, disposeDetachedChevronHolds, wireHierarchyChevron } from "./hierarchy-chevron";
+import { depthChoicesFor } from "./hierarchy-depth";
+import { type FolderTreeEntry, OUTSIDE_ROOT_KEY, folderChildKey, folderRootKey, folderRowKey, listFolderTree } from "./folder-hierarchy-depth";
+import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
 import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
 	MetaTarget,
+	RemovalResult,
+	ViewsManager,
 	collectApiSourceNodeIdPairs,
 	collectOutsideFolderSourceNodeIdPairs,
 	flattenMetaFolders,
 	nodeHasApiRows,
 	resolveClickAction,
 } from "./views";
-import { outsideChildMtime, resolveOutsidePath } from "./folder-source-outside";
+import { listOutsideChildrenUnder, outsideChildMtime, resolveOutsidePath } from "./folder-source-outside";
 import { DropDecision, DropZone, resolveDropDecision, resolveDropZone } from "./drop-zones";
 import { resolveUnit } from "./unit-display";
 import { ExplorerRemote, type RowRemote } from "./explorer-remote";
@@ -39,6 +48,9 @@ import { ClickActionModal, ClickActionTarget } from "./click-action-modal";
 import { StatusDefinition, pluralizeStatusLabel } from "./statuses";
 import { openStatusPickerPopup } from "./status-popup";
 import { createInterfaceNote, findInterfaceNote } from "./interface-notes";
+import { type DiskListingRules, listDiskRows, listModuleEntries } from "./module-listing";
+import { capRows, nextLimit, revealKey, revealStoreOf } from "./row-cap";
+import { renderDiskMoreRow } from "./disk-more-row";
 import { refTargetExists, suppressMiddleButtonAutoscroll, wireMiddleClickOpen } from "./middle-click-open";
 import { addBlock } from "./commands";
 import { addCreateModuleItem, startCreateModule, unitForRef } from "./create-module";
@@ -53,7 +65,7 @@ import { AddUnderHiddenNoticeSignals, noticeIfAddedRowHidden } from "./add-under
 import { SwapCandidate, SwapPickerModal, SwapSourceBlock, buildSwapCandidates, canSwapForAtlasFolder, canSwapNode } from "./swap";
 import { noticeIfLinksNotUpdated } from "./links-notice";
 import { generateBlockId, getFreeBlockDisplayTextFromContent } from "./display-text";
-import { ApiSourceModal } from "./api-source-modal";
+import { ApiSourceModal, type HierarchyModalResult } from "./api-source-modal";
 import { ViewLoadTrigger, dotStateFor, dotTooltip } from "./api-source-controller";
 import { obsidianRequestImpl } from "./api-request-obsidian";
 import { apiItemMatchesFilter, formatLocalDateFromIso } from "./api-mapping";
@@ -430,9 +442,11 @@ export function candidateFoldersForAdd(
  * whatever's still being dragged, skipping the usual confirm dialog entirely, since choosing an
  * exact destination inside this modal already *is* the confirmation.
  *
- * PR-2 (G2) adds three controls that touch only Atlas's own data, never the files: an eye button per
- * row (hide/unhide, kept per module), a "Promote to inbox" entry in the right-click menu, and dragging
- * a row out of the modal (the frame fades and goes click-through so the Inbox/view can take the drop). */
+ * PR-2 (G2) adds controls that touch only Atlas's own data, never the files: a Hide / Unhide entry in a
+ * row's right-click menu (kept per module; a hidden row is absent from the modal until the "Show hidden"
+ * control at its top is on, and then it is dimmed), a "Promote to inbox" entry in the same menu, and
+ * dragging a row out of the modal (the frame fades and goes click-through so the Inbox/view can take
+ * the drop). */
 export interface ModuleContentsModalCallbacks {
 	onOpenFile: (file: TFile) => void;
 	onRevealInNative: (path: string) => void;
@@ -449,15 +463,22 @@ export interface ModuleContentsModalCallbacks {
 	 * the new state via `AtlasPlugin.setModuleFolderExpanded`. */
 	onToggleFolder: (path: string, expanded: boolean) => void;
 	/** PR-2 (G2): whether this item is hidden (in this module or, for an item seen through a sub-folder
-	 * module, in the module it was hidden from) — backed by `AtlasPlugin.isModuleItemHidden`, so the eye
+	 * module, in the module it was hidden from) — backed by `AtlasPlugin.isModuleItemHidden`, so the hidden
 	 * state survives closing and reopening the modal and matches what the inbox does. */
 	isItemHidden: (path: string) => boolean;
 	/** The hidden-list entry that hides this module's own folder (the folder itself or one above it), or
 	 * null. `isModuleItemHidden` hides everything under a hidden folder, so a module opened directly
-	 * (an added sub-folder hidden from its parent module) shows its rows dimmed with an Unhide notice. */
+	 * (an added sub-folder hidden from its parent module) shows its rows dimmed with an Unhide notice, and
+	 * its rows never vanish, whatever "Show hidden" says (that would leave an empty module). */
 	hiddenBy?: (path: string) => string | null;
-	/** PR-2 (G2): the eye button — sets or clears the item's hidden flag in plugin data (never on disk). */
+	/** PR-2 (G2): the right-click Hide / Unhide entry and the notice's Unhide — set or clear the item's
+	 * hidden flag in plugin data (never on disk). An unhide clears the item from every module's list. */
 	onToggleItemHidden: (path: string, hidden: boolean) => void;
+	/** Whether hidden rows are shown (dimmed) in this module for the active view; off by default. Backed by
+	 * `AtlasPlugin.isShowHiddenInModule`, so the choice survives closing the modal and a restart. */
+	isShowHidden: () => boolean;
+	/** The "Show hidden" / "Hide hidden" control at the top of the modal. Plugin data only. */
+	onToggleShowHidden: (show: boolean) => void;
 	/** PR-2 (G2): the "Promote to inbox" menu item — marks the item "added". The modal closes after. */
 	onPromoteToInbox: (path: string, isFolder: boolean) => void;
 	/** PR-2 (G2): a drag of one item row has started. The explorer arms its drop zones with this item. */
@@ -480,7 +501,11 @@ export const MODULE_ITEM_DRAG_MIME = "application/x-atlas-module-item";
 
 export class ModuleContentsModal extends Modal {
 	private filterText = "";
-	private rows: { el: HTMLElement; name: string }[] = [];
+	private readonly rows: { el: HTMLElement; name: string }[] = [];
+	/** The part of the modal that is rebuilt when a row is hidden or unhidden or Show hidden flips: the
+	 * notice, the tree and the empty-state text. The Show hidden control above it is never rebuilt. */
+	private bodyEl: HTMLElement | null = null;
+	private showHiddenBtn: HTMLButtonElement | null = null;
 	/** The item row being dragged out of this modal, from `dragstart` to `dragend`. */
 	private internalDrag: { path: string } | null = null;
 	/** Set when Escape (or a close request) aborted that drag; held until the browser's own `dragend` (or
@@ -497,16 +522,47 @@ export class ModuleContentsModal extends Modal {
 	onOpen(): void {
 		this.titleEl.setText(this.folder.name);
 		this.contentEl.addClass("atlas-module-modal-content");
-		const hiddenNoticeEl = this.contentEl.createDiv({ cls: "atlas-module-hidden-notice" });
-		const treeEl = this.contentEl.createDiv({ cls: "atlas-module-modal-tree" });
+		// G21: the Show hidden control sits above the part that is rebuilt, so a click on it never
+		// replaces the button itself (focus stays on it) and only its label is repainted.
+		const bar = this.contentEl.createDiv({ cls: "atlas-module-show-hidden-bar" });
+		this.showHiddenBtn = bar.createEl("button", { cls: "atlas-module-show-hidden" });
+		this.showHiddenBtn.addEventListener("click", () => {
+			this.callbacks.onToggleShowHidden(!this.callbacks.isShowHidden());
+			this.paintShowHiddenControl();
+			this.render();
+		});
+		this.paintShowHiddenControl();
+		this.bodyEl = this.contentEl.createDiv({ cls: "atlas-module-modal-body" });
+		this.render();
+	}
+
+	/** "Show hidden" while hidden rows are left out, "Hide hidden" while they are shown (same pattern as
+	 * Show Dismissed on the inbox header). */
+	private paintShowHiddenControl(): void {
+		const on = this.callbacks.isShowHidden();
+		this.showHiddenBtn?.setText(on ? "Hide hidden" : "Show hidden");
+		this.showHiddenBtn?.setAttr("aria-pressed", on ? "true" : "false");
+	}
+
+	/** Builds the notice, the tree and the empty-state text from the current hidden state. Called on open
+	 * and again whenever a row is hidden or unhidden or Show hidden flips, so a hidden row leaves (and comes
+	 * back) without closing the modal. It saves and restores the modal's own scroll position, so no caller
+	 * can forget to. Fold state is persisted per folder, so a rebuilt tree opens as it was. */
+	private render(): void {
+		const bodyEl = this.bodyEl;
+		if (!bodyEl) return;
+		const modalScroll = this.modalEl.scrollTop;
+		const contentScroll = this.contentEl.scrollTop;
+		bodyEl.empty();
+		this.rows.length = 0;
+		const hiddenNoticeEl = bodyEl.createDiv({ cls: "atlas-module-hidden-notice" });
+		const treeEl = bodyEl.createDiv({ cls: "atlas-module-modal-tree" });
 		// This module's own folder may be hidden (from its parent module's modal): the inbox then keeps
-		// everything in it out, so the rows are dimmed and the notice offers the unhide.
-		const paintModuleHidden = (): void => {
-			const cover = this.callbacks.hiddenBy?.(this.folder.path) ?? null;
-			treeEl.toggleClass("atlas-module-hidden-branch", cover !== null);
-			hiddenNoticeEl.empty();
-			hiddenNoticeEl.toggleClass("is-visible", cover !== null);
-			if (cover === null) return;
+		// everything in it out, so the rows are dimmed (never left out) and the notice offers the unhide.
+		const cover = this.callbacks.hiddenBy?.(this.folder.path) ?? null;
+		treeEl.toggleClass("atlas-module-hidden-branch", cover !== null);
+		hiddenNoticeEl.toggleClass("is-visible", cover !== null);
+		if (cover !== null) {
 			const own = cover === this.folder.path;
 			hiddenNoticeEl.createSpan({
 				text: own
@@ -516,10 +572,9 @@ export class ModuleContentsModal extends Modal {
 			const unhide = hiddenNoticeEl.createEl("button", { cls: "atlas-module-hidden-unhide", text: "Unhide" });
 			unhide.addEventListener("click", () => {
 				this.callbacks.onToggleItemHidden(cover, false);
-				paintModuleHidden();
+				this.render();
 			});
-		};
-		paintModuleHidden();
+		}
 
 		if (this.callbacks.dropTarget) {
 			const rootRow = treeEl.createDiv({ cls: "atlas-row atlas-row-internal atlas-module-modal-root" });
@@ -528,11 +583,17 @@ export class ModuleContentsModal extends Modal {
 			this.rows.push({ el: rootRow, name: this.folder.name });
 		}
 
-		this.renderTree(this.folder, treeEl, 0);
+		// A module that is itself hidden shows every row (dimmed): leaving them out would show an empty module.
+		const leaveHiddenOut = !this.callbacks.isShowHidden() && cover === null;
+		const leftOut = this.renderTree(this.folder, treeEl, 0, leaveHiddenOut);
 		if (this.folder.children.length === 0) {
-			this.contentEl.createDiv({ cls: "atlas-module-modal-empty", text: "This module is empty." });
+			bodyEl.createDiv({ cls: "atlas-module-modal-empty", text: "This module is empty." });
+		} else if (leftOut > 0 && treeEl.querySelector(".atlas-row-internal:not(.atlas-module-modal-root)") === null) {
+			bodyEl.createDiv({ cls: "atlas-module-modal-empty", text: "Everything in this module is hidden. Use Show hidden at the top to see it." });
 		}
 		if (this.filterText) this.setFilterText(this.filterText);
+		this.modalEl.scrollTop = modalScroll;
+		this.contentEl.scrollTop = contentScroll;
 	}
 
 	/** PR-3 (E4): a close request while a boundary drag is in progress aborts the drag instead and the
@@ -552,6 +613,8 @@ export class ModuleContentsModal extends Modal {
 	onClose(): void {
 		this.cancelItemDrag(); // a drag still in progress must not leave the explorer's drop zones armed
 		this.contentEl.empty();
+		this.bodyEl = null;
+		this.showHiddenBtn = null;
 		this.callbacks.onCloseCallback?.();
 	}
 
@@ -571,9 +634,19 @@ export class ModuleContentsModal extends Modal {
 	 * re-render side effect to worry about (unlike the main tree's meta-folder collapse, whose
 	 * persist call triggers a full external re-render) — it's just a class toggle plus a debounced
 	 * write, so no delayed-persist trick is needed. */
-	private renderTree(folder: TFolder, container: HTMLElement, depth: number): void {
-		for (const child of folder.children) {
-			if (child instanceof TFolder && this.callbacks.isPromotedRoot?.(child.path)) continue;
+	private renderTree(folder: TFolder, container: HTMLElement, depth: number, leaveHiddenOut: boolean): number {
+		// The shared listing (`module-listing.ts`) decides which entries show, the same one Disk uses. G20: with Show
+		// hidden off a hidden row is not rendered at all, and a hidden folder takes its whole subtree with it (those
+		// rows are never built, so they keep their own flags and unhiding the folder brings them back). With it on,
+		// the row is dimmed in place, and so is everything under a hidden folder (via the
+		// `atlas-module-hidden-branch` class on its wrapper).
+		const listing = listModuleEntries(folder, {
+			isHidden: (path) => this.callbacks.isItemHidden(path),
+			leaveHiddenOut,
+			isPromotedRoot: (path) => this.callbacks.isPromotedRoot?.(path) ?? false,
+		});
+		const leftOut = listing.leftOut;
+		for (const { entry: child, hidden } of listing.entries) {
 			const row = container.createDiv({ cls: "atlas-row atlas-row-internal" });
 			const isFolder = child instanceof TFolder;
 			row.style.paddingLeft = `${depth * 16 + 16}px`;
@@ -587,27 +660,7 @@ export class ModuleContentsModal extends Modal {
 			setIcon(iconEl, child instanceof TFolder ? "folder" : "file");
 			row.createSpan({ cls: "atlas-row-text", text: child.name });
 			this.rows.push({ el: row, name: child.name });
-
-			// PR-2 (G2): the eye button. `hidden` is this item's own flag; the rows under a hidden folder
-			// are dimmed too (via the `atlas-module-hidden-branch` class on their wrapper) but keep their
-			// own eye state, so unhiding the folder is what brings them back.
-			let hidden = this.callbacks.isItemHidden(child.path);
-			let branchEl: HTMLElement | null = null;
-			const hideBtn = row.createDiv({ cls: "atlas-module-item-hide" });
-			const paintHidden = () => {
-				setIcon(hideBtn, hidden ? "eye-off" : "eye");
-				hideBtn.setAttr("aria-label", hidden ? "Unhide" : "Hide");
-				hideBtn.toggleClass("is-hidden-item", hidden);
-				row.toggleClass("atlas-module-item-hidden", hidden);
-				branchEl?.toggleClass("atlas-module-hidden-branch", hidden);
-			};
-			paintHidden();
-			hideBtn.addEventListener("click", (evt) => {
-				evt.stopPropagation(); // never also opens the file
-				hidden = !hidden;
-				paintHidden();
-				this.callbacks.onToggleItemHidden(child.path, hidden);
-			});
+			row.toggleClass("atlas-module-item-hidden", hidden);
 
 			this.wireItemDrag(row, child.path, isFolder);
 
@@ -646,6 +699,17 @@ export class ModuleContentsModal extends Modal {
 							this.close();
 						})
 				);
+				// G20: Hide on a visible row, Unhide on a hidden one (never both). Plugin data only; the
+				// modal is rebuilt, so a hidden row leaves (or an unhidden one un-dims) at once.
+				menu.addItem((item) =>
+					item
+						.setTitle(hidden ? "Unhide" : "Hide")
+						.setIcon(hidden ? "eye" : "eye-off")
+						.onClick(() => {
+							this.callbacks.onToggleItemHidden(child.path, !hidden);
+							this.render();
+						})
+				);
 				const own = isFolder ? (this.callbacks.makeOwnSourceState?.(child.path) ?? null) : null;
 				if (own !== null) {
 					menu.addItem((item) => {
@@ -669,10 +733,9 @@ export class ModuleContentsModal extends Modal {
 
 				const childrenWrap = container.createDiv({ cls: "atlas-meta-children" });
 				childrenWrap.toggleClass("is-collapsed", !expanded);
+				childrenWrap.toggleClass("atlas-module-hidden-branch", hidden);
 				const childrenInner = childrenWrap.createDiv({ cls: "atlas-meta-children-inner" });
-				this.renderTree(child, childrenInner, depth + 1);
-				branchEl = childrenWrap;
-				paintHidden();
+				this.renderTree(child, childrenInner, depth + 1, leaveHiddenOut);
 
 				chevron.addEventListener("click", (evt) => {
 					evt.stopPropagation();
@@ -683,6 +746,7 @@ export class ModuleContentsModal extends Modal {
 				});
 			}
 		}
+		return leftOut;
 	}
 
 	/** PR-2 (G2): makes an item row draggable out of the modal. Crossing the modal's frame dims it (and
@@ -794,16 +858,28 @@ export class ModuleContentsModal extends Modal {
  * (Add block/file/folder) and `createInterfaceNote`, both already on Part 7's allowed list. Every
  * drag/promote/placement path below is plugin-data only.
  */
+/** PR-11: hierarchy deletions whose confirmation is open (`view:row:hierarchy`), so a second Delete on the same
+ * hierarchy does not open a second dialog. Module-level because a confirmation belongs to the app, not the leaf: it
+ * clears on confirm and on any other close of the dialog. */
+const hierarchyDeletesPending = new Set<string>();
+
 /** The explorer methods the shared source/status menu items call. Passed in as `host` rather than read
  * off `this`, so the helper is a plain function — every call is made from inside a menu click, never while
  * the menu is being built. */
 interface SourceMenuHost {
 	openStatusesModal(view: View, nodeId: string | null): void;
-	openApiSourceModal(view: View, node: ViewNode): void;
-	refreshApiSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
-	refreshFolderSource(view: View, node: ViewNode): void;
-	refreshCsvSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
-	refreshMarkdownTableSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
+}
+
+/** Runs one removal (PR-3 of "Hierarchies per item") and then clears the device-local source state (headers,
+ * Outside-Vault path) of every row that held a source, in any of its hierarchies, and really left the view. It is
+ * called only after the confirmation, so a cancel never reaches it; a row that is already gone removes nothing and
+ * clears nothing, and a row that lifted into the old slot keeps its state. */
+function removeRowByRule(plugin: Pick<AtlasPlugin, "viewsManager" | "forgetDeviceLocalSourceState">, viewId: string, nodeId: string, remove: (nodeId: string) => RemovalResult | null): void {
+	const node = plugin.viewsManager.getNode(viewId, nodeId);
+	if (!node) return;
+	const sourcedIds = new Set(subtreeOf([node]).filter(nodeHoldsLiveDataSource).map((row) => row.id));
+	const result = remove(nodeId);
+	for (const id of result?.removedNodeIds ?? []) if (sourcedIds.has(id)) plugin.forgetDeviceLocalSourceState(id);
 }
 
 /** Display name for a unit node, from its ref's basename — used where a row's own label isn't to hand. */
@@ -913,146 +989,14 @@ function addSortMenuItem(
 	);
 }
 
-/** PR-1 (G11e): the Statuses, Data source…, Refresh now and Remove data source items, shared by the
- * Atlas-folder menu and the unit menu so a sourced unit offers exactly what a sourced folder does.
- * Statuses shows when the node has children or source rows; Refresh now and Remove data source
- * show only when that kind of source exists. Adds no trailing separator — the caller owns it.
- * PR-1 R2: always separates the preceding group from Data source…, even when Statuses doesn't show —
- * unless the caller already placed its own separator immediately before this call (`separatorAlreadyAdded`),
- * in which case skipping avoids a doubled-up separator. */
-function addSourceAndStatusItems(
-	menu: Menu,
-	plugin: AtlasPlugin,
-	host: SourceMenuHost,
-	view: View,
-	node: ViewNode,
-	separatorAlreadyAdded = false
-): void {
-	const hasStatuses = node.children.length > 0 || nodeHasApiRows(node);
+/** The Statuses item of the Atlas-folder menu and the unit menu, shared so a unit and a folder offer the same one.
+ * Statuses shows when the node has children or source rows. PR-11 (G11): `Data source…`, `Refresh now` and
+ * `Remove data source` are not row-menu entries any more: a data source is a hierarchy, made with the popup's +,
+ * edited, refreshed and deleted from that hierarchy's own right-click. Adds no separator: the caller owns it. */
+function addSourceAndStatusItems(menu: Menu, host: SourceMenuHost, view: View, node: ViewNode): void {
+	const hasStatuses = childrenOf(node).length > 0 || nodeHasApiRows(node);
 	if (hasStatuses) {
 		menu.addItem((item) => item.setTitle("Statuses").setIcon("circle-dot").onClick(() => host.openStatusesModal(view, node.id)));
-	}
-	if (hasStatuses || !separatorAlreadyAdded) {
-		menu.addSeparator();
-	}
-	menu.addItem((item) =>
-		item
-			.setTitle("Data source…")
-			.setIcon("plug-zap")
-			.onClick(() => host.openApiSourceModal(view, node))
-	);
-	if (node.apiSource) {
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => {
-					// R8/G13: mobile shows cached rows only — say so rather than silently doing nothing.
-					if (Platform.isMobile) {
-						new Notice("Refreshing isn't available on mobile — showing cached rows.");
-						return;
-					}
-					host.refreshApiSource(view, node, "manual");
-				})
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => {
-							plugin.viewsManager.setApiSource(view.id, node.id, undefined);
-							// R4/G4: the source config itself includes headers (device-local, in
-							// ApiHeadersStore) — Remove drops those too, same as Delete folder already
-							// does, so a bearer token doesn't linger on the device or silently reappear
-							// if a source is added back to this Folder later.
-							plugin.apiHeadersStore.delete(node.id);
-						}
-					).open();
-				})
-		);
-	} else if (node.folderSource) {
-		// PR-4 (G10): reuses the exact same menu actions as an API source — "Refresh now" re-runs
-		// the (synchronous, disk-read-only) reconciliation; "Remove data source" just stops it,
-		// since the children it already placed are ordinary real units with nowhere else to go.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshFolderSource(view, node))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current children stay in place as plain units — it just stops refreshing.`,
-						"Remove",
-						() => {
-							plugin.viewsManager.setFolderSource(view.id, node.id, undefined);
-							// PR-5 R5: an Outside-Vault source's absolute path lives in
-							// FolderSourcePathStore (device-local, keyed by node id, never synced) — same
-							// reason Remove already drops an API source's headers above. Without this a
-							// stale absolute path piles up in localStorage once the source is removed.
-							plugin.folderSourcePathStore.delete(node.id);
-						}
-					).open();
-				})
-		);
-	} else if (node.csvSource) {
-		// PR-7: reuses the exact same menu actions as an API source — "Refresh now" re-reads+parses
-		// the file (no mobile guard, see `refreshCsvSource`'s own doc comment); "Remove data source"
-		// just stops it, same as an API source's own Remove (rows stay in place). CSV has no
-		// device-local headers store to clean up on removal.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshCsvSource(view, node, "manual"))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => plugin.viewsManager.setCsvSource(view.id, node.id, undefined)
-					).open();
-				})
-		);
-	} else if (node.markdownTableSource) {
-		// PR-8: reuses the exact same menu actions as a CSV source — "Refresh now" re-reads+parses
-		// the file (no mobile guard, see `refreshMarkdownTableSource`'s own doc comment); "Remove
-		// data source" just stops it, same as a CSV source's own Remove (rows stay in place).
-		// Markdown Table has no device-local headers store to clean up on removal.
-		menu.addItem((item) =>
-			item
-				.setTitle("Refresh now")
-				.setIcon("refresh-cw")
-				.onClick(() => host.refreshMarkdownTableSource(view, node, "manual"))
-		);
-		menu.addItem((item) =>
-			item
-				.setTitle("Remove data source")
-				.setIcon("unplug")
-				.onClick(() => {
-					new ConfirmModal(
-						plugin.app,
-						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
-						"Remove",
-						() => plugin.viewsManager.setMarkdownTableSource(view.id, node.id, undefined)
-					).open();
-				})
-		);
 	}
 }
 
@@ -1085,7 +1029,7 @@ function liveApiRow(
 	item: ApiItemState
 ): { folderNode: ViewNode; item: ApiItemState } | null {
 	const liveFolder = viewsManager.getNode(view.id, folderNode.id);
-	const liveItem = liveFolder?.apiItemState?.[item.id];
+	const liveItem = liveFolder ? itemHolderOf(liveFolder, item.id)?.apiItemState?.[item.id] : undefined;
 	return liveFolder && liveItem ? { folderNode: liveFolder, item: liveItem } : null;
 }
 
@@ -1094,11 +1038,11 @@ function liveApiRow(
  * row (`{}` when the row is not found or the cache has been cleared). The debounce shares the runner and key
  * of an Item override (E9) and is claimed before the function is called. */
 function clickFunctionLayerFor(folderNode: ViewNode, runner: ClickActionRunner) {
-	const source = folderNode.apiSource?.clickFunction;
+	const source = sourceFieldsOf(folderNode).apiSource?.clickFunction;
 	if (!source?.trim()) return undefined;
 	return createClickFunctionLayer({
 		source,
-		buildItem: (row) => buildClickFunctionItem(row, folderNode.apiCache?.rows.find((r) => r.id === row.id)?.extra),
+		buildItem: (row) => buildClickFunctionItem(row, sourceFieldsOf(folderNode).apiCache?.rows.find((r) => r.id === row.id)?.extra),
 		claim: (row) => runner.tryStart(`${folderNode.id}:${row.id}`),
 		run: (outcome) => runner.runFunctionOutcome(outcome),
 		notify: (message) => new Notice(message),
@@ -1128,6 +1072,141 @@ async function openTFile(plugin: Pick<AtlasPlugin, "app" | "settings">, file: TF
 		return;
 	}
 	await plugin.app.workspace.getLeaf(newTab).openFile(file);
+}
+
+/** PR-12 (G8): which hierarchy a run of derived folder rows belongs to, so the one Disk renderer serves a module's Disk
+ * (PR-5/7) and the rows a user-made Folder hierarchy derives under one of its sub-folder rows. `host` is the row that
+ * stores the hierarchy's depth map and row state (the module for Disk; the Folder source's owner for a Folder hierarchy),
+ * `owner` the row whose children are listed (the module itself; the sub-folder row), and `rootKey` the root of the depth
+ * rule. Folder rows are keyed by vault path, as Disk's are. */
+interface DiskScope {
+	kind: "disk" | "folder";
+	host: ViewNode;
+	hierarchyId: string;
+	rootKey: string;
+	name: string;
+	owner: ViewNode;
+}
+
+/** PR-12: the scope of a Folder hierarchy's rows under `owner` (a sub-folder row it lists), keyed by the hierarchy that
+ * `getFolderScopeOf` found on the row that holds it. */
+function folderDiskScope(found: { host: ViewNode; hierarchyId: string; name: string; source: FolderSourceConfig }, owner: ViewNode): DiskScope {
+	return { kind: "folder", host: found.host, hierarchyId: found.hierarchyId, rootKey: folderRootKey(found.source), name: found.name, owner };
+}
+
+/** PR-12: the scope of a Folder hierarchy at the row that holds it (its root), for its entry's right-click. */
+function folderOwnScope(host: ViewNode, hierarchyId: string, name: string, source: FolderSourceConfig): DiskScope {
+	return { kind: "folder", host, hierarchyId, rootKey: folderRootKey(source), name, owner: host };
+}
+
+function diskScopeOf(module: ViewNode): DiskScope {
+	return { kind: "disk", host: module, hierarchyId: DISK_HIERARCHY_ID, rootKey: module.ref?.path ?? "", name: DISK_HIERARCHY_NAME, owner: module };
+}
+
+/** The "Show 500 more" scope of a run of rows: a module's Disk keeps `<view>|<module>` (PR-8); a Folder hierarchy's rows
+ * under a sub-folder row add the hierarchy's id, so the two never share a reveal. */
+function revealScopeOf(view: View, scope: DiskScope): string {
+	return scope.kind === "disk" ? `${view.id}|${scope.owner.id}` : `${view.id}|${scope.hierarchyId}|${scope.owner.id}`;
+}
+
+/** The depth `rowKey` resolves to under the scope's hierarchy, and whether the row has a setting of its own. */
+function scopeDepthOf(vm: ViewsManager, view: View, scope: DiskScope, rowKey: string): { depth: HierarchyDepth; own: boolean } {
+	return scope.kind === "disk" ? vm.getDiskDepth(view.id, scope.host.id, rowKey) : vm.getFolderDepth(view.id, scope.host.id, scope.hierarchyId, rowKey);
+}
+
+function scopeSetDepth(vm: ViewsManager, view: View, scope: DiskScope, rowKey: string, depth: HierarchyDepth | undefined): boolean {
+	return scope.kind === "disk" ? vm.setDiskDepth(view.id, scope.host.id, rowKey, depth) : vm.setFolderDepth(view.id, scope.host.id, scope.hierarchyId, rowKey, depth);
+}
+
+/** PR-7 (G7): whether a Disk folder row lists its children (its depth resolves to One level or All levels; Off keeps
+ * it a leaf) and whether it is folded. Read live on every render, so a change on an ancestor shows with nothing written
+ * to this row. A fold never hides a filter match. PR-12: the same for a Folder hierarchy's derived rows. */
+function diskFolderState(plugin: AtlasPlugin, filterActive: boolean, entry: TAbstractFile, view: View, scope: DiskScope): { depth: HierarchyDepth; listsChildren: boolean; folded: boolean } {
+	if (!(entry instanceof TFolder)) return { depth: "off", listsChildren: false, folded: false };
+	const vm = plugin.viewsManager;
+	const depth = scopeDepthOf(vm, view, scope, entry.path).depth;
+	const listsChildren = depth !== "off";
+	const folded = listsChildren && vm.getDiskRowState(view.id, scope.host.id, entry.path, scope.hierarchyId)?.collapsed === true && !filterActive;
+	return { depth, listsChildren, folded };
+}
+
+/** PR-7 (G7): whether a folder's listed rows hold a name match for the active filter, looking only as deep as the
+ * folder's own depth lists (an Off folder lists nothing, so nothing under it can match). */
+function diskFolderHasFilterMatch(plugin: AtlasPlugin, matches: (name: string) => boolean, view: View, scope: DiskScope, folderPath: string, rules: DiskListingRules, showHidden: boolean): boolean {
+	if (scopeDepthOf(plugin.viewsManager, view, scope, folderPath).depth === "off") return false;
+	const children = listDiskRows(plugin.app.vault, folderPath, rules, { showHidden }).rows;
+	return children.some(({ entry }) => matches(entry.name) || (entry instanceof TFolder && diskFolderHasFilterMatch(plugin, matches, view, scope, entry.path, rules, showHidden)));
+}
+
+/** PR-7 (G7/G18): the depth choices for one row of a scope's hierarchy (a module's own folder, or a folder row under
+ * it; for a Folder hierarchy its root key, or a sub-folder row). Plugin data only: a choice writes the row's one
+ * `depth` entry and the save repaints. A function, not a method, so the popup opener that uses it needs nothing from
+ * the view. PR-12: a Folder hierarchy offers Reset on its root too, once the root has a setting of its own. */
+function diskDepthMenu(vm: ViewsManager, view: View, scope: DiskScope, rowKey: string): DiskDepthMenu {
+	return {
+		model: () => {
+			const resolved = scopeDepthOf(vm, view, scope, rowKey);
+			const showReset = scope.kind === "folder" ? resolved.own : rowKey !== scope.rootKey && resolved.own;
+			return { choices: depthChoicesFor(scope.rootKey, rowKey), current: resolved.depth, showReset };
+		},
+		set: (depth) => {
+			scopeSetDepth(vm, view, scope, rowKey, depth);
+		},
+		reset: () => {
+			scopeSetDepth(vm, view, scope, rowKey, undefined);
+		},
+	};
+}
+
+/** PR-7 (G7): the popup a Disk folder row's chevron opens: its one Disk entry (marked while the row lists its
+ * children), whose right-click holds the depth choices. A folder row has no hierarchy to switch or add, so a click on
+ * the entry only closes the popup and there is no "New hierarchy". PR-12: a row derived by a Folder hierarchy opens the
+ * same popup with that hierarchy's entry (its own name, locked) in Disk's place. */
+function openDiskFolderPopup(vm: ViewsManager, scope: DiskScope, view: View, rowKey: string, anchor: HTMLElement): void {
+	const menu = diskDepthMenu(vm, view, scope, rowKey);
+	openHierarchyPopup({
+		anchor,
+		allowCreate: false,
+		getEntries: () => [{ id: scope.hierarchyId, name: scope.name, type: scope.kind === "disk" ? "disk" : "folder", shown: scopeDepthOf(vm, view, scope, rowKey).depth !== "off", locked: true }],
+		onSwitch: () => {},
+		onCreate: () => Promise.resolve(false),
+		validateRename: () => ({ valid: false, message: `${scope.name} can't be renamed` }),
+		onRename: () => {},
+		onDelete: () => {},
+		canDelete: () => false,
+		diskDepth: scope.kind === "disk" ? menu : undefined,
+		depthFor: scope.kind === "folder" ? () => menu : undefined,
+	});
+}
+
+/** PR-10: every data-source hierarchy that is NOT its row's first one (the row-level walks below and the row
+ * menu see only the first), with its row, so a second API, CSV or Markdown Table hierarchy on one row refreshes
+ * like the first. Legacy rows hold at most one source and never appear here. A Folder hierarchy is not listed:
+ * `folderSourceOf` already finds it wherever it is, and a row has one. */
+function collectExtraSources(nodes: ViewNode[]): { node: ViewNode; holder: HierarchyLike }[] {
+	const out: { node: ViewNode; holder: HierarchyLike }[] = [];
+	for (const node of nodes) {
+		if (!isLegacyRow(node)) {
+			const first = sourceHierarchyOf(node);
+			for (const holder of sourceHierarchiesOf(node)) if (holder !== first) out.push({ node, holder });
+		}
+		out.push(...collectExtraSources(childrenOf(node)));
+	}
+	return out;
+}
+
+/** PR-10: the row as the source controllers should see it: with the given source hierarchy, else the row's first
+ * one, as a row of its own keyed by that hierarchy's device-local key. A row whose first source hierarchy is keyed
+ * by the row's id (every row with one source) is returned as it is. */
+function facetOf(row: ViewNode, holder?: HierarchyLike): ViewNode {
+	const target = holder ?? sourceHierarchyOf(row);
+	return target ? sourceFacet(row, target) : row;
+}
+
+/** PR-10: the device-local key (API headers) of the row's first data-source hierarchy: the row's id unless the
+ * hierarchy is one that joined another on the row. */
+function headersKeyOf(row: ViewNode): string {
+	return facetOf(row).id;
 }
 
 export class AtlasExplorerView extends ItemView {
@@ -1352,6 +1431,9 @@ export class AtlasExplorerView extends ItemView {
 	 * close every still-open one itself, resolving it as "dismissed" (the edge case: "confirmation modal
 	 * dismissed by ... view close counts as unanswered on an automatic refresh"). */
 	private openConfirmDeleteModals: ConfirmDeleteRowsModal[] = [];
+	/** PR-10: the hierarchy modals (+ and Edit...) this view opened. A modal belongs to the app, not the leaf, so
+	 * `onClose` closes any still open. */
+	private openHierarchyModals: ApiSourceModal[] = [];
 	/** Add under… > Folder's label prompt, while it is open. Same reason as above: closing the leaf
 	 * must close it too (resolving the flow as a cancel), or confirming it afterwards would mutate
 	 * and `render()` a view that is gone. */
@@ -1580,6 +1662,8 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		closeHierarchyPopup(); // the popup is on the document, not in this pane
+		disposeChevronHoldsIn(this.containerEl); // a hold still pending must not fire on a closed view
 		for (const unsub of this.unsubscribers) unsub();
 		this.refreshEveryTimers.stopAll();
 		this.inboxLayoutObserver?.disconnect();
@@ -1599,6 +1683,7 @@ export class AtlasExplorerView extends ItemView {
 		// wired in refreshApiSource) removes itself from this array — iterate a copy so that in-loop
 		// mutation of the live array never skips an entry.
 		for (const modal of [...this.openConfirmDeleteModals]) modal.close();
+		for (const modal of [...this.openHierarchyModals]) modal.close();
 		// Same iterate-a-copy rule: closing a prompt settles it, which un-registers it from the set.
 		for (const prompt of [...this.openAddUnderPrompts]) prompt.close();
 		// Same rule for the Click action… modals: closing one un-registers it (and closes its command picker).
@@ -1740,7 +1825,10 @@ export class AtlasExplorerView extends ItemView {
 	notifyCsvFileModified(path: string): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectCsvSourceNodes(view.root)) {
-			if (node.csvSource?.path === path) this.refreshCsvSource(view, node, "automatic");
+			if (sourceFieldsOf(node).csvSource?.path === path) this.refreshCsvSource(view, node, "automatic");
+		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.csvSource?.path === path) this.refreshCsvSource(view, node, "automatic", holder);
 		}
 	}
 
@@ -1750,7 +1838,10 @@ export class AtlasExplorerView extends ItemView {
 	notifyMarkdownTableFileModified(path: string): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectMarkdownTableSourceNodes(view.root)) {
-			if (node.markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic");
+			if (sourceFieldsOf(node).markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic");
+		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic", holder);
 		}
 	}
 
@@ -1763,7 +1854,7 @@ export class AtlasExplorerView extends ItemView {
 	private refreshApiSourcesOnViewLoad(): void {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectApiSourceNodes(view.root)) {
-			if (node.apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic");
+			if (sourceFieldsOf(node).apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic");
 		}
 		for (const node of this.collectFolderSourceNodes(view.root)) {
 			this.refreshFolderSource(view, node);
@@ -1773,6 +1864,11 @@ export class AtlasExplorerView extends ItemView {
 		}
 		for (const node of this.collectMarkdownTableSourceNodes(view.root)) {
 			this.refreshMarkdownTableSource(view, node, "automatic");
+		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic", holder);
+			if (holder.csvSource) this.refreshCsvSource(view, node, "automatic", holder);
+			if (holder.markdownTableSource) this.refreshMarkdownTableSource(view, node, "automatic", holder);
 		}
 	}
 
@@ -1787,7 +1883,7 @@ export class AtlasExplorerView extends ItemView {
 		this.plugin.outsideFolderWatchers.retry();
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectFolderSourceNodes(view.root)) {
-			if (node.folderSource?.location === "outside") this.refreshFolderSource(view, node);
+			if (folderSourceOf(node)?.location === "outside") this.refreshFolderSource(view, node);
 		}
 	}
 
@@ -1796,8 +1892,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectApiSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.apiSource) out.push(node);
-			out.push(...this.collectApiSourceNodes(node.children));
+			if (sourceFieldsOf(node).apiSource) out.push(node);
+			out.push(...this.collectApiSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1808,8 +1904,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectFolderSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.folderSource) out.push(node);
-			out.push(...this.collectFolderSourceNodes(node.children));
+			if (folderSourceOf(node)) out.push(node);
+			out.push(...this.collectFolderSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1820,8 +1916,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectCsvSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.csvSource) out.push(node);
-			out.push(...this.collectCsvSourceNodes(node.children));
+			if (sourceFieldsOf(node).csvSource) out.push(node);
+			out.push(...this.collectCsvSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1830,8 +1926,8 @@ export class AtlasExplorerView extends ItemView {
 	private collectMarkdownTableSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (node.markdownTableSource) out.push(node);
-			out.push(...this.collectMarkdownTableSourceNodes(node.children));
+			if (sourceFieldsOf(node).markdownTableSource) out.push(node);
+			out.push(...this.collectMarkdownTableSourceNodes(childrenOf(node)));
 		}
 		return out;
 	}
@@ -1843,17 +1939,27 @@ export class AtlasExplorerView extends ItemView {
 	 * next render rather than needing a dedicated call site of its own for each way that can happen. */
 	private syncRefreshTimers(view: View): void {
 		const apiNodes = this.collectApiSourceNodes(view.root)
-			.filter((node) => node.apiSource?.refreshEveryMinutesEnabled)
+			.filter((node) => sourceFieldsOf(node).apiSource?.refreshEveryMinutesEnabled)
 			.map((node) => ({
-				id: node.id,
+				id: headersKeyOf(node),
 				enabled: true,
-				minutes: node.apiSource?.refreshEveryMinutes ?? MIN_REFRESH_MINUTES,
-				lastFetchedAt: node.apiCache?.fetchedAt ?? null,
+				minutes: sourceFieldsOf(node).apiSource?.refreshEveryMinutes ?? MIN_REFRESH_MINUTES,
+				lastFetchedAt: sourceFieldsOf(node).apiCache?.fetchedAt ?? null,
 			}));
+		// PR-10: a second API hierarchy on a row has its own timer, keyed by its device-local key.
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (!holder.apiSource?.refreshEveryMinutesEnabled) continue;
+			apiNodes.push({ id: sourceStoreKey(node, holder), enabled: true, minutes: holder.apiSource.refreshEveryMinutes ?? MIN_REFRESH_MINUTES, lastFetchedAt: holder.apiCache?.fetchedAt ?? null });
+		}
 		this.refreshEveryTimers.sync(apiNodes, (nodeId) => {
 			const activeView = this.plugin.viewsManager.getActiveView();
-			const apiTarget = this.collectApiSourceNodes(activeView.root).find((n) => n.id === nodeId);
-			if (apiTarget) this.refreshApiSource(activeView, apiTarget, "automatic");
+			const apiTarget = this.collectApiSourceNodes(activeView.root).find((n) => headersKeyOf(n) === nodeId);
+			if (apiTarget) {
+				this.refreshApiSource(activeView, apiTarget, "automatic");
+				return;
+			}
+			const extra = collectExtraSources(activeView.root).find((e) => sourceStoreKey(e.node, e.holder) === nodeId);
+			if (extra) this.refreshApiSource(activeView, extra.node, "automatic", extra.holder);
 		});
 	}
 
@@ -1861,10 +1967,14 @@ export class AtlasExplorerView extends ItemView {
 	 * every-X-minutes timer, "Refresh now", post-save) — mobile shows cached rows only and can never
 	 * trigger a live request. `trigger` (G5/G6b) distinguishes "Refresh now" (always asks again when a
 	 * delete needs confirming) from the two automatic triggers (ask at most once per Folder). */
-	refreshApiSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.apiSource || Platform.isMobile) return;
+	refreshApiSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		// PR-10: `holder` is one of the row's several source hierarchies; the controller sees it as a row of its own
+		// (`sourceFacet`), keyed by that hierarchy's device-local key. Without it, the row's one source, as before.
+		const node = facetOf(row, holder);
+		const apiSource = sourceFieldsOf(node).apiSource;
+		if (!apiSource || Platform.isMobile) return;
 		const headers = this.plugin.apiHeadersStore.get(node.id);
-		void this.plugin.apiSourceController.refresh(node, node.apiSource, headers, (changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)), {
+		void this.plugin.apiSourceController.refresh(node, apiSource, headers, (changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)), {
 			requestImpl: obsidianRequestImpl,
 			trigger,
 			confirmDelete: (count) =>
@@ -1887,7 +1997,7 @@ export class AtlasExplorerView extends ItemView {
 		// PR-5: Outside-Vault reconciliation needs the device-local path, which `ViewsManager` itself
 		// never holds (same reason `apiHeadersStore` lookups live here, not in `ViewsManager`, for API
 		// sources) — looked up fresh on every call so a since-changed path is always current.
-		const outsidePath = node.folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
+		const outsidePath = folderSourceOf(node)?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
 		withRenderCause("folder-source-refresh", () => this.plugin.viewsManager.refreshFolderSource(view.id, node.id, outsidePath));
 	}
 
@@ -1895,14 +2005,16 @@ export class AtlasExplorerView extends ItemView {
 	 * for the HTTP fetch, so (unlike `refreshApiSource`) this deliberately has no `Platform.isMobile`
 	 * guard: reading a file already in the vault works offline/on mobile exactly as well as it does on
 	 * desktop, there's no live request to skip. */
-	refreshCsvSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.csvSource) return;
+	refreshCsvSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		const node = facetOf(row, holder);
+		const csvSource = sourceFieldsOf(node).csvSource;
+		if (!csvSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): a refresh that found nothing comparably different neither writes
 		// data.json nor notifies — this runs on every view load/switch with no toggle, so a save or a
 		// re-render here would churn for a no-op refresh.
 		void this.plugin.csvSourceController.refresh(
 			node,
-			node.csvSource,
+			csvSource,
 			(changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)),
 			{
 				vault: this.plugin.app.vault,
@@ -1922,12 +2034,14 @@ export class AtlasExplorerView extends ItemView {
 
 	/** PR-8 (G17-G20/G22-G24): the Markdown Table equivalent of `refreshCsvSource` — same no-mobile-
 	 * guard reasoning (a vault file read, not a live request). */
-	refreshMarkdownTableSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
-		if (!node.markdownTableSource) return;
+	refreshMarkdownTableSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		const node = facetOf(row, holder);
+		const markdownTableSource = sourceFieldsOf(node).markdownTableSource;
+		if (!markdownTableSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): same no-op guard as `refreshCsvSource` above.
 		void this.plugin.markdownTableSourceController.refresh(
 			node,
-			node.markdownTableSource,
+			markdownTableSource,
 			(changed) => withRenderCause("folder-source-refresh", () => (changed ? this.plugin.viewsManager.notifyExternalMutation() : undefined)),
 			{
 				vault: this.plugin.app.vault,
@@ -1943,73 +2057,6 @@ export class AtlasExplorerView extends ItemView {
 					}),
 			}
 		);
-	}
-
-	openApiSourceModal(view: View, node: ViewNode): void {
-		const headers = this.plugin.apiHeadersStore.get(node.id);
-		const outsidePath = this.plugin.folderSourcePathStore.get(node.id);
-		new ApiSourceModal(
-			this.plugin.app,
-			node.apiSource ?? null,
-			headers,
-			(result) => {
-				if (result.type === "folder") {
-					// PR-4 R3 fix: same device-local-headers cleanup as the CSV/Markdown Table branches
-					// below, for switching away from API into Folder (setFolderSource's own mutual-
-					// exclusion fix clears the synced apiSource, but the device-local headers entry is
-					// this view's own store to clean up, same as every other switch-away-from-API path).
-					const hadApiSource = node.apiSource !== undefined;
-					this.plugin.viewsManager.setFolderSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
-					// G6/acceptance: Inside<->Outside toggling (or clearing the field outright) clears
-					// the previously stored path rather than leaving a stale device-local entry behind.
-					if (result.source.location === "outside" && result.outsidePath) {
-						this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
-					} else {
-						this.plugin.folderSourcePathStore.delete(node.id);
-					}
-					this.refreshFolderSource(view, node);
-					return;
-				}
-				if (result.type === "csv") {
-					// R8/G4: switching API->CSV drops the API source (R1's mutual-exclusion fix), so it
-					// must also drop that source's device-local headers (possibly a bearer token) —
-					// otherwise they linger in ApiHeadersStore and silently pre-fill the next time the
-					// user switches back to API, same as "Remove data source" already does for them.
-					const hadApiSource = node.apiSource !== undefined;
-					// PR-4 R3 fix: same idea for a Folder source's own device-local entry, now that
-					// setCsvSource also clears folderSource.
-					const hadOutsideFolderSource = node.folderSource?.location === "outside";
-					this.plugin.viewsManager.setCsvSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
-					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-					this.refreshCsvSource(view, node, "manual");
-					return;
-				}
-				if (result.type === "markdown-table") {
-					// PR-8: same device-local-headers cleanup as the CSV branch above, for switching away
-					// from API into Markdown Table.
-					const hadApiSource = node.apiSource !== undefined;
-					const hadOutsideFolderSource = node.folderSource?.location === "outside";
-					this.plugin.viewsManager.setMarkdownTableSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
-					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-					this.refreshMarkdownTableSource(view, node, "manual");
-					return;
-				}
-				// PR-4 R3 fix: switching into "api" from an Outside-Vault Folder source likewise drops
-				// that source's now-orphaned device-local path entry.
-				const hadOutsideFolderSource = node.folderSource?.location === "outside";
-				this.plugin.apiHeadersStore.set(node.id, result.headers);
-				this.plugin.viewsManager.setApiSource(view.id, node.id, result.source);
-				if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
-				this.refreshApiSource(view, node, "manual");
-			},
-			node.folderSource ?? null,
-			outsidePath,
-			node.csvSource ?? null,
-			node.markdownTableSource ?? null
-		).open();
 	}
 
 	/** R3/G7: `duplicateNode` deep-copies `apiSource` itself, but the device-local headers for it (and
@@ -2111,7 +2158,7 @@ export class AtlasExplorerView extends ItemView {
 		const menu = new Menu();
 		const isPlaceholder = item.kind === PLACEHOLDER_ROW_KIND;
 		// Atlas-18 (G15): API item rows only (a row of an API source), never a Table or CSV row.
-		if (folderNode.apiSource) {
+		if (sourceFieldsOf(folderNode).apiSource) {
 			menu.addItem((mi) => mi.setTitle("Click action…").setIcon("mouse-pointer-click").onClick(() => this.openClickActionModal(view, folderNode, item)));
 			// G10: only while an Item override is set (an explicit None counts); one click removes it.
 			if (item.clickAction !== undefined) {
@@ -2155,15 +2202,15 @@ export class AtlasExplorerView extends ItemView {
 		if (!live) return;
 		const { folderNode, item } = live;
 		let functionLayer: ReturnType<typeof clickFunctionLayerFor>;
-		if (allowFunction && folderNode.apiSource?.clickFunction?.trim()) {
+		if (allowFunction && sourceFieldsOf(folderNode).apiSource?.clickFunction?.trim()) {
 			functionLayer = clickFunctionLayerFor(folderNode, clickRunnerFor(this, this.plugin.app));
 		}
 		await runApiItemClick(
 			{
 				item,
 				// E16: an override runs only under a live API source, never on a Table/CSV row or a removed source.
-				overrideApplies: !!folderNode.apiSource,
-				sourceAction: resolveClickAction(folderNode.apiSource),
+				overrideApplies: !!sourceFieldsOf(folderNode).apiSource,
+				sourceAction: resolveClickAction(sourceFieldsOf(folderNode).apiSource),
 				// Only an API source has a Click function (never Table/CSV rows), and an Item override that
 				// decided first never reaches it. A modifier-click or a click on a row control never runs it.
 				functionLayer,
@@ -2190,7 +2237,7 @@ export class AtlasExplorerView extends ItemView {
 	private async runApiSourceCommand(folderNode: ViewNode, item: ApiItemState): Promise<void> {
 		// G13: Click-action commands are not available on mobile
 		if (Platform.isMobile) return;
-		const command = folderNode.apiSource?.command;
+		const command = sourceFieldsOf(folderNode).apiSource?.command;
 		if (!command || !command.trim()) return;
 
 		const tokenResult = tokenizeCommand(command);
@@ -2200,7 +2247,7 @@ export class AtlasExplorerView extends ItemView {
 		}
 
 		// Read extra fields from the cached mapped row
-		const cachedRow = folderNode.apiCache?.rows.find((r) => r.id === item.id);
+		const cachedRow = sourceFieldsOf(folderNode).apiCache?.rows.find((r) => r.id === item.id);
 		const extra = cachedRow?.extra;
 
 		const resolved = resolveArgv(tokenResult.tokens, extra);
@@ -2223,13 +2270,26 @@ export class AtlasExplorerView extends ItemView {
 	 * never draggable/nestable/reorderable/removable/renamable/duplicatable, which would otherwise
 	 * need special-casing throughout the drag/drop and context-menu code if they lived there). */
 	private pseudoNodeForApiItem(item: ApiItemState): ViewNode {
-		return { id: item.id, type: "unit", children: [], explicitStatusId: item.explicitStatusId };
+		return { id: item.id, type: "unit", explicitStatusId: item.explicitStatusId };
 	}
 
 	private renderApiItemRow(item: ApiItemState, container: HTMLElement, view: View, folderNode: ViewNode, depth: number, ancestors: StatusGovernance[]): void {
 		const pseudo = this.pseudoNodeForApiItem(item);
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-api-item" });
 		row.style.paddingLeft = `${depth * 16}px`;
+		// PR-6 (G9): a row of a data-source hierarchy never leaves it by drag (it has no `draggable` attribute and no
+		// dragstart listener, so it is never draggable; the pinned markup stays as it was), and nothing is dropped onto it.
+		const sourceHierarchy = readOnlyShownHierarchy(folderNode);
+		if (sourceHierarchy) wireReadOnlyDropRefusal(row, sourceHierarchy, {
+				isDragging: () => !!this.dragPayload,
+				clearIndicators: () => {
+					this.clearDropIndicator();
+					this.clearSortedDropOutline();
+				},
+				endDrag: () => {
+					this.dragPayload = null;
+				},
+		});
 		row.toggleClass("atlas-not-found", !!item.notFound);
 		// PR-1.F1 (G3): a Table/API/CSV placeholder row with a note/block/module attached (`noteRef`,
 		// always a real vault ref — see `attachApiItem`, never an Outside-Vault path) highlights the
@@ -2265,7 +2325,7 @@ export class AtlasExplorerView extends ItemView {
 			// F5: once a row has an Item override, a modifier-click or a click on one of its controls never
 			// runs anything. With no override the click behaves exactly as before (F8).
 			const plain = !hasModifier(evt) && !evt.defaultPrevented && !clickHitsRowControl(evt, row, false);
-			if (!plain && hasActiveItemOverride(live.item, !!live.folderNode.apiSource)) return;
+			if (!plain && hasActiveItemOverride(live.item, !!sourceFieldsOf(live.folderNode).apiSource)) return;
 			// The Click function is an action too (F5): a modifier-click or a control click skips it and
 			// carries on with the source click action exactly as it did before the function existed.
 			void this.handleApiItemClick(view, folderNode, item, plain);
@@ -2288,14 +2348,212 @@ export class AtlasExplorerView extends ItemView {
 		});
 	}
 
+	/** PR-5: the stand-in node a Disk row is judged by wherever the status code wants a `ViewNode`. It is never put in
+	 * a view: the id is the row's path under a prefix no real node id can have, and the only state it carries is the
+	 * row's own explicit status. */
+	private pseudoNodeForDiskRow(path: string, explicitStatusId: string | undefined): ViewNode {
+		return { id: `disk:${path}`, type: "unit", explicitStatusId };
+	}
+
+	/** PR-5 (G22/G19): the Disk hierarchy of a module, one level, drawn under its row. The rows are read live from the
+	 * vault on every render through the same listing Module contents uses (`module-listing.ts`), so a created or
+	 * deleted file appears or goes without a refresh button, and nothing is stored until a row holds a status, note
+	 * or fold state. They are mirrors: no `ViewNode`, never counted as placed, no pill, not draggable. */
+	private async renderDiskRows(node: ViewNode, container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[], parentPath?: string, scope: DiskScope = diskScopeOf(node)): Promise<void> {
+		// PR-12: for a Folder hierarchy `node` is the sub-folder row whose children are listed (and `scope.host` the row
+		// that stores the hierarchy); for Disk both are the module.
+		const modulePath = node.ref?.path;
+		if (!modulePath) return;
+		// PR-7 (G7): `parentPath` is the folder whose direct children are listed. Absent, it is the module's own folder
+		// (its Disk); a folder row that resolves to One level or All levels lists its own children through the same call.
+		const listPath = parentPath ?? modulePath;
+		const isTopLevel = listPath === modulePath;
+		const sm = this.plugin.statusesManager;
+		const filterActive = !!this.filterText.trim();
+		// PR-6 (G21): Show hidden is per module and per view, off by default. With it off a hidden row (and everything
+		// under a hidden folder) is not listed at all, so it never takes a slot of the row cap; with it on it is
+		// listed dimmed and its menu offers Unhide. PR-12: Show hidden stays Disk-only, so a Folder hierarchy's rows
+		// never list the hidden ones.
+		const showHidden = scope.kind === "disk" && this.plugin.isShowHiddenInModule(view.id, modulePath);
+		const listRules = {
+			isHidden: (path: string) => this.plugin.isModuleItemHidden(path),
+			isPromotedRoot: (path: string) => getPromotedRoots().some((root) => root.vaultPath === path),
+			isExcluded: (path: string) => this.plugin.unitIndex.isExcludedPath(path),
+		};
+		const listed = listDiskRows(this.plugin.app.vault, listPath, listRules, { showHidden }).rows;
+		interface DiskResolved {
+			entry: TAbstractFile;
+			hidden: boolean;
+			pseudo: ViewNode;
+			status: StatusDefinition | null;
+		}
+		const rows: DiskResolved[] = [];
+		for (const { entry, hidden } of listed) {
+			// PR-7: a folder that does not match itself still shows while a row under it (as far as its depth lists) does.
+			if (filterActive && !this.matchesFilter(entry.name) && !(entry instanceof TFolder && diskFolderHasFilterMatch(this.plugin, (name) => this.matchesFilter(name), view, scope, entry.path, listRules, showHidden))) continue;
+			const pseudo = this.pseudoNodeForDiskRow(entry.path, this.plugin.viewsManager.getDiskRowState(view.id, scope.host.id, entry.path, scope.hierarchyId)?.explicitStatusId);
+			const governor = sm.findGoverningAncestor(ancestors, pseudo);
+			const status = governor ? sm.resolveNodeStatus(ancestors, pseudo) : null;
+			// Hide beats everything but an active filter, same as for a placed row.
+			if (!filterActive && status && governor && ((status.isCompleted && governor.hideCompleted) || (status.isCancelled && governor.hideCancelled))) continue;
+			rows.push({ entry, hidden, pseudo, status });
+		}
+
+		const directGovernor = withShownSort(node);
+		const sortGovernor = sm.findSortGovernor(ancestors);
+		const active = activeSortFor(directGovernor, sortGovernor);
+		if (active?.mode === "status" && sortGovernor?.statusSetId) {
+			const setId = sortGovernor.statusSetId;
+			const rankOf = (r: DiskResolved): number => (r.status ? (sm.rankOf(setId, r.status.id) ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY);
+			const compareRank = (x: number, y: number): number => (x === y ? 0 : x - y);
+			rows.sort((a, b) => (active.reverse ? compareRank(rankOf(b), rankOf(a)) : compareRank(rankOf(a), rankOf(b))));
+		}
+		const directMode = currentSortMode(directGovernor);
+		if (directMode === "alphabetical" || directMode === "modified") {
+			const keyOf = (r: DiskResolved): SortKey => ({
+				name: directMode === "alphabetical" ? r.entry.name : "",
+				// A file's own time; a folder has none of its own, so it uses its interface note's, as Modified does elsewhere.
+				mtime: directMode === "modified" ? this.resolvedMtimeForSort(r.entry instanceof TFolder ? { kind: "folder", path: r.entry.path } : { kind: "file", path: r.entry.path }) : null,
+				placedAt: null,
+			});
+			rows.sort((a, b) => compareSortKeys(directMode, !!directGovernor.sortReverse, keyOf(a), keyOf(b)));
+		}
+
+		// PR-8 (G17): the cut comes last, after the hide filter above and the sort just applied, so a different sort
+		// shows a different first 500 and a hidden row never takes a slot or counts toward N. Each unfolded folder has
+		// its own limit; the "N more" row closes this folder's rows, after the rows of any folder unfolded inside it.
+		const reveals = revealStoreOf(this);
+		const capScope = revealScopeOf(view, scope);
+		const capKey = revealKey(capScope, listPath);
+		const capped = capRows(rows, { limit: reveals.limitFor(capKey) });
+		for (const { entry, pseudo, hidden } of capped.shown) {
+			this.renderDiskRow(entry, pseudo, container, view, scope, depth, ancestors, hidden);
+			// PR-7 (G7): the rows under a folder that lists its children, drawn straight after it in the same container.
+			const state = diskFolderState(this.plugin, filterActive, entry, view, scope);
+			if (state.listsChildren && !state.folded) await this.renderDiskRows(node, container, view, depth + 1, ancestors, entry.path, scope);
+		}
+		if (capped.more > 0) renderDiskMoreRow(container, depth, capped.more, () => {
+			reveals.set(capKey, nextLimit(capped.limit));
+			this.queueRender();
+		});
+		// PR-6 (G9): a Disk row is a mirror, never a drop target; a drop on the rows is refused with a Notice naming Disk.
+		// Wired once per module's list: a nested folder's rows sit inside the same container, so they are covered.
+		// PR-12: the rows of a Folder hierarchy share their container with the rows around them, so each one of them
+		// is wired on its own (`renderDiskRow`) and the container is left alone.
+		if (isTopLevel && scope.kind === "disk") wireReadOnlyDropRefusal(container, readOnlyShownHierarchy(node) ?? { type: "disk", name: DISK_HIERARCHY_NAME }, {
+			isDragging: () => !!this.dragPayload,
+			clearIndicators: () => {
+				this.clearDropIndicator();
+				this.clearSortedDropOutline();
+			},
+			endDrag: () => {
+				this.dragPayload = null;
+			},
+		});
+	}
+
+
+	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, scope: DiskScope, depth: number, ancestors: StatusGovernance[], hidden = false): void {
+		const isFolder = entry instanceof TFolder;
+		const vm = this.plugin.viewsManager;
+		const { depth: folderDepth, listsChildren, folded } = diskFolderState(this.plugin, !!this.filterText.trim(), entry, view, scope);
+		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
+		row.style.paddingLeft = `${depth * 16}px`;
+		row.dataset.diskPath = entry.path;
+		// PR-6 (G9): a Disk row is a mirror of the folder, so it never leaves it by drag.
+		row.setAttr("draggable", "false");
+		// PR-12: a Folder hierarchy's row refuses a drop onto itself the way Disk's container does, naming the hierarchy.
+		if (scope.kind === "folder") wireReadOnlyDropRefusal(row, { type: "folder", name: scope.name }, {
+				isDragging: () => !!this.dragPayload,
+				clearIndicators: () => {
+					this.clearDropIndicator();
+					this.clearSortedDropOutline();
+				},
+				endDrag: () => {
+					this.dragPayload = null;
+				},
+			});
+		// PR-6 (G21): shown only while Show hidden is on, and then dimmed. A modifier class, not a change to `.atlas-row-text`.
+		row.toggleClass("atlas-row-disk-hidden", hidden);
+		const chevron = row.createDiv({ cls: "atlas-chevron" }); // the slot keeps icons aligned; only a folder gets the hover chevron
+		const iconEl = row.createDiv({ cls: "atlas-icon" });
+		// Like an API row, the status dot goes to its own setter: the row has no `ViewNode` for `setExplicitStatus`.
+		this.renderRowIcon(iconEl, view, pseudo, ancestors, isFolder ? "folder" : "file", (statusId) =>
+			this.plugin.viewsManager.setDiskRowStatus(view.id, scope.host.id, entry.path, statusId, scope.hierarchyId)
+		);
+		row.createSpan({ cls: "atlas-row-text", text: entry.name });
+		if (isFolder) {
+			// PR-7 (G7): Off keeps the hover chevron, whose left-click is still "View module contents"; One level and All
+			// levels draw the fold chevron instead, and its left-click folds. Either way the chevron's right-click opens
+			// the popup with the one Disk entry, where the depth is set (the row's own menu gets nothing new, F1).
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: listsChildren,
+				isModule: true,
+				openPopup: (anchor) => openDiskFolderPopup(this.plugin.viewsManager, scope, view, entry.path, anchor),
+				openModuleContents: () => this.openModuleContentsModal(entry.path),
+			});
+			// What the row resolved to, for styling and for a test to read; never stored.
+			row.dataset.diskDepth = folderDepth;
+			row.toggleClass("atlas-row-disk-folded", folded);
+			if (listsChildren) {
+				setIcon(chevron, folded ? "chevron-right" : "chevron-down");
+				chevron.addEventListener("click", (evt) => {
+					evt.stopPropagation();
+					// PR-8: a refold and re-unfold starts again from the first 500, here and for every folder under it.
+					revealStoreOf(this).reset(revealScopeOf(view, scope), entry.path);
+					vm.setDiskRowCollapsed(view.id, scope.host.id, entry.path, !folded, scope.hierarchyId);
+				});
+			}
+		}
+		row.addEventListener("mousedown", suppressMiddleButtonAutoscroll);
+		row.addEventListener("click", (evt) => {
+			if (clickHitsRowControl(evt, row, false)) return;
+			if (entry instanceof TFile) void this.openRef({ kind: "file", path: entry.path });
+			else if (isFolder) {
+				const note = findInterfaceNote(this.plugin.app, entry, this.plugin.settings);
+				if (note) void this.openRef({ kind: "file", path: note.path });
+			}
+		});
+		row.addEventListener("contextmenu", (evt) => {
+			evt.preventDefault();
+			const menu = new Menu();
+			if (entry instanceof TFile) {
+				menu.addItem((item) => item.setTitle("Open").setIcon("file-text").onClick(() => void this.openRef({ kind: "file", path: entry.path })));
+			}
+			if (isFolder) {
+				menu.addItem((item) => item.setTitle("View module contents").setIcon("list-tree").onClick(() => this.openModuleContentsModal(entry.path)));
+			}
+			menu.addItem((item) => item.setTitle("Reveal in native explorer").setIcon("folder-open").onClick(() => this.revealInNativeExplorer(entry.path)));
+			// PR-6 (G20): the one new entry. Hide on a visible row, Unhide on a dimmed one (never both), through the same
+			// per-module hide list Module contents uses. Plugin data only; the hide list change repaints the tree. Hiding a
+			// folder hides everything under it, and an unhide clears the item from every module's list.
+			const modulePath = scope.kind === "disk" ? scope.owner.ref?.path : undefined;
+			if (modulePath !== undefined) {
+				menu.addItem((item) =>
+					item
+						.setTitle(hidden ? "Unhide" : "Hide")
+						.setIcon(hidden ? "eye" : "eye-off")
+						.onClick(() => {
+							this.plugin.setModuleItemHidden(modulePath, entry.path, !hidden);
+							this.queueRender();
+						})
+				);
+			}
+			menu.showAtMouseEvent(evt);
+		});
+	}
+
 	/** R18: does this Folder's own API rows (not its real `children`) contain a filter match? Used
 	 * alongside `subtreeHasMatch` everywhere a collapsed Folder needs to be force-revealed, or bypass
 	 * truncation grouping, for a matching descendant — API rows are a Folder's rows too, just not
 	 * `ViewNode`s (G10), so they need the same "never hide a match behind a stale fold" treatment. */
 	private apiItemsMatchFilter(node: ViewNode): boolean {
-		if (!node.apiItemOrder) return false;
-		return node.apiItemOrder.some((itemId) => {
-			const item = node.apiItemState?.[itemId];
+		const shown = shownFieldsOf(node);
+		if (!shown.apiItemOrder) return false;
+		return shown.apiItemOrder.some((itemId) => {
+			const item = shown.apiItemState?.[itemId];
 			return item ? apiItemMatchesFilter(this.filterText, item.label, item.secondary) : false;
 		});
 	}
@@ -2403,7 +2661,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideManagedUnit(view: View, node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(view.id, node.folderSourceOwnerId);
-		return owner?.folderSource?.location === "outside";
+		return (owner ? sourceFieldsOf(owner) : undefined)?.folderSource?.location === "outside";
 	}
 
 	/** PR-5 (R1/R2 fix): true for an Outside-Vault-managed child whose owning source does not
@@ -2416,7 +2674,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideManagedAndUnresolved(view: View, node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(view.id, node.folderSourceOwnerId);
-		if (owner?.folderSource?.location !== "outside") return false;
+		if (!owner || folderSourceOf(owner)?.location !== "outside") return false;
 		// PR-5 (R10 fix): one stat per owner per render pass, not one per managed child row. Lazily
 		// created here too — a caller that reaches this method without going through a real `render()`
 		// (e.g. a test driving `renderNodeList` directly against a bare fake `this`) still gets a
@@ -2428,16 +2686,6 @@ export class AtlasExplorerView extends ItemView {
 			this.outsideResolvedCache.set(owner.id, resolved);
 		}
 		return !resolved;
-	}
-
-	/** PR-5 (R3 fix): true for any node (not just the one the caller already has in hand) that an
-	 * Outside-Vault Folder source manages — looked up by id so `buildNodeDragPayload` can filter the
-	 * rest of a multi-select by id without needing each `ViewNode` object already in scope. */
-	private isOutsideManagedNodeId(viewId: string, nodeId: string): boolean {
-		const node = this.plugin.viewsManager.getNode(viewId, nodeId);
-		if (!node || !node.folderSourceManaged || !node.folderSourceOwnerId) return false;
-		const owner = this.plugin.viewsManager.getNode(viewId, node.folderSourceOwnerId);
-		return owner?.folderSource?.location === "outside";
 	}
 
 	// --- top-level render --------------------------------------------------------------------------
@@ -2778,6 +3026,9 @@ export class AtlasExplorerView extends ItemView {
 			this.syncRefreshTimers(view);
 		} finally {
 			staging.remove();
+			// G16 (PR-9): rows swapped out above, or a staging pane thrown away, take their chevron holds (listeners and
+			// any pending timer) with them. A newer render's staging pane is attached and hidden, so it is left alone.
+			disposeDetachedChevronHolds();
 			// PR-1.S1 R6 (PR-1 R4: try moved up to right after `pendingScrollTop` is set, so this also
 			// covers a throw from `renderToolbar` or the view-switch branch, not just `renderBucketSection`/
 			// `renderInboxSection`): if anything in the block above throws (a rejected `resolveRef`, say)
@@ -3212,7 +3463,7 @@ export class AtlasExplorerView extends ItemView {
 					if (this.matchesFilter(info.text)) bypass = true;
 				}
 				if (!bypass && this.apiItemsMatchFilter(node)) bypass = true;
-				if (!bypass && node.children.length > 0 && (await this.subtreeHasMatch(node.children, view))) bypass = true;
+				if (!bypass && childrenOf(node).length > 0 && (await this.subtreeHasMatch(childrenOf(node), view))) bypass = true;
 			}
 			resolved.push({ node, status, governor, bypass, ancestors: rowAncestors });
 		}
@@ -3227,7 +3478,7 @@ export class AtlasExplorerView extends ItemView {
 		// non-matching item is skipped entirely, before it can ever be sorted, counted, or truncated —
 		// a surviving match instead bypasses hide/truncate outright, same "a filter match is never
 		// folded away" rule real nodes already get.
-		if (apiOwner?.apiItemOrder) {
+		if (apiOwner && shownFieldsOf(apiOwner).apiItemOrder) {
 			// R3 fix: a Folder-source-demoted row (`item.folderSourceDeleted`, carrying the real index
 			// its `ViewNode` occupied among `apiOwner`'s children at the moment it was deleted) is
 			// spliced back in among those real children at (approximately) that same position, instead
@@ -3238,8 +3489,9 @@ export class AtlasExplorerView extends ItemView {
 			const realCount = resolved.length;
 			const positioned: { entry: Resolved; position: number }[] = [];
 			const trailing: Resolved[] = [];
-			for (const itemId of apiOwner.apiItemOrder) {
-				const item = apiOwner.apiItemState?.[itemId];
+			const ownerFields = shownFieldsOf(apiOwner);
+			for (const itemId of ownerFields.apiItemOrder ?? []) {
+				const item = ownerFields.apiItemState?.[itemId];
 				if (!item) continue;
 				if (filterActive && !apiItemMatchesFilter(this.filterText, item.label, item.secondary)) continue;
 				const pseudo = this.pseudoNodeForApiItem(item);
@@ -3288,7 +3540,8 @@ export class AtlasExplorerView extends ItemView {
 		// wrongly kept applying an inherited status sort even after this list's own direct parent
 		// was switched to an explicit non-status mode (or explicit Manual), since neither of those
 		// ever clears `sortGovernor` itself — only `activeSortFor`'s own-setting-wins rule does.
-		const directGovernor = ancestors[0];
+		// PR-3 of "Hierarchies per item": the parent's sort is the sort of the hierarchy it shows.
+		const directGovernor = ancestors[0] ? withShownSort(ancestors[0]) : undefined;
 		const sortGovernor = sm.findSortGovernor(ancestors);
 		const activeStatusSort = activeSortFor(directGovernor ?? {}, sortGovernor);
 		if (activeStatusSort?.mode === "status" && sortGovernor?.statusSetId) {
@@ -3402,7 +3655,7 @@ export class AtlasExplorerView extends ItemView {
 				continue;
 			}
 			const liftedAncestors = [...ancestors, node];
-			for (const child of node.children) {
+			for (const child of childrenOf(node)) {
 				if (this.isOutsideManagedAndUnresolved(view, child) || isHiddenRow(child)) continue;
 				rows.push({ node: child, ancestors: liftedAncestors });
 			}
@@ -3595,12 +3848,11 @@ export class AtlasExplorerView extends ItemView {
 			this.selectionAnchor = nodeId;
 			this.selectionAnchorScope = "bucket";
 		}
-		// R3 fix: an Outside-Vault-managed child can still be part of a shift/cmd-click multi-select
-		// (its own row never starts a drag — `renderNode`'s `outsideManaged` gate — but it can tag along
-		// in someone else's selection), so it must never ride along in the payload an ordinary row's drag
-		// actually moves. Filtered out of the payload, not the selection itself, so the highlight is
-		// unaffected and only the drop/move/nest behavior changes.
-		const nodeIds = [...this.selectedBucketNodeIds].filter((id) => !this.isOutsideManagedNodeId(viewId, id));
+		// R3 fix, widened by PR-6 (G9): a row a Folder source manages (Inside or Outside the vault) can still be part of
+		// a shift/cmd-click multi-select (its own row never starts a drag, see `renderNode`'s `draggable`), but it
+		// must never ride along in the payload an ordinary row's drag moves. Filtered out of the payload, not the
+		// selection itself, so the highlight is unaffected and only the drop/move/nest behavior changes.
+		const nodeIds = [...this.selectedBucketNodeIds].filter((id) => !isSourceManagedNodeId(this.plugin.viewsManager, viewId, id));
 		return { kind: "node", nodeIds, viewId };
 	}
 
@@ -3642,7 +3894,7 @@ export class AtlasExplorerView extends ItemView {
 			// R18: a Folder's API rows are its rows too, just not `ViewNode` children (G10) — a filter
 			// match among them must force-reveal the Folder the same as a matching real descendant would.
 			if (this.apiItemsMatchFilter(n)) return true;
-			if (n.children.length > 0 && (await this.subtreeHasMatch(n.children, view))) return true;
+			if (childrenOf(n).length > 0 && (await this.subtreeHasMatch(childrenOf(n), view))) return true;
 		}
 		return false;
 	}
@@ -3683,7 +3935,7 @@ export class AtlasExplorerView extends ItemView {
 		if (filterActive) {
 			if (!this.preFilterCollapsedState) this.preFilterCollapsedState = new Map();
 			if (!this.preFilterCollapsedState.has(node.id)) this.preFilterCollapsedState.set(node.id, node.collapsed);
-			if ((await this.subtreeHasMatch(node.children, view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
+			if ((await this.subtreeHasMatch(childrenOf(node), view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
 		}
 		return effectiveCollapsed;
 	}
@@ -3717,7 +3969,9 @@ export class AtlasExplorerView extends ItemView {
 		// this same list's sort/truncate pass, right behind the real children, instead of a second
 		// `renderApiItems` pass with no sort/truncate logic of its own.
 		const apiOwner = nodeHasApiRows(node) ? node : undefined;
-		await this.renderNodeList(node.children, childrenInner, view, depth + 1, [node, ...ancestors], apiOwner);
+		await this.renderNodeList(childrenOf(node), childrenInner, view, depth + 1, [node, ...ancestors], apiOwner);
+		// PR-5: a module showing Disk has no stored children to draw (`childrenOf` is empty); its rows come live from the folder.
+		if (this.plugin.viewsManager.showsDisk(view.id, node)) await this.renderDiskRows(node, childrenInner, view, depth + 1, [node, ...ancestors]);
 
 		// Local optimistic state, not `node.collapsed` — real bug caught in review: `node.collapsed`
 		// only updates once the delayed `setNodeCollapsed` below actually runs, so a second click
@@ -3728,6 +3982,8 @@ export class AtlasExplorerView extends ItemView {
 		let pendingPersist: number | undefined;
 		chevron.addEventListener("click", (evt) => {
 			evt.stopPropagation();
+			// PR-8: folding or unfolding a row drops the "Show 500 more" reveals of its Disk (a module's own list).
+			revealStoreOf(this).resetScope(`${view.id}|${node.id}`);
 			localCollapsed = !localCollapsed;
 			setIcon(chevron, localCollapsed ? "chevron-right" : "chevron-down");
 			childrenWrap.toggleClass("is-collapsed", localCollapsed);
@@ -3835,30 +4091,30 @@ export class AtlasExplorerView extends ItemView {
 	 * row and a unit's row — a unit can hold the exact same kinds of data source (after Create or
 	 * Swap), and needs the same ok/grey/red/amber signal, not just a meta folder's `renderNode` branch. */
 	private renderConnectionDots(row: HTMLElement, node: ViewNode): void {
-		if (node.apiSource || node.csvSource || node.markdownTableSource) {
+		if (sourceFieldsOf(node).apiSource || sourceFieldsOf(node).csvSource || sourceFieldsOf(node).markdownTableSource) {
 			// G11/PR-7/PR-8: connection dot — green ok / grey never-refreshed / red last-refresh-failed
 			// / amber (PR-3) waiting on an unanswered automatic delete confirmation. CSV and Markdown
 			// Table both share this exact dot: their controllers write the same `apiCache`/
 			// `apiAwaitingConfirmation` fields an API source does.
 			const dot = row.createSpan({
-				cls: `atlas-api-connection-dot atlas-api-dot-${dotStateFor(node.apiCache, node.apiAwaitingConfirmation)}`,
+				cls: `atlas-api-connection-dot atlas-api-dot-${dotStateFor(sourceFieldsOf(node).apiCache, sourceFieldsOf(node).apiAwaitingConfirmation)}`,
 			});
 			// The pane carries the time-free tooltip (`data-atlas-tip`, which `paneOutput` compares). The
 			// "N m ago" form changes with the clock alone, so it is written only while the dot is hovered
 			// and read fresh from the node then, never baked into output that is compared for changes.
-			const stable = dotTooltip(node.apiCache, null, node.apiAwaitingConfirmation);
+			const stable = dotTooltip(sourceFieldsOf(node).apiCache, null, sourceFieldsOf(node).apiAwaitingConfirmation);
 			dot.dataset.atlasTip = stable;
 			setTooltip(dot, stable);
 			let shown = stable;
 			dot.addEventListener("mouseover", () => {
 				const current = this.plugin.viewsManager.getNode(this.plugin.viewsManager.getActiveView().id, node.id) ?? node;
-				const text = dotTooltip(current.apiCache, Date.now(), current.apiAwaitingConfirmation);
+				const text = dotTooltip(sourceFieldsOf(current).apiCache, Date.now(), sourceFieldsOf(current).apiAwaitingConfirmation);
 				if (text === shown) return;
 				shown = text;
 				setTooltip(dot, text);
 			});
 		}
-		if (node.folderSource?.location === "outside") {
+		if (folderSourceOf(node)?.location === "outside") {
 			// PR-5 (G6/G11): recomputed fresh on every render (same "no cached connection state
 			// anywhere" design as the modal's own dot) — load and focus-regain both already trigger a
 			// render via `queueRender`, so this alone satisfies the recheck-on-load/focus-regain
@@ -3875,7 +4131,7 @@ export class AtlasExplorerView extends ItemView {
 			row.dataset.selectKey = node.id;
 			row.toggleClass("is-selected", this.selectedBucketNodeIds.has(node.id));
 			row.style.paddingLeft = `${depth * 16}px`;
-			row.setAttr("draggable", "true");
+			row.setAttr("draggable", node.folderSourceManaged ? "false" : "true");
 			const chevron = row.createDiv({ cls: "atlas-chevron" });
 			const iconEl = row.createDiv({ cls: "atlas-icon" });
 			this.renderRowIcon(iconEl, view, node, ancestors, "layers");
@@ -3884,7 +4140,7 @@ export class AtlasExplorerView extends ItemView {
 			// PR-2 (G13): shows only when this Folder's own children are actually sorted
 			// (`findSortGovernor` with `node` prepended — same convention `renderNodeList` itself
 			// uses when it recurses into `node.children` below).
-			this.renderSortIndicator(row, node, this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
+			this.renderSortIndicator(row, withShownSort(node), this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
 
 			// PR 20: a meta row's plain click has no open target — safe to bind unconditionally, since
 			// with no Click action (Atlas-18) the behavior ("nothing happens") is preserved exactly for a
@@ -3907,7 +4163,7 @@ export class AtlasExplorerView extends ItemView {
 			// `effectiveCollapsed` is computed once here (not inside `renderFoldableChildren`, which
 			// now just takes it as a parameter) so both the drop zone and the fold state below agree.
 			const effectiveCollapsed = await this.computeEffectiveCollapsed(node, view);
-			const metaHasBottomZone = !((node.children.length > 0 || nodeHasApiRows(node)) && !effectiveCollapsed);
+			const metaHasBottomZone = !((childrenOf(node).length > 0 || nodeHasApiRows(node)) && !effectiveCollapsed);
 			this.makeDropZone(row, { kind: "node", nodeId: node.id, viewId: view.id }, metaHasBottomZone);
 			row.addEventListener("keydown", (evt) => this.handleRowKeydown(evt, node, view));
 			row.tabIndex = 0;
@@ -3916,6 +4172,15 @@ export class AtlasExplorerView extends ItemView {
 				this.showMetaFolderMenu(evt, node, view, ancestors);
 			});
 
+			// PR-2: an Atlas Folder always has its fold chevron; right-click on it opens the hierarchy popup.
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: true,
+				isModule: false,
+				openPopup: (anchor) => this.openHierarchyPopupFor(node, view, anchor),
+				openModuleContents: () => {},
+			});
 			await this.renderFoldableChildren(node, chevron, container, view, depth, ancestors, effectiveCollapsed);
 			return;
 		}
@@ -3949,8 +4214,10 @@ export class AtlasExplorerView extends ItemView {
 		row.toggleClass("is-selected", this.selectedBucketNodeIds.has(node.id));
 		row.style.paddingLeft = `${depth * 16}px`;
 		// G8/F7: an Outside-Vault-managed child never drags (there is no real move/rename for it to
-		// perform — Obsidian's rename/move APIs only operate on vault paths).
-		row.setAttr("draggable", outsideManaged ? "false" : "true");
+		// perform — Obsidian's rename/move APIs only operate on vault paths). PR-6 (G9): nor does an Inside-Vault one:
+		// a row of a sourced hierarchy stays in it. It can still be dropped onto, to hold its own Meta hierarchy.
+		const sourceManaged = node.folderSourceManaged === true;
+		row.setAttr("draggable", outsideManaged || sourceManaged ? "false" : "true");
 
 		// PR 12: every row now gets a chevron slot, matching meta rows and the Module Contents modal
 		// (PR 10) — real content only if this unit has meta-nested children (a chevron appears only
@@ -3972,8 +4239,8 @@ export class AtlasExplorerView extends ItemView {
 		// A row with no children has nothing to sort, so the status sort it would only inherit from
 		// a governor above is not shown (that would put an icon on every leaf in a sorted list); an
 		// explicitly set own mode still shows.
-		if (node.children.length > 0 || node.sortMode !== undefined) {
-			this.renderSortIndicator(row, node, this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
+		if (childrenOf(node).length > 0 || sortFieldsOf(node).sortMode !== undefined) {
+			this.renderSortIndicator(row, withShownSort(node), this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null);
 		}
 		if (info.secondary) row.createSpan({ cls: "atlas-row-secondary", text: info.secondary });
 		if (info.missing) row.createSpan({ cls: "atlas-row-secondary", text: "(missing)" });
@@ -4023,18 +4290,70 @@ export class AtlasExplorerView extends ItemView {
 		});
 		wireMiddleClickOpen(row, { ref, missing: info.missing, outsideManaged }, () => refTargetExists(this.plugin.app, this.plugin.settings, ref), (r, newTab) => void this.openRef(r, newTab));
 		// PR-1 (G11c): a unit holding a data source draws its rows even with an empty `children` array.
-		const hasFoldableChildren = node.children.length > 0 || nodeHasApiRows(node);
+		const hasContent = childrenOf(node).length > 0 || nodeHasApiRows(node);
+		// PR-2: a row that shows a hierarchy (a module showing Disk, a Meta hierarchy made on purpose) has the
+		// normal fold chevron even with nothing under it; a row that shows none gets the hover-only slot.
+		const hasFoldableChildren = hasContent || showsHierarchy(node);
+		// PR-12 (G8): a sub-folder row a user-made Folder hierarchy lists reaches that hierarchy's depth through its
+		// chevron. At One level (the default) the sub-folder is Off: a leaf with the hover chevron and "View module
+		// contents". One level or All levels on it draws the fold chevron and lists its own children below it, unless
+		// the row shows a hierarchy of its own (then that hierarchy is what its chevron folds).
+		const folderScope = ref.kind === "folder" && node.folderSourceManaged && !info.missing ? this.plugin.viewsManager.getFolderScopeOf(view.id, node) : undefined;
+		const folderKey = folderScope ? folderRowKey(folderScope.source, ref.path) : undefined;
+		const folderDepthNow = folderScope && folderKey !== undefined ? this.plugin.viewsManager.getFolderDepth(view.id, folderScope.host.id, folderScope.hierarchyId, folderKey) : undefined;
+		const listsFolderRows = folderDepthNow !== undefined && folderDepthNow.depth !== "off" && !hasFoldableChildren;
+		const folderFolded = Boolean(
+			listsFolderRows && folderScope && folderKey !== undefined && !this.filterText.trim() && this.plugin.viewsManager.getDiskRowState(view.id, folderScope.host.id, folderKey, folderScope.hierarchyId)?.collapsed === true
+		);
+		if (folderDepthNow) row.dataset.folderDepth = folderDepthNow.depth;
+		if (!info.missing && !outsideManaged) {
+			const modulePath = ref.kind === "folder" ? ref.path : null;
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: hasFoldableChildren || listsFolderRows,
+				isModule: modulePath !== null,
+				openPopup: (anchor) => this.openHierarchyPopupFor(node, view, anchor),
+				openModuleContents: () => {
+					if (modulePath !== null) this.openModuleContentsModal(modulePath);
+				},
+			});
+		} else if (!info.missing && outsideManaged && folderScope && folderKey !== undefined) {
+			// An Outside-Vault sub-folder is not a module (no Module Contents, no Disk): its chevron only opens the popup
+			// with the hierarchy's entry, where the depth is set.
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: listsFolderRows,
+				isModule: false,
+				openPopup: (anchor) => openDiskFolderPopup(this.plugin.viewsManager, folderDiskScope(folderScope, node), view, folderKey, anchor),
+				openModuleContents: () => {},
+			});
+		}
+		if (listsFolderRows && folderScope && folderKey !== undefined) {
+			setIcon(chevron, folderFolded ? "chevron-right" : "chevron-down");
+			row.toggleClass("atlas-row-disk-folded", folderFolded);
+			chevron.addEventListener("click", (evt) => {
+				evt.stopPropagation();
+				revealStoreOf(this).resetScope(revealScopeOf(view, folderDiskScope(folderScope, node)));
+				this.plugin.viewsManager.setDiskRowCollapsed(view.id, folderScope.host.id, folderKey, !folderFolded, folderScope.hierarchyId);
+			});
+		}
 		// PR-3 (G1/Q7): only bothers computing the real fold state (an async filter-reveal check)
 		// when this row actually has something foldable — a childless/non-sourced unit row never
 		// shows anything below it either way, so its bottom-edge zone is always the plain 25/50/25
 		// split (`hasBottomZone` stays `true`) with no extra work.
 		const unitEffectiveCollapsed = hasFoldableChildren ? await this.computeEffectiveCollapsed(node, view) : true;
-		const unitHasBottomZone = !(hasFoldableChildren && !unitEffectiveCollapsed);
+		// PR-6: an open module showing Disk has rows right under it too, so its bottom edge is part of its nest zone (which
+		// refuses), not a "place after this row" line drawn above those rows.
+		const unitHasBottomZone = !((hasContent || isDiskShown(node)) && !unitEffectiveCollapsed);
 		if (!outsideManaged) {
-			row.addEventListener("dragstart", () => {
-				this.dragPayload = this.buildNodeDragPayload(node.id, view.id);
-				this.bucketDragRowEl = row;
-			});
+			if (!sourceManaged) {
+				row.addEventListener("dragstart", () => {
+					this.dragPayload = this.buildNodeDragPayload(node.id, view.id);
+					this.bucketDragRowEl = row;
+				});
+			}
 			this.makeDropZone(row, { kind: "node", nodeId: node.id, viewId: view.id }, unitHasBottomZone);
 		}
 		row.tabIndex = 0;
@@ -4045,6 +4364,99 @@ export class AtlasExplorerView extends ItemView {
 		});
 
 		if (hasFoldableChildren) await this.renderFoldableChildren(node, chevron, container, view, depth, ancestors, unitEffectiveCollapsed);
+		// PR-12 (G8): the rows under a sub-folder row that resolves to One level or All levels, drawn straight after it in
+		// the same container (read live from the folder, nothing stored but a status, note or fold the user sets).
+		if (listsFolderRows && !folderFolded && folderScope && folderKey !== undefined) {
+			const scope = folderDiskScope(folderScope, node);
+			if (outsideManaged) await this.renderOutsideFolderRows(node, container, view, depth + 1, [node, ...ancestors], scope, folderScope.source, folderKey);
+			else await this.renderDiskRows(node, container, view, depth + 1, [node, ...ancestors], ref.path, scope);
+		}
+	}
+
+	/** PR-12 (G8): the rows an Outside-Vault Folder hierarchy lists under one of its sub-folder rows, by the depth rule.
+	 * They come live from the device's own folder (the root stays in the device-local path store and is read here only to
+	 * list), are keyed `outside:/<path relative to the root>`, and are never draggable, openable or placed anywhere: an
+	 * outside row has no vault file to move or open (G8/F7). The cut and its "Show 500 more" row are the Disk list's. */
+	private async renderOutsideFolderRows(owner: ViewNode, container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[], scope: DiskScope, source: FolderSourceConfig, fromKey: string): Promise<void> {
+		const vm = this.plugin.viewsManager;
+		const rootPath = this.plugin.folderSourcePathStore.get(scope.host.id);
+		if (!rootPath) return;
+		const sm = this.plugin.statusesManager;
+		const filterActive = !!this.filterText.trim();
+		const reveals = revealStoreOf(this);
+		const capScope = revealScopeOf(view, scope);
+		const prefix = `${OUTSIDE_ROOT_KEY}/`;
+		interface OutsideEntry extends FolderTreeEntry {
+			ref: UnitRef;
+		}
+		const items = listFolderTree<OutsideEntry>({
+			rootKey: scope.rootKey,
+			fromKey,
+			map: depthMapOf(scope.host, scope.hierarchyId),
+			level: 0,
+			list: (folderKey) => {
+				const rel = folderKey.startsWith(prefix) ? folderKey.slice(prefix.length) : "";
+				const refs = listOutsideChildrenUnder(rootPath, rel, { showFiles: source.showFiles, showFolders: source.showFolders });
+				const entries = refs.map((ref): OutsideEntry => ({ key: folderChildKey(folderKey, ref.path), name: ref.path, isFolder: ref.kind === "folder", ref }));
+				entries.sort((a, b) => (a.isFolder === b.isFolder ? a.name.localeCompare(b.name) : a.isFolder ? -1 : 1));
+				return filterActive ? entries.filter((e) => this.matchesFilter(e.name)) : entries;
+			},
+			limitFor: (folderKey) => reveals.limitFor(revealKey(capScope, folderKey)),
+			isFolded: (folderKey) => !filterActive && vm.getDiskRowState(view.id, scope.host.id, folderKey, scope.hierarchyId)?.collapsed === true,
+		});
+		for (const item of items) {
+			if (item.kind === "more") {
+				renderDiskMoreRow(container, depth + item.level, item.more, () => {
+					reveals.set(revealKey(capScope, item.folderKey), nextLimit(item.limit));
+					this.queueRender();
+				});
+				continue;
+			}
+			const { entry } = item;
+			const pseudo = this.pseudoNodeForDiskRow(entry.key, vm.getDiskRowState(view.id, scope.host.id, entry.key, scope.hierarchyId)?.explicitStatusId);
+			const governor = sm.findGoverningAncestor(ancestors, pseudo);
+			const status = governor ? sm.resolveNodeStatus(ancestors, pseudo) : null;
+			if (!filterActive && status && governor && ((status.isCompleted && governor.hideCompleted) || (status.isCancelled && governor.hideCancelled))) continue;
+			const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
+			row.style.paddingLeft = `${(depth + item.level) * 16}px`;
+			row.dataset.outsidePath = entry.key;
+			row.setAttr("draggable", "false");
+			wireReadOnlyDropRefusal(row, { type: "folder", name: scope.name }, {
+				isDragging: () => !!this.dragPayload,
+				clearIndicators: () => {
+					this.clearDropIndicator();
+					this.clearSortedDropOutline();
+				},
+				endDrag: () => {
+					this.dragPayload = null;
+				},
+			});
+			const chevron = row.createDiv({ cls: "atlas-chevron" });
+			const iconEl = row.createDiv({ cls: "atlas-icon" });
+			this.renderRowIcon(iconEl, view, pseudo, ancestors, entry.isFolder ? "folder" : "file", (statusId) => vm.setDiskRowStatus(view.id, scope.host.id, entry.key, statusId, scope.hierarchyId));
+			row.createSpan({ cls: "atlas-row-text", text: entry.name });
+			if (!entry.isFolder) continue;
+			const lists = item.depth !== "off";
+			const folded = lists && !filterActive && vm.getDiskRowState(view.id, scope.host.id, entry.key, scope.hierarchyId)?.collapsed === true;
+			row.dataset.diskDepth = item.depth;
+			row.toggleClass("atlas-row-disk-folded", folded);
+			wireHierarchyChevron({
+				chevron,
+				row,
+				shows: lists,
+				isModule: false,
+				openPopup: (anchor) => openDiskFolderPopup(vm, scope, view, entry.key, anchor),
+				openModuleContents: () => {},
+			});
+			if (lists) {
+				setIcon(chevron, folded ? "chevron-right" : "chevron-down");
+				chevron.addEventListener("click", (evt) => {
+					evt.stopPropagation();
+					reveals.reset(capScope, entry.key);
+					vm.setDiskRowCollapsed(view.id, scope.host.id, entry.key, !folded, scope.hierarchyId);
+				});
+			}
+		}
 	}
 
 	// --- inbox -----------------------------------------------------------------------------------
@@ -4691,11 +5103,20 @@ export class AtlasExplorerView extends ItemView {
 				zone = "nest";
 				this.clearDropIndicator();
 				this.clearSortedDropOutline();
-				el.addClass("atlas-drop-target");
+				// PR-6: a read-only hierarchy shows no highlight even here; the drop is refused with its Notice.
+				el.toggleClass("atlas-drop-target", !(target.kind === "node" && readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone)));
 				return;
 			}
 			const rect = el.getBoundingClientRect();
 			zone = resolveDropZone(evt.clientY - rect.top, rect.height, hasBottomZone);
+			// PR-6 (G9): a nest or edge drop into Disk or a sourced hierarchy is refused when it lands (`handleDrop`).
+			// `dragover` stays cancelled so the drop event arrives, but nothing is highlighted, no line is drawn.
+			if (target.kind === "node" && readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone)) {
+				this.clearDropIndicator();
+				el.removeClass("atlas-drop-target");
+				this.clearSortedDropOutline();
+				return;
+			}
 			// PR-4 (G4/G5/G22): a plain edge-vs-nest zone no longer decides line-vs-nest on its own —
 			// `assessDrop` additionally weighs the target list's own effective sort and whether the
 			// drag is one of that list's own existing children (G4, refuse) or from elsewhere (G5,
@@ -4804,6 +5225,16 @@ export class AtlasExplorerView extends ItemView {
 			this.dragPayload = null;
 			if (!dragged) return;
 
+			// PR-6 (G9/E9): nothing is dropped into a shown Disk or sourced hierarchy: not onto the row that shows one
+			// (nest), not beside a row inside one (an edge drop). Whatever was dragged (a unit, a multi-select, a Folder,
+			// a node of another view, an inbox row or a Module contents item) stays where it was; the Notice names the
+			// hierarchy. No save, no render, no vault call.
+			const readOnly = target.kind === "node" ? readOnlyDropTarget(this.plugin.viewsManager, target.viewId, target.nodeId, zone) : null;
+			if (readOnly) {
+				refuseReadOnlyDrop(readOnly);
+				return;
+			}
+
 			// PR-2 (G2): an item dragged out of Module Contents. On the Inbox it becomes an "added" unit (the
 			// same terminal state as the "+" button); anywhere in the view it is promoted and placed exactly
 			// like "Promote and place in view…", so it takes the inbox-payload placement path below.
@@ -4888,6 +5319,8 @@ export class AtlasExplorerView extends ItemView {
 				const toMove = payload.nodeIds.filter((id) => {
 					const found = this.findNodeAnywhere(view.root, id);
 					if (!found) return false;
+					// PR-6 (G9): a row of a sourced hierarchy never leaves it, whatever built this payload.
+					if (isSourceManagedNodeId(this.plugin.viewsManager, payload.viewId, id)) return false;
 					return !payload.nodeIds.some((otherId) => {
 						if (otherId === id) return false;
 						const other = this.findNodeAnywhere(view.root, otherId);
@@ -4908,7 +5341,7 @@ export class AtlasExplorerView extends ItemView {
 				// way). Re-reading each node's real post-move position with `findNodeParent` and chaining
 				// the next index off *that* keeps the batch landing correctly regardless of which parent
 				// each row started in, or whether a given move turned out to be a no-op.
-				let index = position ?? (parentId ? (this.findNodeAnywhere(view.root, parentId)?.node.children.length ?? 0) : view.root.length);
+				let index = position ?? (parentId ? (this.findNodeAnywhere(view.root, parentId)?.node ? childrenOf(this.findNodeAnywhere(view.root, parentId)!.node).length : 0) : view.root.length);
 				for (const nodeId of toMove) {
 					if (this.plugin.viewsManager.moveNode(viewId, nodeId, parentId, index)) {
 						const landed = this.findNodeParent(view.root, nodeId, null);
@@ -4944,7 +5377,7 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	private nodeContainsDescendant(node: ViewNode, targetId: string): boolean {
-		for (const child of node.children) {
+		for (const child of childrenOf(node)) {
 			if (child.id === targetId || this.nodeContainsDescendant(child, targetId)) return true;
 		}
 		return false;
@@ -4958,7 +5391,7 @@ export class AtlasExplorerView extends ItemView {
 		const index = nodes.findIndex((n) => n.id === targetId);
 		if (index !== -1) return { parentId, index };
 		for (const node of nodes) {
-			const found = this.findNodeParent(node.children, targetId, node.id);
+			const found = this.findNodeParent(childrenOf(node), targetId, node.id);
 			if (found) return found;
 		}
 		return null;
@@ -4973,7 +5406,7 @@ export class AtlasExplorerView extends ItemView {
 	private ancestorChainFor(nodes: ViewNode[], targetId: string, aboveChain: StatusGovernance[]): StatusGovernance[] | null {
 		for (const node of nodes) {
 			if (node.id === targetId) return [node, ...aboveChain];
-			const found = this.ancestorChainFor(node.children, targetId, [node, ...aboveChain]);
+			const found = this.ancestorChainFor(childrenOf(node), targetId, [node, ...aboveChain]);
 			if (found) return found;
 		}
 		return null;
@@ -4988,7 +5421,7 @@ export class AtlasExplorerView extends ItemView {
 		const ancestors = parentId === null ? [view] : (this.ancestorChainFor(view.root, parentId, [view]) ?? [view]);
 		const sm = this.plugin.statusesManager;
 		const sortGovernor = sm ? sm.findSortGovernor(ancestors) : null;
-		return activeSortFor(ancestors[0] ?? {}, sortGovernor);
+		return activeSortFor(ancestors[0] ? withShownSort(ancestors[0]) : {}, sortGovernor);
 	}
 
 	/** PR-4 (G22): the drop's effective target list is an Outside-Vault source Folder's own
@@ -4999,7 +5432,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideSourceFolder(view: View, parentId: string | null): boolean {
 		if (parentId === null) return false;
 		const found = this.findNodeAnywhere(view.root, parentId);
-		return !!found && found.node.folderSource?.location === "outside";
+		return !!found && folderSourceOf(found.node)?.location === "outside";
 	}
 
 	/** PR-4 (G22): true when any node in `payload` (a live drag) is currently a child of
@@ -5124,7 +5557,11 @@ export class AtlasExplorerView extends ItemView {
 				this.plugin.app.metadataCache.offref(offRef);
 				const stillAUnit = this.plugin.unitIndex.getUnits().some((u) => unitRefKey(unitToRef(u)) === unitRefKey(newRef));
 				if (!stillAUnit) {
-					for (const v of this.plugin.viewsManager.getViews()) this.plugin.viewsManager.unplaceUnit(v.id, newRef);
+					// The removal rule can drop whole subtrees with the block's row, so clear the device-local
+					// source state (headers, Outside-Vault path) of every sourced row that really left a view.
+					for (const v of this.plugin.viewsManager.getViews()) {
+						for (const id of this.plugin.viewsManager.unplaceUnit(v.id, newRef)) this.plugin.forgetDeviceLocalSourceState(id);
+					}
 				}
 			});
 		};
@@ -5169,7 +5606,7 @@ export class AtlasExplorerView extends ItemView {
 	private findNodeAnywhere(nodes: ViewNode[], nodeId: string): { node: ViewNode } | null {
 		for (const node of nodes) {
 			if (node.id === nodeId) return { node };
-			const found = this.findNodeAnywhere(node.children, nodeId);
+			const found = this.findNodeAnywhere(childrenOf(node), nodeId);
 			if (found) return found;
 		}
 		return null;
@@ -5205,13 +5642,12 @@ export class AtlasExplorerView extends ItemView {
 		// PR 15 fix (Dan-found): status assignment governs this item's own *children*, not the item
 		// itself — an item with no children has nothing for the option to apply to, so it's hidden
 		// entirely rather than offered and doing nothing when toggled.
-		// PR-1 (G11e): same Statuses / Data source… / Refresh now / Remove data source items as an Atlas folder.
-		// The separator above is already in place, so tell the helper not to double it up.
+		// PR-1 (G11e): the same Statuses item as an Atlas folder (PR-11: no data-source entries on a row any more).
 		// PR-1 (G6): "Sort children…" on every bucket row that can hold children — a unit row too,
 		// not just a Folder, since any row can be nested under (F6).
 		const unitStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
-		addSortMenuItem(menu, evt, node, unitStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
-		addSourceAndStatusItems(menu, this.plugin, this, view, node, true);
+		addSortMenuItem(menu, evt, withShownSort(node), unitStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
+		addSourceAndStatusItems(menu, this, view, node);
 		menu.addSeparator();
 		// PR-2.F1 (G6/G7): "Add under…" sits directly above "Duplicate (Meta)". Eligibility is judged
 		// fresh here from the live node, never from render-time state — `missing`/`filteredOut` may
@@ -5498,7 +5934,7 @@ export class AtlasExplorerView extends ItemView {
 		const filterActive = newNode.type === "unit" && !this.matchesFilter(displayText);
 		const liveParent = this.plugin.viewsManager.getNode(view.id, parentNode.id);
 		if (!liveParent) return { filterActive };
-		const liveNode = liveParent.children.find((c) => c.id === newNode.id) ?? newNode;
+		const liveNode = childrenOf(liveParent).find((c) => c.id === newNode.id) ?? newNode;
 		const ancestors: StatusGovernance[] = [liveParent, ...this.ancestorsForNode(view, liveParent.id)];
 		const sm = this.plugin.statusesManager;
 		const governor = sm.findGoverningAncestor(ancestors, liveNode);
@@ -5508,7 +5944,7 @@ export class AtlasExplorerView extends ItemView {
 		if (hiddenBySortOrGrouping) return { filterActive, hiddenBySortOrGrouping };
 		const config = governor.truncatedStatuses?.[status.id];
 		if (!config?.enabled) return { filterActive };
-		const sameStatusSiblings = liveParent.children.filter((sibling) => sm.resolveNodeStatus(ancestors, sibling)?.id === status.id).length;
+		const sameStatusSiblings = childrenOf(liveParent).filter((sibling) => sm.resolveNodeStatus(ancestors, sibling)?.id === status.id).length;
 		if (sameStatusSiblings < 2) return { filterActive };
 		const key = (governor === view ? `view:${view.id}` : `node:${(governor as ViewNode).id}`) + `:${status.id}`;
 		if (this.expandedTruncationGroups.has(key)) return { filterActive };
@@ -5525,7 +5961,7 @@ export class AtlasExplorerView extends ItemView {
 		const walk = (nodes: ViewNode[], chain: StatusGovernance[]): StatusGovernance[] | null => {
 			for (const candidate of nodes) {
 				if (candidate.id === targetId) return chain;
-				const found = walk(candidate.children, [candidate, ...chain]);
+				const found = walk(childrenOf(candidate), [candidate, ...chain]);
 				if (found) return found;
 			}
 			return null;
@@ -5669,7 +6105,8 @@ export class AtlasExplorerView extends ItemView {
 		const { viewsManager } = this.plugin;
 		const target: ClickActionTarget = item ? "api-item" : node.type === "meta" ? "folder" : "module";
 		// Read live at open time, not at menu-build time: the row may have changed since the menu was drawn.
-		const stored = item ? viewsManager.getNode(view.id, node.id)?.apiItemState?.[item.id]?.clickAction : viewsManager.getNode(view.id, node.id)?.clickAction;
+		const liveNode = viewsManager.getNode(view.id, node.id);
+		const stored = item ? (liveNode ? itemHolderOf(liveNode, item.id)?.apiItemState?.[item.id]?.clickAction : undefined) : liveNode?.clickAction;
 		const modal: ClickActionModal = new ClickActionModal(
 			this.plugin.app,
 			target,
@@ -5905,31 +6342,35 @@ export class AtlasExplorerView extends ItemView {
 		this.plugin.forgetDeviceLocalSourceState(nodeId);
 	}
 
-	/** PR-1 (G15a/b): the one "remove these units from the view" path, used by Remove from view, the
-	 * Delete key (single and multi-selection), drag-to-inbox and a missing row's own remove button.
-	 * Units holding a live source get a single confirm for the whole batch; confirming clears each one's
-	 * device-local state, cancelling changes nothing (`after` runs only once removal has happened).
-	 * Units without a live source are removed straight away, as before. */
+	/** PR-1 (G15a/b), PR-3 of "Hierarchies per item": the one "remove these units from the view" path, used by
+	 * Remove from view, the Delete key (single and multi-selection), drag-to-inbox and a missing row's own
+	 * remove button. Every row goes through `ViewsManager.unplaceNode`, the one removal rule (the shown Meta
+	 * hierarchy lifts, other Meta hierarchies go to the inbox, source rows are deleted). A confirmation appears
+	 * only when something beyond a plain removal would happen (`removalConfirmMessage`); one confirmation covers
+	 * the whole batch. Confirming clears the device-local state of every row that left the view, in any of its
+	 * hierarchies; cancelling changes nothing (`after` runs only once removal has happened). */
 	private removeUnitsFromView(viewId: string, units: ViewNode[], after?: () => void, cause?: RenderTriggerKind): void {
 		const removeUnits = () => {
-			for (const node of units) {
-				if (this.holdsLiveDataSource(node)) this.forgetDeviceLocalSourceState(node.id);
-				this.plugin.viewsManager.unplaceNode(viewId, node.id);
-			}
+			for (const node of units) removeRowByRule(this.plugin, viewId, node.id, (id) => this.plugin.viewsManager.unplaceNode(viewId, id));
 			after?.();
 		};
 		// Render log: `cause` names the gesture behind the removal. The confirm modal runs `removeAll`
 		// later, outside the caller's own `withRenderCause`, so the cause is re-applied here.
 		const removeAll = () => (cause ? withRenderCause(cause, removeUnits) : removeUnits());
-		const sourced = units.filter((node) => this.holdsLiveDataSource(node));
-		if (sourced.length === 0) {
+		const message = removalConfirmMessage({
+			verb: "Remove",
+			names: units.map(unitBasename),
+			sourcedNames: units.filter((node) => this.holdsLiveDataSource(node)).map(unitBasename),
+			impact: this.plugin.viewsManager.describeRemoval(
+				viewId,
+				units.map((node) => node.id)
+			),
+			keepSourceWording: true,
+		});
+		if (message === null) {
 			removeAll();
 			return;
 		}
-		const message =
-			sourced.length === 1
-				? `Remove "${unitBasename(sourced[0])}" from this view? Its data source will stop refreshing, and its saved headers and folder path on this device will be deleted. Nothing on disk changes.`
-				: `Remove ${sourced.length} items with data sources from this view? Their data sources will stop refreshing, and their saved headers and folder paths on this device will be deleted. Nothing on disk changes.`;
 		new ConfirmModal(this.plugin.app, message, "Remove", removeAll).open();
 	}
 
@@ -5964,26 +6405,31 @@ export class AtlasExplorerView extends ItemView {
 		addSwapItems(menu, this, view, node, node.label ?? "");
 		// PR-1 (G6): "Sort children…" on every Folder, any depth, whether it has children yet or not.
 		const folderStatusGovernor = this.plugin.statusesManager?.findSortGovernor([node, ...ancestors]) ?? null;
-		addSortMenuItem(menu, evt, node, folderStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
-		addSourceAndStatusItems(menu, this.plugin, this, view, node);
+		addSortMenuItem(menu, evt, withShownSort(node), folderStatusGovernor, (patch) => this.plugin.viewsManager.updateStatusGovernance(view.id, node.id, patch));
+		addSourceAndStatusItems(menu, this, view, node);
 		menu.addSeparator();
 		menu.addItem((item) =>
 			item
 				.setTitle("Delete folder")
 				.setIcon("trash-2")
 				.onClick(() => {
-					new ConfirmModal(
-						this.plugin.app,
-						`Delete "${node.label}"? Its contents move up one level — nothing on disk changes.`,
-						"Delete",
-						() => {
-							// E6: the device-local headers entry has no home in the synced view data, so
-							// it's cleaned up here rather than inside `deleteMetaFolder` itself. PR-1 (G15e):
-							// the stored Outside-Vault path goes with it.
-							this.forgetDeviceLocalSourceState(node.id);
-							this.plugin.viewsManager.deleteMetaFolder(view.id, node.id);
-						}
-					).open();
+					// PR-3 of "Hierarchies per item": the same shared rule and the same confirmation text as
+					// Remove from view, but with Delete folder's own wording when nothing beyond lifting happens.
+					const message =
+						removalConfirmMessage({
+							verb: "Delete",
+							names: [node.label ?? ""],
+							sourcedNames: [],
+							impact: this.plugin.viewsManager.describeRemoval(view.id, [node.id]),
+							keepSourceWording: false,
+						}) ?? `Delete "${node.label}"? Its contents move up one level — nothing on disk changes.`;
+					new ConfirmModal(this.plugin.app, message, "Delete", () => {
+						// E6: the device-local headers entry has no home in the synced view data, so
+						// it's cleaned up here rather than inside `deleteMetaFolder` itself. PR-1 (G15e):
+						// the stored Outside-Vault path goes with it. PR-3: for every removed row that held a
+						// source, in any hierarchy, once the rule ran after the confirmation.
+						removeRowByRule(this.plugin, view.id, node.id, (id) => this.plugin.viewsManager.deleteMetaFolder(view.id, id));
+					}).open();
 				})
 		);
 		menu.showAtMouseEvent(evt);
@@ -6218,6 +6664,8 @@ export class AtlasExplorerView extends ItemView {
 			isItemHidden: (path) => this.plugin.isModuleItemHidden(path),
 			hiddenBy: (path) => this.plugin.moduleHiddenBy(path),
 			onToggleItemHidden: (path, hidden) => this.plugin.setModuleItemHidden(folderPath, path, hidden),
+			isShowHidden: () => this.plugin.isShowHiddenInModule(this.plugin.viewsManager.getActiveViewId(), folderPath),
+			onToggleShowHidden: (show) => this.plugin.setShowHiddenInModule(this.plugin.viewsManager.getActiveViewId(), folderPath, show),
 			onPromoteToInbox: (path, isFolder) => this.promoteToInbox(path, isFolder),
 			onItemDragStart: (path, isFolder) => this.startModuleItemDrag(path, isFolder),
 			onItemDragEnd: () => this.endModuleItemDrag(),
@@ -6225,6 +6673,237 @@ export class AtlasExplorerView extends ItemView {
 			makeOwnSourceState: (path) => promoteOffer(this.plugin, path, "module-contents"),
 			onMakeOwnSource: (path) => void this.plugin.sourcePromoter.makeOwnSource(path),
 		};
+	}
+
+	/** PR-2: opens the hierarchy popup for a row, under its chevron. Everything it changes goes through the views
+	 * manager by row id (the row itself is re-rendered by the save), and only a Meta hierarchy is made or deleted. */
+	private openHierarchyPopupFor(node: ViewNode, view: View, anchor: HTMLElement): void {
+		const vm = this.plugin.viewsManager;
+		const entryName = (id: string): string => vm.getHierarchyEntries(view.id, node.id).find((e) => e.id === id)?.name ?? "this hierarchy";
+		// PR-12 (G8): a row a user-made Folder hierarchy lists carries one more entry, locked, standing for that hierarchy
+		// on this row: its right-click holds the row's depth choices. It is not a hierarchy of the row, so it is never
+		// switched to, renamed or deleted from here.
+		const folderScope = node.ref?.kind === "folder" && node.folderSourceManaged ? vm.getFolderScopeOf(view.id, node) : undefined;
+		const folderRowKeyOfNode = folderScope && node.ref ? folderRowKey(folderScope.source, node.ref.path) : undefined;
+		const scopeEntryOf = (): HierarchyEntry[] =>
+			folderScope && folderRowKeyOfNode !== undefined
+				? [{ id: folderScope.hierarchyId, name: folderScope.name, type: "folder", shown: vm.getFolderDepth(view.id, folderScope.host.id, folderScope.hierarchyId, folderRowKeyOfNode).depth !== "off", locked: true }]
+				: [];
+		const scopeMenu = (): DiskDepthMenu | undefined =>
+			folderScope && folderRowKeyOfNode !== undefined
+				? diskDepthMenu(vm, view, folderDiskScope(folderScope, node), folderRowKeyOfNode)
+				: undefined;
+		openHierarchyPopup({
+			anchor,
+			getEntries: () => [...vm.getHierarchyEntries(view.id, node.id), ...scopeEntryOf()],
+			onSwitch: (id) => {
+				if (folderScope && id === folderScope.hierarchyId) return;
+				vm.switchHierarchy(view.id, node.id, id);
+			},
+			// PR-12 (G8): a stored Folder hierarchy's entry on its own row has the depth of the hierarchy's root; the
+			// locked one on a sub-folder row, the depth of that row.
+			depthFor: (entry) => {
+				if (entry.type !== "folder") return undefined;
+				if (entry.locked) return scopeMenu();
+				const found = vm.getSourceHierarchy(view.id, node.id, entry.id);
+				const source = found?.holder.folderSource;
+				if (!source) return undefined;
+				return diskDepthMenu(vm, view, folderOwnScope(node, entry.id, entry.name, source), folderRootKey(source));
+			},
+			onCreate: () => this.openHierarchyModal(view, node, "create"),
+			canEdit: (entry) => isSourceType(entry.type) && !entry.locked,
+			onEdit: (id) => this.openHierarchyModal(view, node, "edit", id),
+			validateRename: (id, name) => vm.validateHierarchyName(view.id, node.id, name, id),
+			onRename: (id, name) => {
+				if (vm.renameHierarchy(view.id, node.id, id, name).ok) void this.plugin.flushSave();
+			},
+			canDelete: (entry) => entry.type !== "disk" && !entry.locked,
+			canRefresh: (entry) => isSourceType(entry.type) && !entry.locked,
+			onRefresh: (id) => this.refreshHierarchyNow(view, node, id),
+			// PR-6 (G21): Show hidden / Hide hidden on the Disk entry's right-click, per module per view. Plugin data only;
+			// the tree is repainted because the plugin's setter only schedules the save.
+			// PR-7 (G7): the module's own Disk offers One level (the default) and All levels, never Off, and no Reset.
+			diskDepth: node.ref?.kind === "folder" ? diskDepthMenu(vm, view, diskScopeOf(node), node.ref.path) : undefined,
+			diskShowHidden: node.ref?.kind === "folder" ? {
+						isOn: () => this.plugin.isShowHiddenInModule(view.id, node.ref!.path),
+						set: (show) => {
+							this.plugin.setShowHiddenInModule(view.id, node.ref!.path, show);
+							this.queueRender();
+						},
+					} : undefined,
+			onDelete: (id) => {
+				const entry = vm.getHierarchyEntries(view.id, node.id).find((e) => e.id === id);
+				if (!entry || entry.type === "disk") return;
+				// A second Delete on the same hierarchy while its confirmation is open does nothing.
+				const pendingKey = `${view.id}:${node.id}:${id}`;
+				if (hierarchyDeletesPending.has(pendingKey)) return;
+				const sourceImpact = isSourceType(entry.type) ? vm.describeHierarchyDelete(view.id, node.id, id) : null;
+				const impact = vm.hierarchyDeleteImpact(view.id, node.id, id);
+				if (!impact) return;
+				const run = (): void => {
+					hierarchyDeletesPending.delete(pendingKey);
+					const result = vm.deleteHierarchy(view.id, node.id, id);
+					for (const removedId of result?.removedNodeIds ?? []) this.plugin.forgetDeviceLocalSourceState(removedId);
+					// PR-11 (G4): the deleted data source's own device-local leftovers go with it.
+					if (result?.headersKey !== undefined) this.plugin.apiHeadersStore.delete(result.headersKey);
+					if (result?.pathKey !== undefined) this.plugin.folderSourcePathStore.delete(result.pathKey);
+					void this.plugin.flushSave();
+				};
+				if (sourceImpact) {
+					// PR-11 (G4): a sourced hierarchy always asks, with the counts. Cancel (or closing the dialog) changes nothing.
+					hierarchyDeletesPending.add(pendingKey);
+					new ConfirmModal(this.plugin.app, hierarchyDeleteConfirmMessage(entryName(id), sourceImpact), "Delete", run, () => hierarchyDeletesPending.delete(pendingKey)).open();
+					return;
+				}
+				if (impact.items + impact.folders === 0) {
+					run();
+					return;
+				}
+				const parts = [`${impact.items} ${impact.items === 1 ? "item goes" : "items go"} back to the inbox`];
+				if (impact.folders > 0) parts.push(`${impact.folders} ${impact.folders === 1 ? "Folder is" : "Folders are"} removed with it`);
+				hierarchyDeletesPending.add(pendingKey);
+				new ConfirmModal(this.plugin.app, `Delete the hierarchy '${entryName(id)}'? ${parts.join(", and ")}.`, "Delete", run, () => hierarchyDeletesPending.delete(pendingKey)).open();
+			},
+		});
+	}
+
+	/** PR-11 (G11): Refresh now on a data-source hierarchy's right-click in the popup, for all four types. The same
+	 * refresh the row menu's entry ran, with the hierarchy itself as the holder, so another source hierarchy of the row is
+	 * not touched. On mobile an API refresh shows the notice instead of fetching (cached rows only). */
+	private refreshHierarchyNow(view: View, node: ViewNode, hierarchyId: string): void {
+		const found = this.plugin.viewsManager.getSourceHierarchy(view.id, node.id, hierarchyId);
+		if (!found) return;
+		const { holder } = found;
+		if (holder.type === "api") {
+			if (Platform.isMobile) {
+				new Notice("Refreshing isn't available on mobile — showing cached rows.");
+				return;
+			}
+			this.refreshApiSource(view, found.node, "manual", holder);
+		} else if (holder.type === "csv") {
+			this.refreshCsvSource(view, found.node, "manual", holder);
+		} else if (holder.type === "markdown-table") {
+			this.refreshMarkdownTableSource(view, found.node, "manual", holder);
+		} else {
+			this.refreshFolderSource(view, found.node);
+		}
+	}
+
+	/** PR-10: the modal behind the popup's + and its Edit... entry. It resolves `true` when a hierarchy was made or
+	 * saved (the popup comes back), `false` when the modal was cancelled or closed. Only plugin data changes: a
+	 * hierarchy is a name, a type and a config, and nothing here writes to a note, a folder or the vault. */
+	private openHierarchyModal(view: View, node: ViewNode, mode: "create" | "edit", hierarchyId?: string): Promise<boolean> {
+		const vm = this.plugin.viewsManager;
+		const existing = hierarchyId !== undefined ? vm.getSourceHierarchy(view.id, node.id, hierarchyId) : undefined;
+		if (mode === "edit" && !existing) return Promise.resolve(false);
+		return new Promise((resolve) => {
+			let saved = false;
+			const row = existing?.node ?? node;
+			const holder = existing?.holder;
+			const headersKey = holder ? sourceStoreKey(row, holder) : row.id;
+			const modal: ApiSourceModal = new ApiSourceModal(
+				this.plugin.app,
+				holder?.apiSource ?? null,
+				holder?.apiSource ? this.plugin.apiHeadersStore.get(headersKey) : [],
+				() => {},
+				holder?.folderSource ?? null,
+				holder?.folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(row.id) ?? "" : "",
+				holder?.csvSource ?? null,
+				holder?.markdownTableSource ?? null,
+				{
+					mode,
+					name: holder?.name ?? "",
+					validateName: (name) => {
+						const check = vm.validateHierarchyName(view.id, node.id, name, hierarchyId);
+						return check.valid ? null : check.message;
+					},
+					submit: async (result, isOpen) => {
+						const answer = mode === "create" ? await this.createHierarchyFromModal(view, node, result, isOpen) : await this.saveHierarchyFromModal(view, node, hierarchyId ?? "", result);
+						if (answer === null) saved = true;
+						return answer;
+					},
+					onClosed: () => {
+						this.openHierarchyModals = this.openHierarchyModals.filter((m) => m !== modal);
+						resolve(saved);
+					},
+				}
+			);
+			this.openHierarchyModals.push(modal);
+			modal.open();
+		});
+	}
+
+	/** Create: Meta is made at once; a sourced type is fetched into a draft first and only added to the row when that
+	 * worked, so a failed fetch, a closed modal or a refused name leaves nothing behind (no hierarchy, no headers, no path). */
+	private async createHierarchyFromModal(view: View, node: ViewNode, result: HierarchyModalResult, isOpen: () => boolean): Promise<string | null> {
+		const vm = this.plugin.viewsManager;
+		if (result.type === "meta") {
+			const created = vm.createHierarchy(view.id, node.id, result.name, "meta");
+			if (!created.ok) return created.message;
+			void this.plugin.flushSave();
+			return null;
+		}
+		const draft = newSourceHierarchy(result.name, result.type);
+		const facet = draftSourceFacet(`draft-${draft.id}`, draft);
+		if (result.type === "api") {
+			draft.apiSource = result.source;
+			if (Platform.isMobile) return "Fetching isn't available on mobile.";
+			await this.plugin.apiSourceController.refresh(facet, result.source, result.headers, () => {}, { requestImpl: obsidianRequestImpl, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else if (result.type === "csv") {
+			draft.csvSource = result.source;
+			await this.plugin.csvSourceController.refresh(facet, result.source, () => {}, { vault: this.plugin.app.vault, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else if (result.type === "markdown-table") {
+			draft.markdownTableSource = result.source;
+			await this.plugin.markdownTableSourceController.refresh(facet, result.source, () => {}, { vault: this.plugin.app.vault, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else {
+			draft.folderSource = result.source;
+		}
+		// The modal was closed while the fetch or the file read ran: make nothing.
+		if (!isOpen()) return null;
+		if (result.type !== "folder" && draft.apiCache?.ok !== true) {
+			const reason = draft.apiCache?.error ?? "Nothing could be read from this source";
+			new Notice(`Atlas: ${reason}`);
+			return reason;
+		}
+		const created = vm.createSourcedHierarchy(view.id, node.id, draft);
+		if (!created.ok) return created.message;
+		if (result.type === "api") this.plugin.apiHeadersStore.set(created.key, result.headers);
+		if (result.type === "folder" && result.source.location === "outside" && result.outsidePath) this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
+		void this.plugin.flushSave();
+		if (result.type === "folder") this.refreshFolderSource(view, node);
+		return null;
+	}
+
+	/** Edit: the name (by the rename rule), then the config of this hierarchy alone, then a refresh by its Fill mode.
+	 * The type is fixed. No other hierarchy of the row is read or written. */
+	private async saveHierarchyFromModal(view: View, node: ViewNode, hierarchyId: string, result: HierarchyModalResult): Promise<string | null> {
+		const vm = this.plugin.viewsManager;
+		const found = vm.getSourceHierarchy(view.id, node.id, hierarchyId);
+		if (!found) return "This hierarchy no longer exists";
+		if (result.type === "meta" || result.type !== found.holder.type) return "The type of a hierarchy can't be changed";
+		if (found.holder.name !== result.name) {
+			const renamed = vm.renameHierarchy(view.id, node.id, hierarchyId, result.name);
+			if (!renamed.ok) return renamed.message;
+		}
+		const key = sourceStoreKey(found.node, found.holder);
+		if (result.type === "api") {
+			this.plugin.apiHeadersStore.set(key, result.headers);
+			vm.setApiSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshApiSource(view, found.node, "manual", found.holder);
+		} else if (result.type === "csv") {
+			vm.setCsvSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshCsvSource(view, found.node, "manual", found.holder);
+		} else if (result.type === "markdown-table") {
+			vm.setMarkdownTableSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshMarkdownTableSource(view, found.node, "manual", found.holder);
+		} else {
+			vm.setFolderSource(view.id, node.id, result.source, hierarchyId);
+			if (result.source.location === "outside" && result.outsidePath) this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
+			else this.plugin.folderSourcePathStore.delete(node.id);
+			this.refreshFolderSource(view, found.node);
+		}
+		void this.plugin.flushSave();
+		return null;
 	}
 
 	private openModuleContentsModal(folderPath: string): void {
@@ -6396,7 +7075,7 @@ export class AtlasExplorerView extends ItemView {
 		if (evt.key === "Enter" && node.type === "unit" && node.ref && !this.isOutsideManagedUnit(view, node)) {
 			evt.preventDefault();
 			void this.openRef(node.ref);
-		} else if (evt.key === " " && (node.type === "meta" || node.children.length > 0 || nodeHasApiRows(node))) {
+		} else if (evt.key === " " && (node.type === "meta" || childrenOf(node).length > 0 || nodeHasApiRows(node) || showsHierarchy(node))) {
 			// PR 12: keyboard parity for the new unit-node chevrons — same fold/unfold toggle meta
 			// folders already had, now also reachable without a mouse for a unit that's gained
 			// meta-nested children. PR-1 R5: a unit with source rows but no children is foldable too,

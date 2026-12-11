@@ -1,0 +1,72 @@
+{
+	"settings": {},
+	"manualPromotions": [],
+	"views": [
+		{
+			"id": "default",
+			"name": "Default",
+			"inboxMode": "view",
+			"root": [
+				{
+					"id": "trip",
+					"type": "meta",
+					"label": "Trip",
+					"explicitStatusId": "doing",
+					"statusEnabled": true,
+					"statusSetId": "set1",
+					"shownHierarchyId": "h-meta",
+					"hierarchies": [
+						{
+							"id": "h-meta",
+							"name": "Meta",
+							"type": "meta",
+							"sortMode": "alphabetical",
+							"children": [
+								{ "id": "trip-a", "type": "unit", "ref": { "kind": "file", "path": "Trip/A.md" }, "explicitStatusId": "done", "children": [] },
+								{ "id": "trip-b", "type": "unit", "ref": { "kind": "file", "path": "Trip/B.md" }, "children": [] }
+							]
+						},
+						{
+							"id": "h-ex2",
+							"name": "Example 2",
+							"type": "meta",
+							"sortMode": "status",
+							"sortReverse": true,
+							"children": [
+								{ "id": "trip-c", "type": "unit", "ref": { "kind": "file", "path": "Trip/C.md" }, "children": [] }
+							]
+						},
+						{
+							"id": "h-boats",
+							"name": "Boats",
+							"type": "csv",
+							"children": [],
+							"csvSource": { "type": "csv", "path": "Data/boats.csv", "mapping": { "idField": "id", "labelField": "name" }, "mode": "merge" },
+							"apiItemState": {
+								"b1": { "id": "b1", "label": "Sloop", "kind": "placeholder", "explicitStatusId": "done" },
+								"b2": { "id": "b2", "label": "Ketch", "kind": "placeholder", "explicitStatusId": "doing", "noteRef": { "kind": "file", "path": "Trip/Ketch.md" } },
+								"b3": { "id": "b3", "label": "Dinghy", "kind": "placeholder" }
+							},
+							"apiItemOrder": ["b1", "b2", "b3"]
+						}
+					]
+				}
+			]
+		}
+	],
+	"activeViewId": "default",
+	"expandedModuleFolders": [],
+	"statusSets": [
+		{
+			"id": "set1",
+			"name": "Set 1",
+			"defaultStatusId": "todo",
+			"statuses": [
+				{ "id": "todo", "label": "Todo", "color": "#888888" },
+				{ "id": "doing", "label": "Doing", "color": "#0088ff" },
+				{ "id": "done", "label": "Done", "color": "#00cc00", "isCompleted": true }
+			]
+		}
+	],
+	"colorPalette": []
+}

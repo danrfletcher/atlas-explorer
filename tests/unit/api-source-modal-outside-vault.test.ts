@@ -32,12 +32,23 @@ vi.mock("obsidian", () => {
 				this.textContent = t;
 			},
 			setAttr() {},
+			/** PR-10: the hierarchy modal's refusal line is an element with an attribute and a toggled class. */
+			attrs: {} as Record<string, string>,
+			setAttribute(k: string, v: string) {
+				this.attrs[k] = v;
+			},
+			toggleClass(cls: string, on: boolean) {
+				this.toggled = { ...(this.toggled ?? {}), [cls]: on };
+			},
+			toggled: undefined as Record<string, boolean> | undefined,
 		};
 		return el;
 	}
 
 	class FakeTextComponent {
 		value = "";
+		/** PR-10: the hierarchy modal tags its name box with a class through `inputEl`. */
+		inputEl: any = createFakeElement();
 		disabled = false;
 		private changeCb?: (v: string) => void;
 		setPlaceholder() {
@@ -87,6 +98,11 @@ vi.mock("obsidian", () => {
 		private changeCb?: (v: string) => void;
 		addOption(value: string, label: string) {
 			this.options.push({ value, label });
+			return this;
+		}
+		disabled = false;
+		setDisabled(d: boolean) {
+			this.disabled = d;
 			return this;
 		}
 		setValue(v: string) {

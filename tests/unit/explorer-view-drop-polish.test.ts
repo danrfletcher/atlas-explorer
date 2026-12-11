@@ -11,6 +11,7 @@ import { App as MockApp } from "../mocks/obsidian";
 import { dragOverAt, flushNoticeMicrotasks, folderNode, makeDropFake, makeRow, makeVm, node } from "./explorer-view-drop-helpers";
 import { callRenderNodeList, makeFakeExplorer, makeStatusesManager, rowOrder, view as baseView } from "./explorer-view-sort-truncate-helpers";
 
+import { childrenOf } from "../../src/hierarchies";
 const proto = AtlasExplorerView.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
 const paths = (nodes: ViewNode[]) => nodes.map((n) => n.ref?.path ?? n.label);
 
@@ -42,7 +43,7 @@ describe("PR-3 R3 — golden path from the spec's real starting state: a same-pa
 		drop(row); // GP2
 		const root = vm.getViews()[0].root;
 		expect(root.map((n) => n.id)).toEqual(["projects"]); // nothing left the folder, nothing nested
-		expect(root[0].children.map((n) => n.id)).toEqual(["zebra", "quarry", "annual"]);
+		expect(childrenOf(root[0]).map((n) => n.id)).toEqual(["zebra", "quarry", "annual"]);
 	});
 });
 
@@ -71,7 +72,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 
 		drop(row);
 		expect(rootIds(vm)).toEqual(["c", "b", "d"]);
-		expect(vm.getViews()[0].root.every((n) => n.children.length === 0)).toBe(true);
+		expect(vm.getViews()[0].root.every((n) => childrenOf(n).length === 0)).toBe(true);
 	});
 
 	it("select B and D, drop on D's bottom edge: the batch lands together after the target's slot, in drag order", () => {
@@ -90,7 +91,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 		drop(row);
 		const root = vm.getViews()[0].root;
 		expect(root.map((n) => n.id)).toEqual(["c", "d"]);
-		expect(root[1].children.map((n) => n.id)).toEqual(["b"]);
+		expect(childrenOf(root[1]).map((n) => n.id)).toEqual(["b"]);
 	});
 
 	it("a lone drag onto its own top edge is the E1 no-op: a line shows, the order is unchanged", () => {
@@ -100,7 +101,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1);
 		drop(row);
 		expect(rootIds(vm)).toEqual(["a", "b"]);
-		expect(vm.getViews()[0].root[0].children).toEqual([]);
+		expect(childrenOf(vm.getViews()[0].root[0])).toEqual([]);
 	});
 
 	it("a lone drag onto its own middle is a no-op (the cycle guard refuses the nest)", () => {
@@ -109,7 +110,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 		dragOverAt(row, 50);
 		drop(row);
 		expect(rootIds(vm)).toEqual(["a", "b"]);
-		expect(vm.getViews()[0].root[0].children).toEqual([]);
+		expect(childrenOf(vm.getViews()[0].root[0])).toEqual([]);
 	});
 
 	it("in a sorted folder the whole drop is refused with the Notice, target in the batch or not", async () => {
@@ -127,7 +128,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 		drop(row);
 		await flushNoticeMicrotasks();
 		expect(Notice.instances.map((n) => n.message)).toEqual(["Grand is sorted A-Z. Set it to Manual to reorder."]);
-		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["a", "b", "c"]);
+		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["a", "b", "c"]);
 	});
 
 	it("a target inside a dragged node's subtree still falls back to the nest highlight and refuses the drop", () => {
@@ -143,7 +144,7 @@ describe("PR-3 R2 — a selection that includes the drop target is part of the b
 		expect(row.classList.contains("atlas-drop-target")).toBe(true);
 		drop(row);
 		expect(rootIds(vm)).toEqual(["parent", "other"]);
-		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["child"]);
+		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["child"]);
 	});
 });
 
@@ -217,7 +218,7 @@ describe("PR-3 R4 / PR-4 R2 — rows with no edge zone never get a drop zone", (
 		expect(makeDropZone).toHaveBeenCalledTimes(1);
 	});
 
-	it("a manually-added child of an Outside-Vault source folder with a sort set still reorders on an edge drop — the sort gate never applies there (G22)", () => {
+	it("a manually-added child of an Outside-Vault source folder with a sort set takes no edge drop: PR-6 (G9) refuses it as read-only, and the sort gate never applies there (G22)", () => {
 		const m1 = node("m1", "m1.md");
 		const m2 = node("m2", "m2.md");
 		const owner = folderNode("owner", "Owner", [m1, m2], { folderSource: { location: "outside", path: "", showFiles: true, showFolders: true }, sortMode: "alphabetical" });
@@ -227,9 +228,12 @@ describe("PR-3 R4 / PR-4 R2 — rows with no edge zone never get a drop zone", (
 
 		const { container, row } = mountZone(fake, "m1");
 		dragOverAt(row, 5);
-		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1); // a line, not a refusal
+		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(0); // no line: the list is read-only
+		Notice.reset();
 		drop(row);
-		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["m2", "m1"]);
+		expect(Notice.instances).toHaveLength(1);
+		expect(Notice.instances[0].message).toContain("Folder is filled by its data source");
+		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["m1", "m2"]);
 	});
 
 	it("the Inbox area never carries an edge zone, whatever the pointer height", () => {
@@ -264,8 +268,8 @@ describe("PR-4 R2 — folder-source hoisted rows and lifting out of a sub-folder
 		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(1);
 		expect(container.classList.contains("atlas-sorted-drop-outline")).toBe(false);
 		drop(row);
-		expect(paths(vm.getViews()[0].root[0].children[0].children)).toEqual(["New.md", "c1.md", "c2.md"]);
-		expect(paths(vm.getViews()[0].root[0].children)).toEqual(["Hidden owner"]); // grandparent's list untouched
+		expect(paths(childrenOf(childrenOf(vm.getViews()[0].root[0])[0]))).toEqual(["New.md", "c1.md", "c2.md"]);
+		expect(paths(childrenOf(vm.getViews()[0].root[0]))).toEqual(["Hidden owner"]); // grandparent's list untouched
 	});
 
 	it("a hoisted row whose real parent IS sorted gets the sorted-insert outline and lands in that parent", () => {
@@ -281,7 +285,7 @@ describe("PR-4 R2 — folder-source hoisted rows and lifting out of a sub-folder
 		expect(container.querySelectorAll(".atlas-drop-indicator")).toHaveLength(0);
 		expect(container.classList.contains("atlas-sorted-drop-outline")).toBe(true);
 		drop(row);
-		expect(paths(vm.getViews()[0].root[0].children[0].children)).toEqual(["New.md", "c1.md"]);
+		expect(paths(childrenOf(childrenOf(vm.getViews()[0].root[0])[0]))).toEqual(["New.md", "c1.md"]);
 	});
 
 	it("dragging a row UP out of a sub-folder onto an edge of the sorted grandparent list is a sorted-insert there, not a refusal", async () => {
@@ -301,8 +305,8 @@ describe("PR-4 R2 — folder-source hoisted rows and lifting out of a sub-folder
 		await flushNoticeMicrotasks();
 		expect(Notice.instances).toHaveLength(0);
 		const g = vm.getViews()[0].root[0];
-		expect(g.children.map((n) => n.id)).toEqual(["x", "a", "sub"]); // lifted into Grand at the dropped slot
-		expect(g.children[2].children).toEqual([]); // and gone from Sub
+		expect(childrenOf(g).map((n) => n.id)).toEqual(["x", "a", "sub"]); // lifted into Grand at the dropped slot
+		expect(childrenOf(childrenOf(g)[2])).toEqual([]); // and gone from Sub
 	});
 
 	it("contrast: dragging a row that is already in the sorted grandparent list onto its edge is refused with the Notice", async () => {
@@ -319,7 +323,7 @@ describe("PR-4 R2 — folder-source hoisted rows and lifting out of a sub-folder
 		drop(row);
 		await flushNoticeMicrotasks();
 		expect(Notice.instances.map((n) => n.message)).toEqual(["Grand is sorted A-Z. Set it to Manual to reorder."]);
-		expect(vm.getViews()[0].root[0].children.map((n) => n.id)).toEqual(["a", "z"]);
+		expect(childrenOf(vm.getViews()[0].root[0]).map((n) => n.id)).toEqual(["a", "z"]);
 	});
 });
 
@@ -434,13 +438,13 @@ describe("PR-4 R1 — a sorted-place landing, at render level", () => {
 		const v = vm.getViews()[0] as View;
 		const folder = v.root[0];
 		const byId = new Map<string, string | undefined>();
-		const collect = (ns: ViewNode[]) => ns.forEach((n) => (byId.set(n.id, n.ref?.path ?? n.label), collect(n.children)));
+		const collect = (ns: ViewNode[]) => ns.forEach((n) => (byId.set(n.id, n.ref?.path ?? n.label), collect(childrenOf(n))));
 		collect(v.root);
 		const fake = makeFakeExplorer(makeStatusesManager(), {
 			resolveRef: vi.fn(async (ref: { path: string }) => ({ text: ref.path, icon: "file", promoted: false, added: false, missing: false })),
 		});
 		const container = document.createElement("div");
-		await callRenderNodeList(fake, folder.children, container, v, 1, [folder, v]);
+		await callRenderNodeList(fake, childrenOf(folder), container, v, 1, [folder, v]);
 		return rowOrder(container).map((id) => byId.get(id));
 	}
 
@@ -459,7 +463,7 @@ describe("PR-4 R1 — a sorted-place landing, at render level", () => {
 
 		const folder = () => vm.getViews()[0].root[0];
 		// stored: the dropped slot (first), which A-Z would never produce
-		expect(paths(folder().children)).toEqual(["Zulu Notes.md", "Annual Review.md", "quarry-drones.md", "Zebra Census.md"]);
+		expect(paths(childrenOf(folder()))).toEqual(["Zulu Notes.md", "Annual Review.md", "quarry-drones.md", "Zebra Census.md"]);
 		// displayed: the A-Z comparator order (case-insensitive), the new row sorted into place
 		expect(await displayed(vm)).toEqual(["Annual Review.md", "quarry-drones.md", "Zebra Census.md", "Zulu Notes.md"]);
 
@@ -476,7 +480,7 @@ describe("PR-4 R1 — a sorted-place landing, at render level", () => {
 		const { row } = mountZone(fake, "quarry");
 		dragOverAt(row, 90); // bottom edge of quarry-drones
 		drop(row);
-		expect(paths(vm.getViews()[0].root[0].children)).toEqual(["Annual Review.md", "quarry-drones.md", "Zed.md", "Zebra Census.md"]);
+		expect(paths(childrenOf(vm.getViews()[0].root[0]))).toEqual(["Annual Review.md", "quarry-drones.md", "Zed.md", "Zebra Census.md"]);
 		expect(await displayed(vm)).toEqual(["Annual Review.md", "quarry-drones.md", "Zebra Census.md", "Zed.md"]);
 	});
 });
@@ -502,7 +506,7 @@ describe("PR-4 R4 — an accepted sorted-insert drop touches nothing it should n
 	it("an inbox drop leaves every unrelated node, the target's own settings and its existing children exactly as they were", () => {
 		const { app, vm, fake } = build();
 		const root = () => vm.getViews()[0].root;
-		const before = { kept: snap(root()[0]), other: snap(root()[1]), a: snap(root()[2].children[0]), z: snap(root()[2].children[1]) };
+		const before = { kept: snap(root()[0]), other: snap(root()[1]), a: snap(childrenOf(root()[2])[0]), z: snap(childrenOf(root()[2])[1]) };
 		fake.dragPayload = { kind: "inbox", refs: [{ kind: "file", path: "New.md" }] };
 
 		const { row } = mountZone(fake, "a");
@@ -510,11 +514,11 @@ describe("PR-4 R4 — an accepted sorted-insert drop touches nothing it should n
 		drop(row);
 
 		const sorted = root()[2];
-		expect(sorted.children).toHaveLength(3);
+		expect(childrenOf(sorted)).toHaveLength(3);
 		expect(snap(root()[0])).toEqual(before.kept);
 		expect(snap(root()[1])).toEqual(before.other);
-		expect(snap(sorted.children.find((n) => n.id === "a")!)).toEqual(before.a);
-		expect(snap(sorted.children.find((n) => n.id === "z")!)).toEqual(before.z);
+		expect(snap(childrenOf(sorted).find((n) => n.id === "a")!)).toEqual(before.a);
+		expect(snap(childrenOf(sorted).find((n) => n.id === "z")!)).toEqual(before.z);
 		expect({ sortMode: sorted.sortMode, sortReverse: sorted.sortReverse, placedAt: sorted.placedAt, label: sorted.label }).toEqual({ sortMode: "alphabetical", sortReverse: true, placedAt: 555, label: "Sorted" });
 		expect(app.vault.calls).toEqual([]);
 	});
@@ -522,7 +526,7 @@ describe("PR-4 R4 — an accepted sorted-insert drop touches nothing it should n
 	it("a cross-parent move leaves everyone but the moved node and the two lists' membership exactly as they were", () => {
 		const { app, vm, fake } = build();
 		const root = () => vm.getViews()[0].root;
-		const before = { kept: snap(root()[0]), otherSettings: { sortMode: "time-added", sortReverse: false, placedAt: 222 }, a: snap(root()[2].children[0]), z: snap(root()[2].children[1]) };
+		const before = { kept: snap(root()[0]), otherSettings: { sortMode: "time-added", sortReverse: false, placedAt: 222 }, a: snap(childrenOf(root()[2])[0]), z: snap(childrenOf(root()[2])[1]) };
 		fake.dragPayload = { kind: "node", nodeIds: ["o1"], viewId: "v1" };
 
 		const { row } = mountZone(fake, "z");
@@ -531,12 +535,12 @@ describe("PR-4 R4 — an accepted sorted-insert drop touches nothing it should n
 
 		expect(snap(root()[0])).toEqual(before.kept);
 		const other = root()[1];
-		expect(other.children.map((n) => n.id)).toEqual(["o2"]);
+		expect(childrenOf(other).map((n) => n.id)).toEqual(["o2"]);
 		expect({ sortMode: other.sortMode, sortReverse: other.sortReverse, placedAt: other.placedAt }).toEqual(before.otherSettings);
 		const sorted = root()[2];
-		expect(sorted.children.map((n) => n.id).sort()).toEqual(["a", "o1", "z"]);
-		expect(snap(sorted.children.find((n) => n.id === "a")!)).toEqual(before.a);
-		expect(snap(sorted.children.find((n) => n.id === "z")!)).toEqual(before.z);
+		expect(childrenOf(sorted).map((n) => n.id).sort()).toEqual(["a", "o1", "z"]);
+		expect(snap(childrenOf(sorted).find((n) => n.id === "a")!)).toEqual(before.a);
+		expect(snap(childrenOf(sorted).find((n) => n.id === "z")!)).toEqual(before.z);
 		expect({ sortMode: sorted.sortMode, sortReverse: sorted.sortReverse, placedAt: sorted.placedAt }).toEqual({ sortMode: "alphabetical", sortReverse: true, placedAt: 555 });
 		expect(app.vault.calls).toEqual([]);
 	});

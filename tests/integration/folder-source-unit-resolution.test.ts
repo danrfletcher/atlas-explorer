@@ -7,6 +7,7 @@ import { resolveUnit } from "../../src/unit-display";
 import { UnitRef, unitRefKey, unitToRef } from "../../src/types";
 import { seedRoot } from "../helpers";
 
+import { childrenOf } from "../../src/hierarchies";
 /** T1: Inside-Vault Folder-source children must resolve as real units through `UnitIndex`/
  * `ExplorerView.resolveRef`'s normal `unitsByRefKey` lookup, not the generic missing-ref fallback —
  * the overwhelmingly common case, since only vault-root folders are base units and a Folder-source
@@ -100,7 +101,7 @@ describe("T1 — Folder-source-managed refs resolve as real units via UnitIndex"
 		vm.addMetaFolder(view1.id, null, "Source Folder A");
 		const metaA = vm.getViews().find((v) => v.id === view1.id)!.root[0];
 		vm.placeUnit(view1.id, { kind: "file", path: "A/managed.md" }, metaA.id);
-		const managedInA = vm.getNode(view1.id, metaA.id)!.children[0];
+		const managedInA = childrenOf(vm.getNode(view1.id, metaA.id)!)[0];
 		managedInA.folderSourceManaged = true;
 		managedInA.folderSourceOwnerId = metaA.id;
 
@@ -126,7 +127,7 @@ describe("T1 — Folder-source-managed refs resolve as real units via UnitIndex"
 		vm.setFolderSource(view1.id, outsideOwner.id, { location: "outside", path: "", showFiles: true, showFolders: true });
 
 		vm.placeUnit(view1.id, { kind: "file", path: "note.md" }, outsideOwner.id);
-		const outsideManaged = vm.getNode(view1.id, outsideOwner.id)!.children[0];
+		const outsideManaged = childrenOf(vm.getNode(view1.id, outsideOwner.id)!)[0];
 		outsideManaged.folderSourceManaged = true;
 		outsideManaged.folderSourceOwnerId = outsideOwner.id;
 
@@ -134,7 +135,7 @@ describe("T1 — Folder-source-managed refs resolve as real units via UnitIndex"
 		vm.addMetaFolder(view1.id, null, "Inside Source");
 		const insideOwner = vm.getViews().find((v) => v.id === view1.id)!.root[1];
 		vm.placeUnit(view1.id, { kind: "file", path: "Projects/a.md" }, insideOwner.id);
-		const insideManaged = vm.getNode(view1.id, insideOwner.id)!.children[0];
+		const insideManaged = childrenOf(vm.getNode(view1.id, insideOwner.id)!)[0];
 		insideManaged.folderSourceManaged = true;
 		insideManaged.folderSourceOwnerId = insideOwner.id;
 

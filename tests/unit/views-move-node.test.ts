@@ -6,6 +6,7 @@ import type { App } from "obsidian";
 import { App as MockApp } from "../mocks/obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf } from "../../src/hierarchies";
 function labelsOf(nodes: { type: string; label?: string; ref?: { kind: string; path?: string } }[]): (string | undefined)[] {
 	return nodes.map((n) => (n.type === "meta" ? n.label : n.ref && "path" in n.ref ? (n.ref as { path: string }).path : undefined));
 }
@@ -17,7 +18,7 @@ function buildSiblings(views: ViewsManager, viewId: string, parentId: string | n
 	for (let i = 0; i < n; i++) {
 		views.placeUnit(viewId, { kind: "file", path: `${i}.md` }, parentId);
 	}
-	const children = parentId ? views.getNode(viewId, parentId)!.children : views.getView(viewId)!.root;
+	const children = parentId ? childrenOf(views.getNode(viewId, parentId)!) : views.getView(viewId)!.root;
 	for (const c of children) ids.push(c.id);
 	return ids;
 }
@@ -152,13 +153,13 @@ describe("PR-3 — cross-parent moves are unchanged (always a real move, always 
 		views.placeUnit(viewId, { kind: "file", path: "x.md" }, folderA.id);
 		views.placeUnit(viewId, { kind: "file", path: "b1.md" }, folderB.id);
 		views.placeUnit(viewId, { kind: "file", path: "b2.md" }, folderB.id);
-		const xId = views.getNode(viewId, folderA.id)!.children[0].id;
+		const xId = childrenOf(views.getNode(viewId, folderA.id)!)[0].id;
 
 		const ok = views.moveNode(viewId, xId, folderB.id, 1);
 		expect(ok).toBe(true);
-		expect(labelsOf(views.getNode(viewId, folderA.id)!.children)).toEqual([]);
-		expect(labelsOf(views.getNode(viewId, folderB.id)!.children)).toEqual(["b1.md", "x.md", "b2.md"]);
-		expect(views.getNode(viewId, folderB.id)!.children[1].placedAt).toBeTypeOf("number");
+		expect(labelsOf(childrenOf(views.getNode(viewId, folderA.id)!))).toEqual([]);
+		expect(labelsOf(childrenOf(views.getNode(viewId, folderB.id)!))).toEqual(["b1.md", "x.md", "b2.md"]);
+		expect(childrenOf(views.getNode(viewId, folderB.id)!)[1].placedAt).toBeTypeOf("number");
 	});
 });
 
@@ -180,7 +181,7 @@ describe("PR-3 — the root parent (null) behaves like any other parent", () => 
 		const viewId = views.getViews()[0].id;
 		const folder = views.addMetaFolder(viewId, null, "Folder")!;
 		views.placeUnit(viewId, { kind: "file", path: "child.md" }, folder.id);
-		const childId = views.getNode(viewId, folder.id)!.children[0].id;
+		const childId = childrenOf(views.getNode(viewId, folder.id)!)[0].id;
 
 		expect(views.moveNode(viewId, childId, null, 0)).toBe(true);
 		expect(labelsOf(views.getView(viewId)!.root)).toEqual(["child.md", "Folder"]);

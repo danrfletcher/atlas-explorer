@@ -9,6 +9,7 @@ import { StatusesManager } from "../../src/statuses";
 import type { AtlasSettings } from "../../src/settings";
 import { UnitIndex } from "../../src/unit-index";
 import { ViewsManager } from "../../src/views";
+import { isStoreKeyOfNode } from "../../src/hierarchies";
 import { View, ViewNode } from "../../src/types";
 
 /**
@@ -115,7 +116,13 @@ async function startArrangeServer(
 	plugin.expandedModuleFolders = new Set<string>();
 	plugin.expandedInboxSources = new Set<string>();
 	plugin.settings = { ...DEFAULT_SETTINGS, mcpServerEnabled: true };
-	plugin.apiHeadersStore = new Map<string, unknown>();
+	// PR-10: `forgetDeviceLocalSourceState` drops a row's entry and its hierarchies' (`<id>#<hierarchyId>`) through `deleteAllOf`.
+	class HeadersStandIn extends Map<string, unknown> {
+		deleteAllOf(nodeId: string): void {
+			for (const key of [...this.keys()]) if (isStoreKeyOfNode(key, nodeId)) this.delete(key);
+		}
+	}
+	plugin.apiHeadersStore = new HeadersStandIn();
 	plugin.folderSourcePathStore = new Map<string, string>();
 	// R4 review (GP3): add_node validates against the plugin's real UnitIndex and promotes a
 	// module-internal file through it, exactly as production does — a stub `{ getUnits: () => [] }`
@@ -176,8 +183,9 @@ describe("GP3 — add_node end to end against a real ViewsManager and fixture va
 		// Read-only PR-2.F1 tool, used only to assert the result (not re-tested here).
 		const listResult = await call<{ nodes: { id: string }[] }>(port, token, "list_nodes");
 		if (listResult.error) throw new Error(`list_nodes failed: ${JSON.stringify(listResult.error)}`);
-		const topLevel = listResult.result!.nodes.find((n) => n.id === "recruiting-folder") as unknown as { children: { id: string }[] } | undefined;
-		expect(topLevel?.children?.map((c) => c.id)).toEqual([newNodeId]);
+		const topLevel = listResult.result!.nodes.find((n) => n.id === "recruiting-folder") as unknown as { hierarchies: { name: string; children: { id: string }[] }[] } | undefined;
+		expect(topLevel?.hierarchies.map((h) => h.name)).toEqual(["Meta"]);
+		expect(topLevel?.hierarchies[0].children.map((c) => c.id)).toEqual([newNodeId]);
 
 		// R6(b) review: the in-memory tree, confirmed as before —
 		expect((plugin.viewsManager as ViewsManager).getNode(view.id, "recruiting-folder")?.children.map((c) => c.id)).toEqual([newNodeId]);
@@ -307,5 +315,52 @@ describe("E8 follow-on (R6a review) — two overlapping calls against the same v
 		expect(persistSnapshots[1]).toContain("node-p");
 		expect(persistSnapshots[1]).toContain("node-q");
 		expect(view.root).toHaveLength(3); // neither duplicated nor dropped
+	});
+});
+
+describe("PR-3 of Hierarchies per item — remove_node over JSON-RPC follows the one removal rule, with no confirmation", () => {
+	it("lifts the shown Meta hierarchy in order, sends the other Meta's items to the inbox, clears every sourced hierarchy's device-local state, persists, and touches no file", async () => {
+		const unitRow = (id: string, path: string): ViewNode => ({ id, type: "unit", ref: { kind: "file", path }, children: [] });
+		const trip = {
+			id: "trip",
+			type: "meta",
+			label: "Trip",
+			shownHierarchyId: "h-meta",
+			hierarchies: [
+				{ id: "h-meta", name: "Meta", type: "meta", children: [unitRow("a", "A.md"), unitRow("b", "B.md")] },
+				{ id: "h-ex", name: "Example 2", type: "meta", children: [unitRow("c", "C.md")] },
+				{ id: "h-csv", name: "CSV", type: "csv", children: [], csvSource: { type: "csv", path: "Boats.csv", mapping: { idField: "id", labelField: "name" }, mode: "merge" } },
+			],
+		} as unknown as ViewNode;
+		const { port, token, plugin, view, app } = await startArrangeServer([unitRow("before", "Z.md"), trip], ["A.md", "B.md", "C.md", "Z.md", "Boats.csv"]);
+		(plugin.apiHeadersStore as unknown as Map<string, unknown>).set("trip", [{ name: "Authorization", value: "Bearer secret" }]);
+		(plugin.folderSourcePathStore as unknown as Map<string, string>).set("trip", "/Volumes/Ext/Boats");
+		const writes = ["create", "rename", "createFolder", "delete", "modify"].map((name) => vi.spyOn(app.vault, name as "create"));
+
+		const removed = await call<{ removedNodeId: string; liftedChildIds: string[]; sourceRemoved: boolean }>(port, token, "remove_node", { view: "Job Hunt", nodeId: "trip" });
+
+		expect(removed.error).toBeUndefined();
+		expect(removed.result!.liftedChildIds).toEqual(["a", "b"]);
+		expect(removed.result!.sourceRemoved).toBe(true);
+		const vm = plugin.viewsManager as ViewsManager;
+		expect(vm.getView(view.id)!.root.map((n) => n.id)).toEqual(["before", "a", "b"]);
+		expect(vm.isPlaced(view.id, { kind: "file", path: "C.md" })).toBe(false);
+		expect((plugin.apiHeadersStore as unknown as Map<string, unknown>).has("trip")).toBe(false);
+		expect((plugin.folderSourcePathStore as unknown as Map<string, string>).has("trip")).toBe(false);
+
+		await (plugin as unknown as { persistNow(): Promise<void> }).persistNow();
+		const persisted = (plugin.saveData as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as { views: View[] };
+		expect(persisted.views.find((v) => v.id === view.id)!.root.map((n) => n.id)).toEqual(["before", "a", "b"]);
+		for (const spy of writes) expect(spy).not.toHaveBeenCalled();
+	});
+
+	it("a second remove_node on the same row is a descriptive error and changes nothing", async () => {
+		const trip = { id: "trip", type: "meta", label: "Trip", children: [{ id: "a", type: "unit", ref: { kind: "file", path: "A.md" }, children: [] }] } as ViewNode;
+		const { port, token, plugin, view } = await startArrangeServer([trip], ["A.md"]);
+		const first = await call(port, token, "remove_node", { view: "Job Hunt", nodeId: "trip" });
+		expect(first.error).toBeUndefined();
+		const second = await call(port, token, "remove_node", { view: "Job Hunt", nodeId: "trip" });
+		expect(second.error).toBeDefined();
+		expect((plugin.viewsManager as ViewsManager).getView(view.id)!.root.map((n) => n.id)).toEqual(["a"]);
 	});
 });

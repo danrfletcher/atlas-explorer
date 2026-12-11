@@ -5,6 +5,7 @@ import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig } from "../../src/types";
 import { YamlFilterRule } from "../../src/folder-filter";
 
+import { childrenOf } from "../../src/hierarchies";
 /** PR-1 (S1 R3 / F2 R3): `onMetadataResolved`'s own batching contract, not yet pinned down by a test
  * — the first resolve does one save for N filtered sources and skips outside sources entirely, and a
  * later resolve notifies only when some inside source actually has active rules. */
@@ -70,9 +71,9 @@ describe("PR-1 (S1 R3): the first resolve batches every filtered inside source i
 		expect(f.persist).toHaveBeenCalledTimes(1);
 		expect(f.onChange).toHaveBeenCalledTimes(1);
 
-		expect(f.vm.getNode(f.viewId, active.id)!.children.map((c) => c.ref?.path)).toEqual(["Jobs/acme.md"]);
-		expect(f.vm.getNode(f.viewId, done.id)!.children.map((c) => c.ref?.path)).toEqual(["Jobs/beta.md"]);
-		expect(f.vm.getNode(f.viewId, outside.id)!.children).toEqual([]);
+		expect(childrenOf(f.vm.getNode(f.viewId, active.id)!).map((c) => c.ref?.path)).toEqual(["Jobs/acme.md"]);
+		expect(childrenOf(f.vm.getNode(f.viewId, done.id)!).map((c) => c.ref?.path)).toEqual(["Jobs/beta.md"]);
+		expect(childrenOf(f.vm.getNode(f.viewId, outside.id)!)).toEqual([]);
 	});
 
 	it("first resolve with a filtered inside source whose rules match nothing: no save, exactly one notify", () => {
@@ -89,7 +90,7 @@ describe("PR-1 (S1 R3): the first resolve batches every filtered inside source i
 
 		f.vm.onMetadataResolved();
 
-		expect(f.vm.getNode(f.viewId, noMatch.id)!.children).toEqual([]);
+		expect(childrenOf(f.vm.getNode(f.viewId, noMatch.id)!)).toEqual([]);
 		expect(f.persist).not.toHaveBeenCalled();
 		expect(f.onChange).toHaveBeenCalledTimes(1);
 	});

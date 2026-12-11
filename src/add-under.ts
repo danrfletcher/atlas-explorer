@@ -1,5 +1,6 @@
 import { Menu } from "obsidian";
 import { View, ViewNode } from "./types";
+import { folderSourceOf, readOnlyShownHierarchy } from "./hierarchies";
 
 /** PR-2.F1 (G7): what "Add under…" can create, in menu order. Distinct from create-and-nest's/
  * create-from-meta's `CreateKind` (block/file/module only): Add under also offers Folder — a
@@ -42,19 +43,20 @@ export interface AddUnderRowState {
 function isOutsideManagedUnit(deps: CanAddUnderDeps, viewId: string, node: ViewNode): boolean {
 	if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 	const owner = deps.getNode(viewId, node.folderSourceOwnerId);
-	return owner?.folderSource?.location === "outside";
+	return owner !== null && owner !== undefined && folderSourceOf(owner)?.location === "outside";
 }
 
 /** The one eligibility rule for "Add under…" (G6/G7/E8). Both `showUnitMenu` and
  * `showMetaFolderMenu` call this at menu-build time, and every test drives it directly, so the rule
- * lives in exactly one place. Excludes: any node with a data source configured (`folderSource`,
- * `apiSource`, `csvSource` or `markdownTableSource`), a missing or filtered-out row (`rowState`),
+ * lives in exactly one place. Excludes: a row whose shown hierarchy is Disk or a data source (`folderSource`,
+ * `apiSource`, `csvSource` or `markdownTableSource`; PR-6: both are read-only, and the row offers it again once it
+ * shows a Meta hierarchy), a missing or filtered-out row (`rowState`),
  * and a child of an Outside-Vault Folder source. A unit row (block, file or module) or a Folder row,
  * at any nesting depth — including a child of an Inside-Vault Folder source, and a hand-made Folder
  * nested under an Outside-Vault source — stays eligible. */
 export function canAddUnder(deps: CanAddUnderDeps, viewId: string, node: ViewNode, rowState: AddUnderRowState = {}): boolean {
 	if (rowState.missing || rowState.filteredOut) return false;
-	if (node.apiSource || node.csvSource || node.markdownTableSource || node.folderSource) return false;
+	if (readOnlyShownHierarchy(node)) return false;
 	if (isOutsideManagedUnit(deps, viewId, node)) return false;
 	return true;
 }

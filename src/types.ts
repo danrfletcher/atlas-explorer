@@ -1,3 +1,6 @@
+import { hasAnySource } from "./hierarchies";
+
+
 /** A stable reference to a unit, persisted in plugin data (manual promotions, later views). */
 export type UnitRef =
 	| { kind: "file"; path: string }
@@ -205,7 +208,6 @@ export interface ViewNode extends StatusGovernance {
 	type: "meta" | "unit";
 	label?: string; // meta only
 	ref?: UnitRef; // unit only
-	children: ViewNode[]; // any node can nest items, meta or unit
 	collapsed?: boolean;
 	/** PR 16: which status within a *governing parent's* set this exact node currently shows —
 	 * never about this node's own children (that's `statusEnabled`/`statusSetId`, inherited from
@@ -224,6 +226,69 @@ export interface ViewNode extends StatusGovernance {
 	 * persisted before this field existed (E8). New Folder-source rows get a fresh stamp at
 	 * creation, same as any other new node. */
 	placedAt?: number;
+	/** PR-4: true only on a `type: "unit"` child this Folder's own reconciliation created/owns, so a
+	 * later refresh can tell its managed rows apart from anything the user separately nested in here by
+	 * hand, without needing new dedup logic (E2 is handled entirely by existing multi-placement
+	 * support). Absent/false means "not mine" — never cleared or removed by reconciliation. */
+	folderSourceManaged?: boolean;
+	/** PR-4 (R1 fix): the id of the meta node whose `folderSource` created this row, set alongside
+	 * `folderSourceManaged` and never cleared by moving/nesting it elsewhere in the view (G7) — this is
+	 * what lets a refresh find a managed row again no matter where the user dragged or nested it,
+	 * instead of only looking at the source's own direct children. */
+	folderSourceOwnerId?: string;
+	/** PR-1.F2 (G4/G6): set on a managed row when Save with YAML rules found it not matching (merge and
+	 * overwrite only). Such a row is hidden silently, with no "filtered out" marker, until it matches
+	 * again, which clears this flag. A row that drops out live, after Save, never has this flag. */
+	folderSourceHiddenAtSave?: true;
+	/** Atlas-18 (G17): what a plain click on this row runs. Only meaningful on a module (`type: "unit"`)
+	 * or Folder (`type: "meta"`) node. Absent = today's behaviour (a module opens its interface note, a
+	 * Folder does nothing). Stored in synced `data.json` and kept on every device, including mobile,
+	 * where a `terminal` action is a runtime notice rather than something dropped on load. */
+	clickAction?: ClickAction;
+	/** Hierarchies (PR-1 of Hierarchies per item): this row's named child lists. Absent on a row that
+	 * has no children and no data source ("rows with no children store nothing"). Read and written
+	 * only through `src/hierarchies.ts`, never directly: that module is the one place that knows this
+	 * stored shape. Data.json written before the hierarchies upgrade stored a flat `children` list plus
+	 * source fields on the row itself; `migrateHierarchies` rewrites those once on load. */
+	hierarchies?: Hierarchy[];
+	/** The id of the hierarchy this row shows, per row and so per view. Absent means: the Meta
+	 * hierarchy if there is one, else the first. */
+	shownHierarchyId?: string;
+	/** Sparse depth settings, keyed by hierarchy id and then by row key. Declared for the Disk and
+	 * Folder depth settings that a later PR writes; nothing writes it yet. */
+	depth?: Record<string, Record<string, HierarchyDepth>>;
+	/** The sort of this row's Disk hierarchy, which is derived and has no stored `Hierarchy` to carry its own
+	 * (a stored hierarchy keeps its sort on itself). Read and written only through `src/hierarchies.ts`. */
+	diskSort?: SortFields;
+	/** What a mirrored row (a Disk row, which has no `ViewNode` of its own) holds worth keeping, keyed by hierarchy id
+	 * and then by the row's file path. Only a row holding a status, note or fold state has an entry, and an untouched
+	 * Disk stores nothing. An entry for a path that no longer exists stays as an inert ref (it is never auto-removed,
+	 * and a rename Obsidian sees rewrites its key). Read and written only through `src/hierarchies.ts`. */
+	rowState?: Record<string, Record<string, DiskRowState>>;
+}
+
+/** The state a Disk row keeps: its own explicit status within the module's status set, an attached note, and its
+ * fold state. Absent fields mean the default; an entry with none of them is never stored. */
+export interface DiskRowState {
+	explicitStatusId?: string;
+	noteRef?: UnitRef;
+	collapsed?: boolean;
+}
+
+/** The two fields that make up a list's sort. They live on a `Hierarchy` (Sort children… is per hierarchy), on the
+ * row itself only while the row has no hierarchy (or is still in the pre-hierarchies shape), and on `View` for
+ * the view root. */
+export type SortFields = Pick<StatusGovernance, "sortMode" | "sortReverse">;
+
+/** What kind of child list a hierarchy is. `disk` is declared for a later PR and is never stored. */
+export type HierarchyType = "meta" | "disk" | "folder" | "api" | "markdown-table" | "csv";
+
+/** A later PR's depth setting for a Disk or Folder hierarchy. Never written yet. */
+export type HierarchyDepth = "off" | "one" | "all";
+
+/** The data-source config and per-row source state a hierarchy (or, in a not-yet-migrated legacy node,
+ * the row itself) carries. These were fields of `ViewNode` itself before hierarchies. */
+export interface SourceFields {
 	/** PR-2 (API-backed Atlas Folders): request/mapping config for a "Folder" (meta node) whose rows
 	 * are pulled from a JSON API instead of (or alongside) manually placed children. Set on any bucket
 	 * node, meta or unit (PR-1), so a swapped-in spot keeps its source. Headers (including any bearer token) are deliberately absent from this
@@ -257,20 +322,6 @@ export interface ViewNode extends StatusGovernance {
 	 * those children go through the exact same place/nest/reorder/status/missing-ref machinery as any
 	 * other unit (G7/G9/G16). Set on any bucket node, meta or unit (PR-1). */
 	folderSource?: FolderSourceConfig;
-	/** PR-4: true only on a `type: "unit"` child this Folder's own reconciliation created/owns, so a
-	 * later refresh can tell its managed rows apart from anything the user separately nested in here by
-	 * hand, without needing new dedup logic (E2 is handled entirely by existing multi-placement
-	 * support). Absent/false means "not mine" — never cleared or removed by reconciliation. */
-	folderSourceManaged?: boolean;
-	/** PR-4 (R1 fix): the id of the meta node whose `folderSource` created this row, set alongside
-	 * `folderSourceManaged` and never cleared by moving/nesting it elsewhere in the view (G7) — this is
-	 * what lets a refresh find a managed row again no matter where the user dragged or nested it,
-	 * instead of only looking at the source's own direct children. */
-	folderSourceOwnerId?: string;
-	/** PR-1.F2 (G4/G6): set on a managed row when Save with YAML rules found it not matching (merge and
-	 * overwrite only). Such a row is hidden silently, with no "filtered out" marker, until it matches
-	 * again, which clears this flag. A row that drops out live, after Save, never has this flag. */
-	folderSourceHiddenAtSave?: true;
 	/** PR-7 (G17-G19/G21-G23): a CSV-file source — unlike `folderSource`, this produces placeholder/
 	 * API-item rows exactly like `apiSource` (same `apiCache`/`apiItemState`/`apiItemOrder`/
 	 * `apiAwaitingConfirmation` fields below, shared with `apiSource` rather than duplicated), just
@@ -282,20 +333,31 @@ export interface ViewNode extends StatusGovernance {
 	 * set on any bucket node, meta or unit (PR-1), and never set at the same time as `apiSource`/`csvSource` on
 	 * the same node. */
 	markdownTableSource?: MarkdownTableSourceConfig;
-	/** Atlas-18 (G17): what a plain click on this row runs. Only meaningful on a module (`type: "unit"`)
-	 * or Folder (`type: "meta"`) node. Absent = today's behaviour (a module opens its interface note, a
-	 * Folder does nothing). Stored in synced `data.json` and kept on every device, including mobile,
-	 * where a `terminal` action is a runtime notice rather than something dropped on load. */
-	clickAction?: ClickAction;
+}
+
+/** One named child list of a row (PR-1 of Hierarchies per item). Its `children` are the rows shown
+ * under the item while it is the shown hierarchy; a data-source hierarchy also holds that source's
+ * config, cache and per-row state. A Meta hierarchy holds hand-placed rows (and, for a row that
+ * only has static source rows left by older data with no source, those rows' state). */
+export interface Hierarchy extends SourceFields, SortFields {
+	id: string;
+	name: string;
+	type: HierarchyType;
+	children: ViewNode[];
+	/** PR-10: true on a data-source hierarchy made with the + modal. Its device-local state (API headers) is keyed by
+	 * the row's id and this hierarchy's id, so two sourced hierarchies on one row never share a token and the key does
+	 * not change when another hierarchy leaves the row. Absent on a hierarchy that came from the one-time migration or
+	 * from the old row-level data-source modal: those keep the row's id as their key, as before. Not a secret. */
+	deviceKeyed?: true;
 }
 
 /** PR-1 (G15), shared with PR-3.F1's `remove_node` MCP tool: true when a node holds a live data
- * source — its device-local headers (`ApiHeadersStore`) and/or Outside-Vault path
+ * source in any of its hierarchies, shown or not (PR-3 of "Hierarchies per item") — its device-local headers (`ApiHeadersStore`) and/or Outside-Vault path
  * (`FolderSourcePathStore`) are what a removal would otherwise leave behind on this device. A
  * single source of truth so the explorer's own "Remove from view" and the MCP's `remove_node`
  * can never drift on which nodes count. */
 export function nodeHoldsLiveDataSource(node: ViewNode): boolean {
-	return Boolean(node.apiSource || node.csvSource || node.markdownTableSource || node.folderSource);
+	return hasAnySource(node);
 }
 
 /** A single request header, e.g. `Authorization: Bearer …`. Never persisted in `data.json` — see

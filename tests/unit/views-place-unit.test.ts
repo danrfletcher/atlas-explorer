@@ -5,6 +5,7 @@ import type { App } from "obsidian";
 import { App as MockApp } from "../mocks/obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf } from "../../src/hierarchies";
 function labelsOf(nodes: { ref?: { path?: string } }[]): (string | undefined)[] {
 	return nodes.map((n) => n.ref?.path);
 }
@@ -32,7 +33,7 @@ describe("PR-3 — placeUnit: with a position, the unit lands at that index amon
 
 		views.placeUnit(viewId, { kind: "file", path: "B.md" }, folder.id, 1);
 
-		expect(labelsOf(views.getNode(viewId, folder.id)!.children)).toEqual(["A.md", "B.md", "C.md"]);
+		expect(labelsOf(childrenOf(views.getNode(viewId, folder.id)!))).toEqual(["A.md", "B.md", "C.md"]);
 	});
 
 	it("position 0 inserts at the front", () => {
@@ -97,8 +98,8 @@ describe("PR-3 — placeUnit: an already-placed unit moves in place and is not d
 
 		views.placeUnit(viewId, { kind: "file", path: "x.md" }, folderB.id, 1);
 
-		expect(labelsOf(views.getNode(viewId, folderA.id)!.children)).toEqual([]);
-		expect(labelsOf(views.getNode(viewId, folderB.id)!.children)).toEqual(["b1.md", "x.md", "b2.md"]);
+		expect(labelsOf(childrenOf(views.getNode(viewId, folderA.id)!))).toEqual([]);
+		expect(labelsOf(childrenOf(views.getNode(viewId, folderB.id)!))).toEqual(["b1.md", "x.md", "b2.md"]);
 	});
 });
 
@@ -143,6 +144,6 @@ describe("PR-3 R5 — placeUnit with a position for a unit already placed in tha
 		views.placeUnit(viewId, { kind: "file", path: "X.md" }, folder.id);
 		views.placeUnit(viewId, { kind: "file", path: "Y.md" }, folder.id);
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folder.id, 1);
-		expect(labelsOf(views.getNode(viewId, folder.id)!.children)).toEqual(["X.md", "A.md", "Y.md"]);
+		expect(labelsOf(childrenOf(views.getNode(viewId, folder.id)!))).toEqual(["X.md", "A.md", "Y.md"]);
 	});
 });

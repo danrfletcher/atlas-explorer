@@ -10,9 +10,14 @@ import {
 	visibleChildRows,
 } from "./mcp-node-resolver";
 import { resolveOutsidePath } from "./folder-source-outside";
-import { StatusDefinition, StatusesManager } from "./statuses";
-import { ApiItemState, UnitRef, View, ViewNode } from "./types";
-import { ViewsManager } from "./views";
+import { StatusesManager } from "./statuses";
+import { ApiItemState, View, ViewNode } from "./types";
+import { ViewsManager, nodeHasApiRows } from "./views";
+import { DISK_HIERARCHY_ID, META_HIERARCHY_NAME, childrenOf, depthMapOf, folderSourceOf, hierarchyEntriesOf, hierarchyListOf, isLegacyRow, showsHierarchy, type HierarchyEntry, type HierarchyLike } from "./hierarchies";
+import { McpDiskEnv, McpHierarchySummary, McpNodeSummary, MirrorScope, diskScopeFor, flattenMirrorRows, folderScopeFor, hierarchySortOf, listMirrorRows, listStoredFolderRows, statusSummary } from "./mcp-hierarchy-listing";
+import { McpHierarchyError, McpResolvedTarget, optionalHierarchyArg, selectHierarchyEntry } from "./mcp-node-resolver";
+import { resolveDepth } from "./hierarchy-depth";
+import { folderRowKey } from "./folder-hierarchy-depth";
 
 /**
  * PR-2.F1: the read and status-write MCP tools built on top of PR-1.S1's HTTP/JSON-RPC scaffold —
@@ -37,6 +42,9 @@ export interface McpStatusToolsContext {
 	 * so these tools can skip an unresolved Outside-Vault row exactly as the explorer does. Returns
 	 * `""` for a node with no stored path, matching `FolderSourcePathStore.get`'s own default. */
 	getFolderSourcePath: (nodeId: string) => string;
+	/** PR-13 (G12): what listing a module's Disk needs (the vault's folder cache, the hide list, Show hidden). Without
+	 * it a Disk lists nothing, as a bare unit-test fixture with no vault would. */
+	getDiskEnv?: () => McpDiskEnv;
 }
 
 export interface VaultIdentity {
@@ -91,8 +99,48 @@ export function resolveViewForWrite(viewsManager: ViewsManager, viewArg: unknown
 	return view;
 }
 
-function statusSummary(status: StatusDefinition): { id: string; label: string; color: string } {
-	return { id: status.id, label: status.label, color: status.color };
+/** What listing a Disk or a Folder hierarchy's derived rows reads: the plugin's `getDiskEnv`, with the device-local
+ * Outside-Vault root lookup the status context already has. Without a `getDiskEnv` nothing of either is listed. */
+function diskEnvOf(ctx: McpStatusToolsContext): McpDiskEnv | undefined {
+	const env = ctx.getDiskEnv?.();
+	return env ? { outsideRoot: ctx.getFolderSourcePath, ...env } : undefined;
+}
+
+/** PR-13 (G12, R1): the rows a user-made Folder hierarchy derives under one of its sub-folder rows, by the depth rule
+ * (`ExplorerView.renderNode`: a row the hierarchy's source manages, that is a folder with nothing of its own under it,
+ * lists its children when its depth is One level or All levels). `undefined` for any other row. */
+function derivedFolderScope(viewsManager: ViewsManager, view: View, env: McpDiskEnv, node: ViewNode): { scope: MirrorScope; fromKey: string } | undefined {
+	if (node.ref?.kind !== "folder" || !node.folderSourceManaged) return undefined;
+	if (childrenOf(node).length > 0 || nodeHasApiRows(node) || showsHierarchy(node)) return undefined;
+	const found = viewsManager.getFolderScopeOf(view.id, node);
+	if (!found) return undefined;
+	const scope = folderScopeFor(view, found, found.source.location === "outside" ? (env.outsideRoot?.(found.host.id) ?? "") : "");
+	const fromKey = folderRowKey(found.source, node.ref.path);
+	if (resolveDepth(depthMapOf(found.host, found.hierarchyId), scope.rootKey, fromKey) === "off") return undefined;
+	return { scope, fromKey };
+}
+
+/** The rows under one row of a Disk, or of the rows a Folder hierarchy derives, addressed by its own id. The sort that
+ * governs them is the module's Disk sort, or the sort of the sub-folder row the derived rows hang from (the first
+ * of the ancestors a derived row is given). */
+function listDiskRowChildren(w: ListWalk, target: Extract<McpResolvedTarget, { kind: "disk-row" }>): { rows: McpNodeSummary[]; truncated?: true; omitted?: number } {
+	if (!w.env) return { rows: [] };
+	if (target.hierarchyId === DISK_HIERARCHY_ID) {
+		return listMirrorRows(w.env, diskScopeFor(w.view, target.owner), hierarchySortOf(target.owner, DISK_HIERARCHY_ID), target.ancestors, target.path, w.sm);
+	}
+	const subFolder = target.ancestors[0] as ViewNode;
+	const derived = derivedFolderScope(w.viewsManager, w.view, w.env, subFolder);
+	return derived ? listMirrorRows(w.env, derived.scope, subFolder, target.ancestors, target.path, w.sm) : { rows: [] };
+}
+
+/** The Folder hierarchy entry a sub-folder row lists its derived rows under, with those rows. */
+function summarizeDerivedFolder(w: ListWalk, node: ViewNode, ancestors: McpAncestorChain): { entry: HierarchyEntry; summary: McpHierarchySummary } | undefined {
+	const derived = w.env ? derivedFolderScope(w.viewsManager, w.view, w.env, node) : undefined;
+	if (!w.env || !derived) return undefined;
+	const listing = listMirrorRows(w.env, derived.scope, node, [node, ...ancestors], derived.fromKey, w.sm);
+	const { scope } = derived;
+	const entry: HierarchyEntry = { id: scope.hierarchyId, name: scope.hierarchyName, type: "folder", shown: true, locked: true };
+	return { entry, summary: { name: entry.name, type: "folder", shown: true, children: listing.rows, ...(listing.truncated ? { truncated: true as const, omitted: listing.omitted } : {}) } };
 }
 
 /** R3 fix: builds the same two visibility checks the explorer applies before a row ever renders
@@ -102,30 +150,39 @@ function statusSummary(status: StatusDefinition): { id: string; label: string; c
  * each tool re-deriving its own notion of "which rows exist". */
 function buildRowVisibility(ctx: McpStatusToolsContext, view: View): McpRowVisibility {
 	const viewsManager = ctx.getViewsManager();
+	const sm = ctx.getStatusesManager();
 	return {
+		diskRowsOf: (owner, ancestors) => {
+			const env = diskEnvOf(ctx);
+			if (!env || !viewsManager.isDiskOffered(view, owner)) return [];
+			return flattenMirrorRows(listMirrorRows(env, diskScopeFor(view, owner), hierarchySortOf(owner, DISK_HIERARCHY_ID), ancestors, owner.ref?.path ?? "", sm).rows);
+		},
+		folderRowsOf: (node, ancestors) => {
+			const env = diskEnvOf(ctx);
+			const derived = env ? derivedFolderScope(viewsManager, view, env, node) : undefined;
+			if (!env || !derived) return [];
+			const rows = flattenMirrorRows(listMirrorRows(env, derived.scope, node, [node, ...ancestors], derived.fromKey, sm).rows);
+			return rows.map((row) => ({ ...row, hierarchyId: derived.scope.hierarchyId, hierarchy: derived.scope.hierarchyName, host: derived.scope.host }));
+		},
 		isHidden: (node) => viewsManager.managedRowFilterState(view.id, node) === "hidden",
 		isUnresolvedOutside: (node) => {
 			if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 			const owner = viewsManager.getNode(view.id, node.folderSourceOwnerId);
-			if (owner?.folderSource?.location !== "outside") return false;
+			if (!owner || folderSourceOf(owner)?.location !== "outside") return false;
 			return !resolveOutsidePath(ctx.getFolderSourcePath(owner.id));
 		},
 	};
 }
 
-/** PR-2.F1 (G7): one view's node tree, nested — a node's own placeholder (API/CSV/markdown-table)
- * rows are folded in as `"api-item"`-typed children right behind its real children, mirroring
- * `renderNodeList`'s own ordering, so `list_nodes` is the one place an agent discovers every id
- * `get_node_status`/`set_node_status` can later address (G3's placeholder rows have no `ViewNode`
- * of their own to otherwise be found by). */
-export interface McpNodeSummary {
-	id: string;
-	type: "meta" | "unit" | "api-item";
-	label?: string;
-	ref?: UnitRef;
-	explicitStatusId: string | null;
-	resolvedStatus: { id: string; label: string; color: string } | null;
-	children: McpNodeSummary[];
+export type { McpHierarchySummary, McpNodeSummary };
+
+/** What one `list_nodes` walk reads from: the view, the managers, the row-visibility rules and the Disk environment. */
+interface ListWalk {
+	view: View;
+	viewsManager: ViewsManager;
+	sm: StatusesManager;
+	visibility: McpRowVisibility;
+	env: McpDiskEnv | undefined;
 }
 
 function summarizeApiItem(item: ApiItemState, ownerId: string, ancestors: McpAncestorChain, sm: StatusesManager): McpNodeSummary {
@@ -138,7 +195,7 @@ function summarizeApiItem(item: ApiItemState, ownerId: string, ancestors: McpAnc
 		label: item.label,
 		explicitStatusId: item.explicitStatusId ?? null,
 		resolvedStatus: resolved ? statusSummary(resolved) : null,
-		children: [],
+		hierarchies: [],
 	};
 }
 
@@ -146,21 +203,59 @@ function summarizeApiItem(item: ApiItemState, ownerId: string, ancestors: McpAnc
  * YAML-hidden or unresolved-Outside-Vault row and lifts the first's children in its place, so
  * `list_nodes`'s tree matches what the explorer actually renders rather than showing every row
  * unconditionally. */
-function summarizeChildren(nodes: ViewNode[], ancestors: McpAncestorChain, visibility: McpRowVisibility, sm: StatusesManager): McpNodeSummary[] {
-	return visibleChildRows(nodes, ancestors, visibility).map(({ node, ancestors: rowAncestors }) => summarizeNode(node, rowAncestors, visibility, sm));
+function summarizeChildren(w: ListWalk, nodes: ViewNode[], ancestors: McpAncestorChain): McpNodeSummary[] {
+	return visibleChildRows(nodes, ancestors, w.visibility).map(({ node, ancestors: rowAncestors }) => summarizeNode(w, node, rowAncestors));
 }
 
-function summarizeNode(node: ViewNode, ancestors: McpAncestorChain, visibility: McpRowVisibility, sm: StatusesManager): McpNodeSummary {
-	const governor = sm.findGoverningAncestor(ancestors, node);
-	const resolved = governor ? sm.resolveNodeStatus(ancestors, node) : null;
+/** The hierarchies a row offers, in popup order (Disk first on a module, then creation order), with Disk left out
+ * where it is not offered (the vault root, an Outside-Vault row). A row still in the old shape is one implicit Meta
+ * hierarchy when it holds anything, and has none otherwise. */
+export function hierarchyEntriesFor(viewsManager: ViewsManager, view: View, node: ViewNode): HierarchyEntry[] {
+	const entries = hierarchyEntriesOf(node).filter((entry) => entry.id !== DISK_HIERARCHY_ID || viewsManager.isDiskOffered(view, node));
+	if (isLegacyRow(node) && childrenOf(node).length > 0) {
+		entries.push({ id: "", name: META_HIERARCHY_NAME, type: "meta", shown: true, locked: false });
+	}
+	return entries;
+}
+
+/** One hierarchy of a row as `list_nodes` returns it: its rows, then (for a data-source one) its placeholder rows. */
+function summarizeHierarchy(w: ListWalk, node: ViewNode, entry: HierarchyEntry, ancestors: McpAncestorChain): McpHierarchySummary {
+	const base = { name: entry.name, type: entry.type, shown: entry.shown };
 	const childAncestors: McpAncestorChain = [node, ...ancestors];
-	const children = summarizeChildren(node.children, childAncestors, visibility, sm);
-	if (node.apiItemOrder) {
-		for (const itemId of node.apiItemOrder) {
-			const item = node.apiItemState?.[itemId];
-			if (item) children.push(summarizeApiItem(item, node.id, childAncestors, sm));
+	if (entry.type === "disk") {
+		const listing = w.env ? listMirrorRows(w.env, diskScopeFor(w.view, node), hierarchySortOf(node, DISK_HIERARCHY_ID), childAncestors, node.ref?.path ?? "", w.sm) : { rows: [] };
+		return { ...base, children: listing.rows, ...(listing.truncated ? { truncated: true as const, omitted: listing.omitted } : {}) };
+	}
+	const holder: HierarchyLike | undefined = entry.id === "" ? (node as unknown as HierarchyLike) : hierarchyListOf(node).find((h) => (h as { id?: string }).id === entry.id);
+	if (!holder) return { ...base, children: [] };
+	let children: McpNodeSummary[];
+	let omitted = 0;
+	if (entry.type === "folder" && holder.folderSource) {
+		// G12: a Folder hierarchy's list obeys the same cut as Disk's (hide, then the hierarchy's own sort, then the first
+		// 500), so an agent reading a 600-file folder gets the rows the tree draws first, never 600 rows or a stored-order slice.
+		const cut = listStoredFolderRows(visibleChildRows(holder.children, childAncestors, w.visibility), node, entry.id, holder.folderSource, childAncestors, w.env, w.sm);
+		omitted = cut.omitted;
+		children = cut.shown.map(({ node: child, ancestors: rowAncestors }) => summarizeNode(w, child, rowAncestors));
+	} else {
+		children = summarizeChildren(w, holder.children, childAncestors);
+	}
+	if (holder.apiItemOrder) {
+		for (const itemId of holder.apiItemOrder) {
+			const item = holder.apiItemState?.[itemId];
+			if (item) children.push(summarizeApiItem(item, node.id, childAncestors, w.sm));
 		}
 	}
+	return { ...base, children, ...(omitted > 0 ? { truncated: true as const, omitted } : {}) };
+}
+
+function summarizeNode(w: ListWalk, node: ViewNode, ancestors: McpAncestorChain): McpNodeSummary {
+	const governor = w.sm.findGoverningAncestor(ancestors, node);
+	const resolved = governor ? w.sm.resolveNodeStatus(ancestors, node) : null;
+	const entries = hierarchyEntriesFor(w.viewsManager, w.view, node);
+	const hierarchies = entries.map((entry) => summarizeHierarchy(w, node, entry, ancestors));
+	// A sub-folder row of a Folder hierarchy that shows nothing of its own lists the rows the hierarchy derives under it.
+	const derived = summarizeDerivedFolder(w, node, ancestors);
+	if (derived) hierarchies.push(derived.summary);
 	return {
 		id: node.id,
 		type: node.type,
@@ -168,7 +263,7 @@ function summarizeNode(node: ViewNode, ancestors: McpAncestorChain, visibility: 
 		ref: node.ref,
 		explicitStatusId: node.explicitStatusId ?? null,
 		resolvedStatus: resolved ? statusSummary(resolved) : null,
-		children,
+		hierarchies,
 	};
 }
 
@@ -185,20 +280,29 @@ export function createListViewsTool(ctx: McpStatusToolsContext): McpTool {
 	};
 }
 
-/** G7: one view's node tree, nested, defaulting to the open view when `view` is omitted. A
- * `parentNodeId` narrows the result to that node's own children instead of the whole view root —
- * an unknown id is refused the same way `get_node_status`/`set_node_status` refuse one (E3), and a
- * placeholder/API row (which has no children of its own) is refused rather than silently returning
- * an empty list. */
+/** G7: one view's node tree, nested, defaulting to the open view when `view` is omitted. A `parentNodeId` narrows the
+ * result to that node's own children instead of the whole view root — an unknown id is refused the same way
+ * `get_node_status`/`set_node_status` refuse one (E3), and a placeholder/API row (which has no children of its own)
+ * is refused rather than silently returning an empty list.
+ *
+ * PR-13 (G12): every node carries `hierarchies: [{ name, type, shown, children }]` in popup order, replacing the
+ * flat `children` field. With `parentNodeId`, `hierarchy` (a name, case-insensitive) picks which of that node's
+ * hierarchies to return; it is required when the node has more than one (a module with Disk and Meta has two) and a
+ * schema error without `parentNodeId`, because the view root has none. Disk and Folder hierarchies are cut at 500 rows
+ * per folder and say so with `truncated: true` and `omitted`. */
 export function createListNodesTool(ctx: McpStatusToolsContext): McpTool {
 	return {
 		name: "list_nodes",
 		description:
-			"Returns a nested tree of a view's nodes (id, type, label/ref, explicitStatusId, resolved status, children). " +
-			'`view` (optional, name or id) defaults to the currently-open view. `parentNodeId` (optional) narrows the result to one node\'s own children.',
+			"Returns a nested tree of a view's nodes (id, type, label/ref, explicitStatusId, resolved status, hierarchies). " +
+			"Each node's \"hierarchies\" is a list of { name, type, shown, children } in the order of the hierarchy popup (Disk first on a module, then the others in creation order); " +
+			"it replaces the old flat \"children\" field, so read a node's children from the hierarchy that holds them. A Disk or Folder hierarchy lists at most 500 rows per folder; " +
+			'a folder that was cut carries "truncated": true and the count "omitted". `view` (optional, name or id) defaults to the currently-open view. ' +
+			"`parentNodeId` (optional) narrows the result to one node's own children. `hierarchy` (optional, a name matched case-insensitively) picks which hierarchy of that node to " +
+			"list; it needs `parentNodeId` and is required when the node has more than one hierarchy (the error lists the names). Disk rows can be read, never written.",
 		inputSchema: {
 			type: "object",
-			properties: { view: { type: "string" }, parentNodeId: { type: "string" } },
+			properties: { view: { type: "string" }, parentNodeId: { type: "string" }, hierarchy: { type: "string" } },
 			additionalProperties: false,
 		},
 		handler: (args) => {
@@ -206,25 +310,50 @@ export function createListNodesTool(ctx: McpStatusToolsContext): McpTool {
 			const statusesManager = ctx.getStatusesManager();
 			const view = resolveViewForRead(viewsManager, args.view);
 			const visibility = buildRowVisibility(ctx, view);
+			const walk: ListWalk = { view, viewsManager, sm: statusesManager, visibility, env: diskEnvOf(ctx) };
+			const hierarchyArg = optionalHierarchyArg(args, "list_nodes");
+			const hasParent = typeof args.parentNodeId === "string" && args.parentNodeId.length > 0;
 
-			let nodes: ViewNode[];
-			let ancestors: McpAncestorChain;
-			if (typeof args.parentNodeId === "string" && args.parentNodeId.length > 0) {
-				const target = resolveMcpAddress(view, view.name, { nodeId: args.parentNodeId }, visibility);
-				if (target.kind !== "node") {
-					throw new Error(`Node "${args.parentNodeId}" in view "${view.name}" is a placeholder row and has no children.`);
+			if (!hasParent) {
+				if (hierarchyArg !== undefined) {
+					throw new McpHierarchyError('list_nodes: "hierarchy" needs a "parentNodeId" — the view root has no hierarchies.');
 				}
-				nodes = target.node.children;
-				ancestors = [target.node, ...target.ancestors];
-			} else {
-				nodes = view.root;
-				ancestors = [view];
+				return { vault: vaultIdentity(ctx), view: viewIdentity(view), nodes: summarizeChildren(walk, view.root, [view]) };
 			}
 
+			const target = resolveMcpAddress(view, view.name, { nodeId: args.parentNodeId as string }, visibility);
+			if (target.kind === "api-item") {
+				throw new Error(`Node "${args.parentNodeId}" in view "${view.name}" is a placeholder row and has no children.`);
+			}
+			if (target.kind === "disk-row") {
+				const isDisk = target.hierarchyId === DISK_HIERARCHY_ID;
+				const entries: HierarchyEntry[] = target.isFolder ? [{ id: target.hierarchyId, name: target.hierarchy, type: isDisk ? "disk" : "folder", shown: true, locked: true }] : [];
+				const entry = selectHierarchyEntry(entries, hierarchyArg, "list_nodes", `${isDisk ? "Disk" : target.hierarchy} row "${target.id}"`);
+				const listing =
+					entry && walk.env
+						? listDiskRowChildren(walk, target)
+						: { rows: [] as McpNodeSummary[] };
+				return {
+					vault: vaultIdentity(ctx),
+					view: viewIdentity(view),
+					...(entry ? { hierarchy: { name: entry.name, type: entry.type, shown: entry.shown } } : {}),
+					nodes: listing.rows,
+					...("truncated" in listing && listing.truncated ? { truncated: true, omitted: listing.omitted } : {}),
+				};
+			}
+
+			const entries = hierarchyEntriesFor(viewsManager, view, target.node);
+			const derived = summarizeDerivedFolder(walk, target.node, target.ancestors);
+			const entry = selectHierarchyEntry(derived ? [...entries, derived.entry] : entries, hierarchyArg, "list_nodes", `node "${target.id}"`);
+			if (!entry) return { vault: vaultIdentity(ctx), view: viewIdentity(view), nodes: [] };
+			const summary = derived && entry === derived.entry ? derived.summary : summarizeHierarchy(walk, target.node, entry, target.ancestors);
+			const { children: listedRows } = summary; // the reply's own field, not a ViewNode's child list
 			return {
 				vault: vaultIdentity(ctx),
 				view: viewIdentity(view),
-				nodes: summarizeChildren(nodes, ancestors, visibility, statusesManager),
+				hierarchy: { name: summary.name, type: summary.type, shown: summary.shown },
+				nodes: listedRows,
+				...(summary.truncated ? { truncated: true, omitted: summary.omitted } : {}),
 			};
 		},
 	};
@@ -337,8 +466,10 @@ export function createSetNodeStatusTool(ctx: McpStatusToolsContext): McpTool {
 
 			if (target.kind === "node") {
 				viewsManager.setExplicitStatus(view.id, target.node.id, match.id);
-			} else {
+			} else if (target.kind === "api-item") {
 				viewsManager.setApiItemStatus(view.id, target.owner.id, target.item.id, match.id);
+			} else {
+				viewsManager.setDiskRowStatus(view.id, target.owner.id, target.path, match.id, target.hierarchyId);
 			}
 
 			return {

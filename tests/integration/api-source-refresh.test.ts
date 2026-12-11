@@ -374,7 +374,7 @@ describe("ApiSourceController — integration against a real HTTP server", () =>
 		// real to compare against.
 		const run = controller.refresh(node, node.apiSource, [], () => {}, { requestImpl: deferredRequest });
 
-		// "Remove data source" (G4) runs while the fetch above is still pending.
+		// Deleting the hierarchy (PR-11 G4) runs while the fetch above is still pending.
 		node.apiSource = undefined;
 		node.apiItemState = { "1": { id: "1", label: "One" } };
 		node.apiItemOrder = ["1"];
@@ -411,7 +411,7 @@ describe("ApiSourceController — integration against a real HTTP server", () =>
 		}
 		expect(resolveConfirm).not.toBeNull();
 
-		// "Remove data source" (G4) runs while the confirmation is still awaiting an answer.
+		// Deleting the hierarchy (PR-11 G4) runs while the confirmation is still awaiting an answer.
 		node.apiSource = undefined;
 		resolveConfirm?.("confirmed");
 		await run;
@@ -449,7 +449,7 @@ describe("ApiSourceController — integration against a real HTTP server", () =>
 		expect(resolveConfirm).not.toBeNull();
 
 		// The user opens the Data source modal and clicks Save without changing anything. Production
-		// (openApiSourceModal) always calls setApiSource with a brand-new object, even when the content
+		// (the + modal's Edit) always calls setApiSource with a brand-new object, even when the content
 		// is identical, and then re-invokes refresh with that new object as `node.apiSource`.
 		node.apiSource = baseSource(`${base}/ok`, { mode: "overwrite", confirmBeforeDelete: true });
 		const resave = controller.refresh(node, node.apiSource, [], () => {}, { requestImpl: nodeFetchRequestImpl, confirmDelete });

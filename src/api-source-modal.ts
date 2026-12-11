@@ -10,6 +10,7 @@ import { MIN_REFRESH_MINUTES, validateRefreshMinutes } from "./api-refresh-timer
 import { resolveArgv, validateCommand } from "./command-argv";
 import { ConfirmModal } from "./modals";
 import { resolveOutsidePath } from "./folder-source-outside";
+import { folderPathProblem, isVaultRootPath, normalizeVaultFolderPath } from "./folder-path";
 import { parseCsv } from "./csv-parsing";
 import { detectMarkdownTables, needsTableIndexPrompt, MarkdownTable } from "./markdown-table-mapping";
 import { ApiClickAction, ApiFieldMapping, ApiHeader, ApiSourceConfig, CsvSourceConfig, DataSourceType, FolderSourceConfig, MarkdownTableSourceConfig } from "./types";
@@ -38,9 +39,30 @@ export type ApiSourceModalResult =
  * "stored relative to the vault root" only actually holds once Save normalizes that typed text the
  * same way a picked suggestion already looks: no leading/trailing slashes, no stray whitespace. A
  * folder that doesn't currently exist is still accepted after normalizing (E8 already treats an
- * unresolved path as valid and recoverable later, e.g. once it's created or a drive remounts). */
-function normalizeVaultFolderPath(raw: string): string {
-	return raw.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+ * unresolved path as valid and recoverable later, e.g. once it's created or a drive remounts).
+ * PR-12 (F6): the rule itself lives in `folder-path.ts`, shared with the views manager; re-exported so the
+ * modal's own tests keep one import. */
+export { isVaultRootPath, normalizeVaultFolderPath };
+
+/** PR-10: what the hierarchy modal hands back: the name and the chosen type's config (nothing else: a hierarchy
+ * is a name, a type and a config). "meta" carries no config. */
+export type HierarchyModalResult = ({ type: "meta" } | ApiSourceModalResult) & { name: string };
+
+/** PR-10: turns this modal into the hierarchy modal behind the popup's + and its Edit... entry. The data-source
+ * settings under the name are this same modal's, unchanged; only a name field, a Meta choice (create only), a fixed
+ * type (edit) and a Create / Save that waits for `submit` are added. */
+export interface HierarchyModalOptions {
+	mode: "create" | "edit";
+	/** The name field's starting text (the hierarchy's own name on edit). */
+	name: string;
+	/** The shared name rule (PR-2's): the refusal message, or null for an acceptable name. Read on every Create / Save. */
+	validateName: (name: string) => string | null;
+	/** Runs once the name passes and, for a sourced type, the settings are complete. Resolves why the modal must stay
+	 * open (what was typed stays) or null to accept, which closes the modal. While it runs a second Create does
+	 * nothing. `isOpen()` turns false when the modal was closed meanwhile, so a late answer makes nothing. */
+	submit: (result: HierarchyModalResult, isOpen: () => boolean) => Promise<string | null>;
+	/** The modal was closed, by Cancel, Escape, a saved Create / Save or its view closing. */
+	onClosed?: () => void;
 }
 
 export const SOURCE_TYPE_OPTIONS: { value: DataSourceType; label: string }[] = [
@@ -65,7 +87,7 @@ const MAPPING_TARGETS: { key: "idField" | "labelField" | "secondaryField"; label
 ];
 
 /**
- * G1/PR-3/PR-5: "Data source…" modal on a Folder. URL + device-local headers + GET-only fetch, a sample
+ * G1/PR-3/PR-5: the data-source modal (since PR-10, the + modal's source settings). URL + device-local headers + GET-only fetch, a sample
  * fetch that lists the response's fields as draggable chips (G2), drop targets (id/label
  * required, secondary optional, plus extra named fields), Merge/Append/Overwrite fill modes, Overwrite's two guards (G6b, greyed
  * out and their values retained unless Overwrite is selected), two independent refresh toggles
@@ -120,6 +142,11 @@ export class ApiSourceModal extends Modal {
 	 * a deferred-to-PR-5 stub instead of a real config section. */
 	private folderLocation: "inside" | "outside";
 	private folderPath: string;
+	/** PR-12 (F6): the refusal line under the Folder path field (blank, or the vault root), and whether the field has
+	 * been typed in or picked from yet: a fresh modal shows no complaint about an empty field. Updated in place, never
+	 * by a re-render, so the scroll position and the typed text stay put. */
+	private folderPathMessageEl: HTMLElement | null = null;
+	private folderPathTouched = false;
 	/** PR-5 (G6): the Outside-Vault raw filesystem path field's own value — kept separate from
 	 * `folderPath` (Inside-Vault only) so switching `folderLocation` can clear exactly one without
 	 * ever mixing a vault-relative and an absolute path together. */
@@ -158,6 +185,18 @@ export class ApiSourceModal extends Modal {
 	 * can switch between tables (re-deriving `sampleFields` for the newly chosen one) without needing
 	 * to re-read the file from disk on every selection change. */
 	private mdTables: MarkdownTable[] = [];
+	/** PR-10 (hierarchy modal only): the name field's text, kept across re-renders so a refusal or a type change
+	 * never loses what was typed. */
+	private nameValue = "";
+	/** PR-10: the "Meta" choice of a create modal: no settings under the name, nothing but the name to save. */
+	private metaSelected = false;
+	/** PR-10: the refusal under the name (a bad name, a failed fetch); empty when there is none. */
+	private message = "";
+	private messageEl: HTMLElement | null = null;
+	/** PR-10: a Create / Save is running; a second click does nothing until it answers. */
+	private submitting = false;
+	/** PR-10: false once the modal is closed, so a fetch that finishes afterwards makes nothing. */
+	private isOpenFlag = false;
 
 	constructor(
 		app: App,
@@ -167,9 +206,12 @@ export class ApiSourceModal extends Modal {
 		initialFolderSource: FolderSourceConfig | null = null,
 		initialOutsidePath: string = "",
 		initialCsvSource: CsvSourceConfig | null = null,
-		initialMarkdownTableSource: MarkdownTableSourceConfig | null = null
+		initialMarkdownTableSource: MarkdownTableSourceConfig | null = null,
+		private hierarchy: HierarchyModalOptions | null = null
 	) {
 		super(app);
+		this.nameValue = hierarchy?.name ?? "";
+		this.metaSelected = hierarchy?.mode === "create";
 		this.selectedType = initial
 			? "api"
 			: initialFolderSource
@@ -329,11 +371,14 @@ export class ApiSourceModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.isOpenFlag = true;
 		this.render();
 	}
 
 	onClose(): void {
+		this.isOpenFlag = false;
 		this.contentEl.empty();
+		this.hierarchy?.onClosed?.();
 	}
 
 	/** Fix 2 (Round 1 human testing), corrected in Round 2 (T1-T5), made unconditional after Round 3
@@ -356,29 +401,21 @@ export class ApiSourceModal extends Modal {
 	private renderBody(): void {
 		const { contentEl } = this;
 		contentEl.empty();
-		contentEl.createEl("h3", { text: "Data source" });
+		contentEl.createEl("h3", { text: this.hierarchy ? (this.hierarchy.mode === "create" ? "New hierarchy" : "Edit hierarchy") : "Data source" });
+		if (this.hierarchy) this.renderNameField(contentEl);
 
 		new Setting(contentEl)
-			.setName("Source type")
+			.setName(this.hierarchy ? "Type" : "Source type")
 			.addDropdown((dropdown) => {
+				// PR-10: the hierarchy modal's create mode lists Meta first; its edit mode shows the fixed type, locked.
+				if (this.hierarchy?.mode === "create") dropdown.addOption("meta", "Meta");
 				for (const option of SOURCE_TYPE_OPTIONS) dropdown.addOption(option.value, option.label);
+				if (this.hierarchy?.mode === "edit") dropdown.setDisabled(true);
 				// G1: a brand-new source opens with none pre-selected — `setValue("")` matches no option
 				// (there's deliberately no blank 5th option), which is how a plain <select> renders with
 				// nothing shown as selected rather than defaulting to the first option in the list.
-				dropdown.setValue(this.selectedType ?? "");
-				dropdown.onChange((value) => {
-					const next = (value || null) as DataSourceType | null;
-					if (next === this.selectedType) return;
-					this.selectedType = next;
-					// G2: switching the type — into "api", "folder", "csv", or "markdown-table" — always
-					// discards whatever config existed for the type being left; each type has its own
-					// config to reset.
-					if (next === "api") this.resetApiFieldsToBlank();
-					else if (next === "folder") this.resetFolderFieldsToBlank();
-					else if (next === "csv") this.resetCsvFieldsToBlank();
-					else if (next === "markdown-table") this.resetMarkdownTableFieldsToBlank();
-					this.render();
-				});
+				dropdown.setValue(this.metaSelected ? "meta" : (this.selectedType ?? ""));
+				dropdown.onChange((value) => this.pickType(value));
 			});
 
 		if (this.selectedType === "api") {
@@ -397,11 +434,102 @@ export class ApiSourceModal extends Modal {
 			this.saveButton = btn;
 			btn
 				.setCta()
-				.setButtonText("Save")
-				.setDisabled(!this.canSave())
+				.setButtonText(this.hierarchy?.mode === "create" ? "Create" : "Save")
+				.setDisabled(this.submitting || !this.canSave())
 				.onClick(() => this.save());
 			return btn;
 		});
+	}
+
+	/** The type dropdown's choice (a plain Data source modal's, and the hierarchy modal's create mode). Switching
+	 * always discards whatever config existed for the type being left; each type has its own config to reset. */
+	private pickType(value: string): void {
+		if (value === "meta" && this.hierarchy) {
+			if (this.metaSelected) return;
+			this.metaSelected = true;
+			this.selectedType = null;
+			this.resetApiFieldsToBlank();
+			this.resetFolderFieldsToBlank();
+			this.resetCsvFieldsToBlank();
+			this.resetMarkdownTableFieldsToBlank();
+			this.render();
+			return;
+		}
+		const next = (value || null) as DataSourceType | null;
+		if (next === this.selectedType && !this.metaSelected) return;
+		this.metaSelected = false;
+		this.selectedType = next;
+		// G2: switching the type — into "api", "folder", "csv", or "markdown-table" — always
+		// discards whatever config existed for the type being left; each type has its own
+		// config to reset.
+		if (next === "api") this.resetApiFieldsToBlank();
+		else if (next === "folder") this.resetFolderFieldsToBlank();
+		else if (next === "csv") this.resetCsvFieldsToBlank();
+		else if (next === "markdown-table") this.resetMarkdownTableFieldsToBlank();
+		this.render();
+	}
+
+	/** PR-10: the hierarchy modal's name field and the line under it that shows a refusal. */
+	private renderNameField(contentEl: HTMLElement): void {
+		new Setting(contentEl).setName("Name").addText((text) => {
+			text.setValue(this.nameValue);
+			text.inputEl.addClass("atlas-hierarchy-modal-name");
+			text.onChange((value) => {
+				this.nameValue = value;
+				if (this.message !== "") this.setMessage("");
+			});
+		});
+		this.messageEl = contentEl.createDiv({ cls: "atlas-hierarchy-modal-message" });
+		this.messageEl.setAttribute("role", "alert");
+		this.setMessage(this.message);
+	}
+
+	/** Shows (or clears) the refusal line without a re-render, so what was typed and the scroll position stay put. */
+	private setMessage(text: string): void {
+		this.message = text;
+		if (!this.messageEl) return;
+		this.messageEl.setText(text);
+		this.messageEl.toggleClass("atlas-hidden", text === "");
+	}
+
+	/** PR-10: the hierarchy modal's Create / Save. A refused name, or a `submit` that answers with a reason, leaves
+	 * the modal open with everything as typed; only a null answer closes it. */
+	private async submitHierarchy(result: ApiSourceModalResult | null): Promise<void> {
+		const options = this.hierarchy;
+		if (!options || this.submitting) return;
+		const refusal = options.validateName(this.nameValue);
+		if (refusal !== null) {
+			this.setMessage(refusal);
+			return;
+		}
+		this.setMessage("");
+		this.submitting = true;
+		this.saveButton?.setDisabled(true);
+		let answer: string | null;
+		try {
+			const name = this.nameValue.trim();
+			answer = await options.submit({ ...(result ?? { type: "meta" as const }), name }, () => this.isOpenFlag);
+		} catch (err) {
+			answer = err instanceof Error ? err.message : "Couldn't save the hierarchy";
+		}
+		this.submitting = false;
+		if (!this.isOpenFlag) return;
+		if (answer === null) {
+			this.close();
+			return;
+		}
+		this.setMessage(answer);
+		this.saveButton?.setDisabled(!this.canSave());
+	}
+
+	/** The one exit of `save()`: the hierarchy modal waits for its `submit`, the Data source modal closes and calls back. */
+	private deliver(result: ApiSourceModalResult): void {
+		if (this.hierarchy) {
+			void this.submitHierarchy(result);
+			return;
+		}
+		this.close();
+		this.onSave(result);
 	}
 
 	/** PR-3 (G1): the modal body for the "api" source type — unchanged from before this PR beyond
@@ -1091,6 +1219,7 @@ export class ApiSourceModal extends Modal {
 					// other's starting value.
 					this.folderLocation = next;
 					this.folderPath = "";
+					this.folderPathTouched = false;
 					this.outsidePath = "";
 					this.render();
 				});
@@ -1271,6 +1400,7 @@ export class ApiSourceModal extends Modal {
 				const item = listEl.createEl("div", { cls: "atlas-folder-suggest-item", text: path || "/" });
 				item.onclick = () => {
 					this.folderPath = path;
+					this.folderPathTouched = true;
 					this.render();
 				};
 			}
@@ -1285,12 +1415,28 @@ export class ApiSourceModal extends Modal {
 					.setValue(this.folderPath)
 					.onChange((value) => {
 						this.folderPath = value;
+						this.folderPathTouched = true;
+						this.updateFolderPathMessage();
 						this.updateSaveButton();
 						renderList(value);
 					})
 			);
+		this.folderPathMessageEl = contentEl.createDiv({ cls: "atlas-folder-path-message" });
+		this.folderPathMessageEl.setAttr("role", "alert");
+		this.updateFolderPathMessage();
 		listEl = contentEl.createEl("div", { cls: "atlas-folder-suggest-list" });
 		renderList(this.folderPath);
+	}
+
+	/** PR-12 (F6): says why the typed Folder path can't be saved (blank, `/`, `//`, `.`, `./`: all the vault root) the
+	 * moment it is typed or picked, since the Save button only goes grey. */
+	private updateFolderPathMessage(): void {
+		const el = this.folderPathMessageEl;
+		if (!el) return;
+		const problem = this.folderPathTouched || this.folderPath.trim() !== "" ? folderPathProblem(this.folderPath) : null;
+		// An empty element takes no room (`.atlas-folder-path-message:empty`), so there is nothing to show or hide.
+		el.empty();
+		if (problem !== null) el.createDiv({ cls: "atlas-folder-path-problem", text: problem });
 	}
 
 	/** Recursively walks the vault root so the suggester can offer every folder, not just top-level
@@ -1320,11 +1466,16 @@ export class ApiSourceModal extends Modal {
 	}
 
 	private canSave(): boolean {
+		// PR-10: a Meta hierarchy has nothing but its name, which Create checks (and refuses with a message) itself.
+		if (this.hierarchy && this.metaSelected) return true;
 		if (this.selectedType === "folder") {
 			// E8: a path that doesn't currently resolve is still savable (it may start resolving later,
 			// e.g. a drive remounting) — only blank/whitespace-only is rejected outright, same contract
 			// Inside Vault already has for a path that doesn't currently resolve to a real folder.
 			if (this.folderLocation === "outside" ? !this.outsidePath.trim() : !this.folderPath.trim()) return false;
+			// F6: the vault root is never a Folder source's target. "/" or "." normalises to nothing, so it is refused
+			// here, not turned into the root on Save.
+			if (this.folderLocation === "inside" && isVaultRootPath(this.folderPath)) return false;
 			return true;
 		}
 		if (this.selectedType === "csv") {
@@ -1465,7 +1616,11 @@ export class ApiSourceModal extends Modal {
 	}
 
 	private save(): void {
-		if (!this.canSave()) return;
+		if (!this.canSave() || this.submitting) return;
+		if (this.hierarchy && this.metaSelected) {
+			void this.submitHierarchy(null);
+			return;
+		}
 		if (this.selectedType === "folder") {
 			const source: FolderSourceConfig = {
 				type: "folder",
@@ -1484,8 +1639,7 @@ export class ApiSourceModal extends Modal {
 						? sanitizeFolderFilters({ files: { yaml: { rules: this.yamlRules } } })
 						: undefined,
 			};
-			this.close();
-			this.onSave({ type: "folder", source, outsidePath: this.folderLocation === "outside" ? this.outsidePath.trim() : "" });
+			this.deliver({ type: "folder", source, outsidePath: this.folderLocation === "outside" ? this.outsidePath.trim() : "" });
 			return;
 		}
 		if (this.selectedType === "csv") {
@@ -1503,8 +1657,7 @@ export class ApiSourceModal extends Modal {
 				mappingMode: this.mappingMode === "js" ? "js" : undefined,
 				jsSource: this.mappingMode === "js" ? this.jsSource : undefined,
 			};
-			this.close();
-			this.onSave({ type: "csv", source });
+			this.deliver({ type: "csv", source });
 			return;
 		}
 		if (this.selectedType === "markdown-table") {
@@ -1525,8 +1678,7 @@ export class ApiSourceModal extends Modal {
 				mappingMode: this.mappingMode === "js" ? "js" : undefined,
 				jsSource: this.mappingMode === "js" ? this.jsSource : undefined,
 			};
-			this.close();
-			this.onSave({ type: "markdown-table", source });
+			this.deliver({ type: "markdown-table", source });
 			return;
 		}
 		// canSave() above guarantees selectedType === "api" by this point.
@@ -1563,7 +1715,6 @@ export class ApiSourceModal extends Modal {
 		};
 		// G7: an empty (or whitespace-only) box stores no function at all: the key is absent, not "".
 		if (this.clickFunction.trim() !== "") source.clickFunction = this.clickFunction;
-		this.close();
-		this.onSave({ type: "api", source, headers: this.headers.filter((h) => h.key.trim().length > 0) });
+		this.deliver({ type: "api", source, headers: this.headers.filter((h) => h.key.trim().length > 0) });
 	}
 }

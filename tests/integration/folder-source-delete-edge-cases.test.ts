@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { App, TFile } from "obsidian";
 import { App as MockApp } from "../mocks/obsidian";
 import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig } from "../../src/types";
 import { YamlFilterRule } from "../../src/folder-filter";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 /** PR-1.F2 integration, E4: a note deleted while it is hidden or "filtered out" follows the mode's
  * existing delete rule, unchanged by the filter. Merge keeps a "not found, last seen" placeholder,
  * append keeps the row as a placeholder, and overwrite removes it. The file is really removed from the
@@ -54,7 +55,7 @@ async function setup(mode: Mode, cause: Cause) {
 		vm.onMetadataResolved();
 	}
 
-	const subject = () => vm.getNode(viewId, folder.id)!.children.find((c) => c.ref?.path === subjectPath);
+	const subject = () => childrenOf(vm.getNode(viewId, folder.id)).find((c) => c.ref?.path === subjectPath);
 	return { app, vm, viewId, folderId: folder.id, subjectPath, subject, cache };
 }
 
@@ -67,7 +68,7 @@ async function deleteSubject(f: Awaited<ReturnType<typeof setup>>): Promise<void
 
 function placeholderFor(f: Awaited<ReturnType<typeof setup>>, label: string) {
 	const folder = f.vm.getNode(f.viewId, f.folderId)!;
-	return Object.values(folder.apiItemState ?? {}).find((item) => item.label === label);
+	return Object.values(sourceFieldsOf(folder).apiItemState ?? {}).find((item) => item.label === label);
 }
 
 describe("E4: deleting a hidden or filtered-out note follows the existing mode delete rule", () => {
@@ -108,7 +109,7 @@ describe("E4: deleting a hidden or filtered-out note follows the existing mode d
 			const f = await setup(mode, "live-drop-out");
 			await deleteSubject(f);
 			const folder = f.vm.getNode(f.viewId, f.folderId)!;
-			expect(folder.folderSource?.removedRefs ?? []).toEqual([]);
+			expect(sourceFieldsOf(folder).folderSource?.removedRefs ?? []).toEqual([]);
 		}
 	});
 
@@ -120,3 +121,56 @@ describe("E4: deleting a hidden or filtered-out note follows the existing mode d
 	});
 });
 
+
+/** PR-11 (G4, E13): the Fill-mode rule above governs a vanished file while the hierarchy exists. Deleting the Folder
+ * hierarchy itself has one rule for every mode and for hidden or filtered-out rows: the rows, the 'not found'
+ * placeholders and their state all go, nothing is kept as a plain row, and a vault delete (or a refresh) arriving
+ * afterwards finds no source, resurrects nothing, and saves nothing. */
+describe("PR-11: deleting the Folder hierarchy drops its placeholders and hidden rows, whatever the mode", () => {
+	const folderHierarchyId = (f: Awaited<ReturnType<typeof setup>>) => f.vm.getHierarchyEntries(f.viewId, f.folderId).find((e) => e.type === "folder")!.id;
+	const everythingStored = (f: Awaited<ReturnType<typeof setup>>) => JSON.stringify(f.vm.getViews());
+
+	for (const mode of ["merge", "append", "overwrite"] as Mode[]) {
+		for (const cause of ["hidden-at-save", "live-drop-out"] as Cause[]) {
+			it(`${mode} × ${cause}: after the file is deleted, deleting the hierarchy leaves no row, placeholder or state behind`, async () => {
+				const f = await setup(mode, cause);
+				await deleteSubject(f);
+				const files = f.app.vault.getFiles().map((file) => file.path).sort();
+
+				const result = f.vm.deleteHierarchy(f.viewId, f.folderId, folderHierarchyId(f));
+
+				expect(result).not.toBeNull();
+				expect(f.vm.getNode(f.viewId, f.folderId)).toBeTruthy(); // the row stays; only the hierarchy goes
+				expect(f.subject()).toBeUndefined();
+				expect(placeholderFor(f, cause === "hidden-at-save" ? "beta" : "acme")).toBeUndefined();
+				const stored = everythingStored(f);
+				for (const word of ["acme", "beta", "apiItemState", "folderSourceManaged", "folderSourceHiddenAtSave", "removedRefs"]) expect(stored, word).not.toContain(word);
+				// The remaining vault file is still there: deleting a hierarchy never deletes a note.
+				expect(f.app.vault.getFiles().map((file) => file.path).sort()).toEqual(files);
+			});
+		}
+	}
+
+	it("a vault delete and a refresh after the hierarchy is gone resurrect nothing, throw nothing and save nothing", async () => {
+		const f = await setup("merge", "live-drop-out");
+		f.vm.deleteHierarchy(f.viewId, f.folderId, folderHierarchyId(f));
+		const repaints = vi.fn();
+		f.vm.onChange(repaints);
+
+		await deleteSubject(f); // acme.md is removed from the vault afterwards, as a live watch event would
+		expect(f.vm.refreshFolderSource(f.viewId, f.folderId)).toBe(false);
+		f.vm.onMetadataResolved();
+
+		expect(repaints).not.toHaveBeenCalled();
+		expect(everythingStored(f)).not.toContain("acme");
+		expect(f.vm.getNode(f.viewId, f.folderId)?.hierarchies).toBeUndefined();
+	});
+
+	it("deleting the hierarchy saves once", async () => {
+		const f = await setup("merge", "hidden-at-save");
+		const repaints = vi.fn();
+		f.vm.onChange(repaints);
+		f.vm.deleteHierarchy(f.viewId, f.folderId, folderHierarchyId(f));
+		expect(repaints).toHaveBeenCalledTimes(1);
+	});
+});

@@ -37,3 +37,7 @@ Drop on a row's **top or bottom quarter** to place the dragged item next to that
 - **Sorted list (anything but Manual):** dragging an item that's already in that list onto one of its edges is refused with a notice ("<Folder> is sorted A-Z. Set it to Manual to reorder."), since the sort would only undo the move. Dragging in an item from anywhere else (the inbox, another folder, a deeper sub-folder) is allowed: the whole list is outlined (no line), the item is stored at the slot you dropped on, and it displays in its sorted place. Switching the list back to Manual shows the stored slot.
 - Data-source rows, truncation placeholders and outside-the-vault children have no edge zones and can't be dropped on this way. A child you added by hand to an outside-the-vault Folder source still reorders, whatever sort that Folder has.
 - Arranging never touches disk. **Place in view…** onto the folder an item is already in leaves its Time added stamp alone.
+
+## Sorting per hierarchy
+
+A row with several [hierarchies](using-the-explorer.md#hierarchies) (Disk, Meta, data sources) keeps one sort for each. **Sort children…** sets the sort of the hierarchy the row shows; switching hierarchy from the chevron shows that hierarchy's own sort. Duplicate copies every hierarchy's sort. Statuses stay on the row, so sorting by status works in any hierarchy.

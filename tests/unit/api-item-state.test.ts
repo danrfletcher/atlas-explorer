@@ -3,13 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { ViewsManager, cloneApiItemState, sanitizeApiItemClickAction, sanitizeApiItemState } from "../../src/views";
 import { ApiItemState, ClickAction, PLACEHOLDER_ROW_KIND, ViewNode } from "../../src/types";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 function setupNode(apiItemState: Record<string, ApiItemState>, apiItemOrder: string[]) {
 	const persist = vi.fn();
 	const vm = new ViewsManager({} as App, [], "", persist);
 	const viewId = vm.getViews()[0].id;
 	const node = vm.addMetaFolder(viewId, null, "Folder") as ViewNode;
-	node.apiItemState = apiItemState;
-	node.apiItemOrder = apiItemOrder;
+	ensureSourceFields(node, "api").apiItemState = apiItemState;
+	ensureSourceFields(node, "api").apiItemOrder = apiItemOrder;
 	persist.mockClear(); // addMetaFolder itself already triggered one persist call
 	return { vm, viewId, nodeId: node.id, persist };
 }
@@ -22,20 +24,20 @@ describe("ViewsManager.removeApiItem (G26)", () => {
 		);
 		vm.removeApiItem(viewId, nodeId, "1");
 		const node = vm.getNode(viewId, nodeId)!;
-		expect(node.apiItemState).toEqual({ "2": { id: "2", label: "Two", kind: PLACEHOLDER_ROW_KIND } });
-		expect(node.apiItemOrder).toEqual(["2"]);
+		expect(sourceFieldsOf(node).apiItemState).toEqual({ "2": { id: "2", label: "Two", kind: PLACEHOLDER_ROW_KIND } });
+		expect(sourceFieldsOf(node).apiItemOrder).toEqual(["2"]);
 	});
 
 	it("removes the entry even when notFound is false — the method itself never gates on notFound", () => {
 		const { vm, viewId, nodeId } = setupNode({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND } }, ["1"]);
 		vm.removeApiItem(viewId, nodeId, "1");
-		expect(vm.getNode(viewId, nodeId)!.apiItemState).toEqual({});
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState).toEqual({});
 	});
 
 	it("is a safe no-op for an unknown item id", () => {
 		const { vm, viewId, nodeId, persist } = setupNode({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND } }, ["1"]);
 		vm.removeApiItem(viewId, nodeId, "missing");
-		expect(vm.getNode(viewId, nodeId)!.apiItemState).toEqual({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND } });
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState).toEqual({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND } });
 		expect(persist).not.toHaveBeenCalled();
 	});
 
@@ -63,7 +65,7 @@ describe("ViewsManager.clearApiItemNoteRef (G28)", () => {
 			["1"]
 		);
 		vm.clearApiItemNoteRef(viewId, nodeId, "1");
-		const item = vm.getNode(viewId, nodeId)!.apiItemState!["1"];
+		const item = sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"];
 		expect(item.noteRef).toBeUndefined();
 		expect(item.notFound).toBe(true);
 		expect(item.lastSeenAt).toBe("2020-01-01T00:00:00.000Z");
@@ -77,7 +79,7 @@ describe("ViewsManager.clearApiItemNoteRef (G28)", () => {
 	it("is a safe no-op when noteRef is already unset, and does not persist", () => {
 		const { vm, viewId, nodeId, persist } = setupNode({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND } }, ["1"]);
 		vm.clearApiItemNoteRef(viewId, nodeId, "1");
-		expect(vm.getNode(viewId, nodeId)!.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"].noteRef).toBeUndefined();
 		expect(persist).not.toHaveBeenCalled();
 	});
 
@@ -90,7 +92,7 @@ describe("ViewsManager.clearApiItemNoteRef (G28)", () => {
 	it("does not delete the apiItemState entry itself", () => {
 		const { vm, viewId, nodeId } = setupNode({ "1": { id: "1", label: "One", kind: PLACEHOLDER_ROW_KIND, noteRef: { kind: "file", path: "Note.md" } } }, ["1"]);
 		vm.clearApiItemNoteRef(viewId, nodeId, "1");
-		expect(vm.getNode(viewId, nodeId)!.apiItemState).toHaveProperty("1");
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState).toHaveProperty("1");
 	});
 });
 
@@ -106,7 +108,7 @@ describe("G29: load-time sanitization always assigns the shared placeholder kind
 		};
 		const vm = new ViewsManager({} as App, [{ id: "v1", name: "Default", inboxMode: "view", root: [legacyRaw] }], "v1", vi.fn());
 		const node = vm.getNode("v1", "root")!;
-		expect(node.apiItemState!["1"].kind).toBe(PLACEHOLDER_ROW_KIND);
+		expect(sourceFieldsOf(node).apiItemState!["1"].kind).toBe(PLACEHOLDER_ROW_KIND);
 	});
 });
 
@@ -166,7 +168,7 @@ describe("Atlas-18 G10/G17/E10: an Item override (clickAction) on an API item", 
 	it("loads an older data.json with no clickAction on any item exactly as before (E10)", () => {
 		const root = { id: "root", type: "meta" as const, label: "Folder", children: [], apiItemState: { "1": { id: "1", label: "One" }, "2": { id: "2", label: "Two", noteRef: { kind: "file", path: "N.md" } } } as unknown as Record<string, ApiItemState>, apiItemOrder: ["1", "2"] };
 		const vm = new ViewsManager({} as App, [{ id: "v1", name: "Default", inboxMode: "view", root: [root] }], "v1", vi.fn());
-		const state = vm.getNode("v1", "root")!.apiItemState!;
+		const state = sourceFieldsOf(vm.getNode("v1", "root")!).apiItemState!;
 		expect(JSON.stringify(state)).not.toContain("clickAction");
 		expect(state["2"].noteRef).toEqual({ kind: "file", path: "N.md" });
 	});
@@ -174,7 +176,7 @@ describe("Atlas-18 G10/G17/E10: an Item override (clickAction) on an API item", 
 	it("loads a stored None and a malformed one on sibling items through the real load path", () => {
 		const root = { id: "root", type: "meta" as const, label: "Folder", children: [], apiItemState: { "1": { id: "1", label: "One", clickAction: { kind: "none" } }, "2": { id: "2", label: "Two", clickAction: { kind: "shell", value: 5 } } } as unknown as Record<string, ApiItemState>, apiItemOrder: ["1", "2"] };
 		const vm = new ViewsManager({} as App, [{ id: "v1", name: "Default", inboxMode: "view", root: [root] }], "v1", vi.fn());
-		const state = vm.getNode("v1", "root")!.apiItemState!;
+		const state = sourceFieldsOf(vm.getNode("v1", "root")!).apiItemState!;
 		expect(state["1"].clickAction).toEqual({ kind: "none" });
 		expect(state["2"].clickAction).toBeUndefined();
 		expect(state["2"].label).toBe("Two");
@@ -187,7 +189,7 @@ describe("Atlas-18 G10: ViewsManager.setApiItemClickAction and None", () => {
 	it("stores None as an explicit value, and persists it", () => {
 		const { vm, viewId, nodeId, persist } = setupNode(row(), ["1"]);
 		expect(vm.setApiItemClickAction(viewId, nodeId, "1", { kind: "none" })).toBe(true);
-		expect(vm.getNode(viewId, nodeId)!.apiItemState!["1"].clickAction).toEqual({ kind: "none" });
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"].clickAction).toEqual({ kind: "none" });
 		expect(persist).toHaveBeenCalled();
 	});
 
@@ -198,9 +200,9 @@ describe("Atlas-18 G10: ViewsManager.setApiItemClickAction and None", () => {
 		vm.setApiItemClickAction(viewId, nodeId, "1", { kind: "none" });
 		expect(persist).not.toHaveBeenCalled();
 		vm.setApiItemClickAction(viewId, nodeId, "1", { kind: "terminal", value: "open -a Docker" });
-		expect(vm.getNode(viewId, nodeId)!.apiItemState!["1"].clickAction).toEqual({ kind: "terminal", value: "open -a Docker" });
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"].clickAction).toEqual({ kind: "terminal", value: "open -a Docker" });
 		vm.setApiItemClickAction(viewId, nodeId, "1", undefined);
-		expect("clickAction" in vm.getNode(viewId, nodeId)!.apiItemState!["1"]).toBe(false);
+		expect("clickAction" in sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"]).toBe(false);
 		expect(persist).toHaveBeenCalledTimes(2);
 	});
 
@@ -208,7 +210,7 @@ describe("Atlas-18 G10: ViewsManager.setApiItemClickAction and None", () => {
 		const { vm, viewId, nodeId } = setupNode(row(), ["1"]);
 		vm.setApiItemClickAction(viewId, nodeId, "1", { kind: "none" });
 		expect(vm.setApiItemClickAction(viewId, nodeId, "1", { kind: "shell", value: "x" } as never)).toBe(false);
-		expect(vm.getNode(viewId, nodeId)!.apiItemState!["1"].clickAction).toEqual({ kind: "none" });
+		expect(sourceFieldsOf(vm.getNode(viewId, nodeId)!).apiItemState!["1"].clickAction).toEqual({ kind: "none" });
 	});
 
 	it("a module or Folder can never be given a None (setClickAction refuses it)", () => {

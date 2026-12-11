@@ -1,0 +1,43 @@
+{
+  "views": [
+    {
+      "id": "view-a",
+      "name": "Play",
+      "inboxMode": "view",
+      "root": [
+        {
+          "id": "mod-a",
+          "type": "unit",
+          "ref": { "kind": "folder", "path": "FDE Play" },
+          "shownHierarchyId": "disk",
+          "depth": {
+            "disk": {
+              "FDE Play": "one",
+              "FDE Play/Reps": "all",
+              "FDE Play/Reps/Applications": "off"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "view-b",
+      "name": "Other",
+      "inboxMode": "view",
+      "root": [
+        {
+          "id": "mod-b",
+          "type": "unit",
+          "ref": { "kind": "folder", "path": "FDE Play" },
+          "shownHierarchyId": "disk",
+          "depth": {
+            "disk": {
+              "FDE Play": "all"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "activeViewId": "view-a"
+}

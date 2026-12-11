@@ -141,8 +141,13 @@ describe("GP2 Module Contents, open -> context-menu promote", () => {
 	it("hide then reopen: still hidden; the hidden item can still be promoted and stays hidden", async () => {
 		const rig = makeModuleRig(FILES, FOLDERS);
 		const first = await openByLongPress(rig);
-		itemRow(first.modal, "notes.md").querySelector<HTMLElement>(".atlas-module-item-hide")!.click();
+		clickMenuItem(rightClick(itemRow(first.modal, "notes.md")), "Hide");
 		first.modal.close();
+		// Hidden rows are not rendered, so the row is only there to be promoted once Show hidden is on.
+		const gone = await openByLongPress(rig);
+		expect(() => itemRow(gone.modal, "notes.md")).toThrow();
+		gone.modal.close();
+		rig.plugin.setShowHiddenInModule("v1", "Projects", true);
 		const second = await openByLongPress(rig);
 		const row = itemRow(second.modal, "notes.md");
 		expect(row.classList.contains("atlas-module-item-hidden")).toBe(true);

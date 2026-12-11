@@ -5,6 +5,7 @@ import { getPromotedRoots } from "../../src/source-links";
 import { askConfirm } from "../../src/modals";
 import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 
+import { childrenOf } from "../../src/hierarchies";
 // PR-12 (G6, E10): Make its own source / Return to parent, through the real explorer, the real `TephraClient` and
 // `TephraConnection`, and a fake daemon answering over HTTP. The daemon's `source.promote` / `source.unpromote`
 // stand in for Tephra's (what a real one answers is its own repo's test); everything on Atlas's side is shipped code.
@@ -234,7 +235,7 @@ describe("G9: no drag-to-gap promotion", () => {
 });
 
 describe("view and status state across a promote and a return (G6)", () => {
-	const flat = (nodes: Array<{ children?: unknown[] }>): Array<Record<string, unknown>> => nodes.flatMap((n) => [n as Record<string, unknown>, ...flat((n.children ?? []) as Array<{ children?: unknown[] }>)]);
+	const flat = (nodes: Array<{ children?: unknown[] }>): Array<Record<string, unknown>> => nodes.flatMap((n) => [n as Record<string, unknown>, ...flat((childrenOf(n) ?? []) as Array<{ children?: unknown[] }>)]);
 
 	it("a placed unit of the promoted folder keeps its node id, ref, position and status through promote and return; data.json gets no source-name key", async () => {
 		await promotingRig();

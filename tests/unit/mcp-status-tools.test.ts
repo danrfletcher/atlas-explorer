@@ -17,6 +17,7 @@ import {
 	createSetNodeStatusTool,
 } from "../../src/mcp-status-tools";
 
+import { childrenOf, sourceFieldsOf, mutableChildren } from "../../src/hierarchies";
 /**
  * PR-2.F1: `get_node_status`/`set_node_status` (plus the three list_* read tools) against a real
  * `ViewsManager`/`StatusesManager` pair with a constructor-injected fake `persist` — the same
@@ -276,7 +277,7 @@ describe("set_node_status — G3/E2/E5/E7", () => {
 
 		const result = tool.handler({ view: "Job Hunt", nodeId: apiItemAddress("owner", "row-1"), statusLabel: "Applied" }) as Record<string, unknown>;
 
-		expect(owner.apiItemState?.["row-1"].explicitStatusId).toBe("s-applied");
+		expect(sourceFieldsOf(owner).apiItemState?.["row-1"].explicitStatusId).toBe("s-applied");
 		expect(owner.explicitStatusId).toBeUndefined(); // never mistakenly written onto the owning ViewNode
 		expect(persist).toHaveBeenCalled();
 		expect(result.newStatus).toEqual({ id: "s-applied", label: "Applied", color: "#222222" });
@@ -310,8 +311,8 @@ describe("set_node_status — G3/E2/E5/E7", () => {
 
 		// Only owner B's row changed — the bug this fix closes would have written to whichever
 		// owner's row was found first for the bare id "1".
-		expect(ownerA.apiItemState?.["1"].explicitStatusId).toBeUndefined();
-		expect(ownerB.apiItemState?.["1"].explicitStatusId).toBe("s-applied");
+		expect(sourceFieldsOf(ownerA).apiItemState?.["1"].explicitStatusId).toBeUndefined();
+		expect(sourceFieldsOf(ownerB).apiItemState?.["1"].explicitStatusId).toBe("s-applied");
 	});
 
 	it("GP6: a path placed twice in the view is refused with every matching node id; retrying with one id succeeds", () => {
@@ -356,12 +357,12 @@ describe("F2/F4 fence — status writes touch only explicitStatusId/apiItemState
 	it("set_node_status never mutates view structure, ids or children", () => {
 		const node = unitNode("n1", { kind: "file", path: "a.md" }, { children: [] });
 		const { ctx } = setup([node], { statusEnabled: true, statusSetId: "set-recruiting" });
-		const before = JSON.stringify({ id: node.id, type: node.type, ref: node.ref, children: node.children });
+		const before = JSON.stringify({ id: node.id, type: node.type, ref: node.ref, children: childrenOf(node) });
 		const tool = createSetNodeStatusTool(ctx);
 
 		tool.handler({ view: "Job Hunt", nodeId: "n1", statusLabel: "Applied" });
 
-		const after = JSON.stringify({ id: node.id, type: node.type, ref: node.ref, children: node.children });
+		const after = JSON.stringify({ id: node.id, type: node.type, ref: node.ref, children: childrenOf(node) });
 		expect(after).toBe(before);
 	});
 
@@ -399,11 +400,13 @@ describe("list_views / list_nodes / list_status_sets — G7 and the empty-array 
 		const { ctx } = setup([parent]);
 		const tool = createListNodesTool(ctx);
 
-		const result = tool.handler({}) as { nodes: { id: string; children: { id: string; resolvedStatus: unknown }[] }[] };
+		const result = tool.handler({}) as { nodes: { id: string; hierarchies: { name: string; type: string; shown: boolean; children: { id: string; resolvedStatus: unknown }[] }[] }[] };
 		expect(result.nodes).toHaveLength(1);
 		expect(result.nodes[0].id).toBe("parent");
-		expect(result.nodes[0].children[0].id).toBe("child");
-		expect(result.nodes[0].children[0].resolvedStatus).toEqual({ id: "s-prospect", label: "Prospect", color: "#111111" });
+		// PR-13 (G12): the children sit in the row's hierarchies; a row in the old shape is one implicit Meta hierarchy.
+		expect(result.nodes[0].hierarchies.map((h) => [h.name, h.type, h.shown])).toEqual([["Meta", "meta", true]]);
+		expect(result.nodes[0].hierarchies[0].children[0].id).toBe("child");
+		expect(result.nodes[0].hierarchies[0].children[0].resolvedStatus).toEqual({ id: "s-prospect", label: "Prospect", color: "#111111" });
 	});
 
 	it("list_nodes with parentNodeId narrows to that node's own children", () => {
@@ -482,7 +485,7 @@ describe("R3/R4 fix — list_nodes/get_node_status/set_node_status see exactly t
 		folder.statusEnabled = true;
 		folder.statusSetId = "set-view";
 
-		const betaNode = folder.children.find((c) => c.ref?.path === "Jobs/beta.md")!;
+		const betaNode = childrenOf(folder).find((c) => c.ref?.path === "Jobs/beta.md")!;
 		// beta.md is ALSO configured as a governor, with a *different* set — the exact R3 scenario:
 		// once beta is hidden, a child nested under it must resolve against the nearer *visible*
 		// governor (the folder's set-view), never beta's own set-beta, even though beta sits closer
@@ -490,7 +493,7 @@ describe("R3/R4 fix — list_nodes/get_node_status/set_node_status see exactly t
 		betaNode.statusEnabled = true;
 		betaNode.statusSetId = "set-beta";
 		const betaChild: ViewNode = { id: "beta-child", type: "unit", ref: { kind: "file", path: "Jobs/beta-child.md" }, children: [] };
-		betaNode.children.push(betaChild);
+		mutableChildren(betaNode).push(betaChild);
 
 		// An Outside-Vault Folder source whose managed child was added while its device-local path
 		// *did* resolve (so it's a real row in the tree, not merely never-created), but whose path
@@ -524,7 +527,7 @@ describe("R3/R4 fix — list_nodes/get_node_status/set_node_status see exactly t
 	it("fixture sanity: managedRowFilterState genuinely returns \"hidden\" for beta.md, which still exists in the persisted tree", () => {
 		const { viewsManager, view, folder, betaNode } = setupRowVisibilityFixture();
 		expect(viewsManager.managedRowFilterState(view.id, betaNode)).toBe("hidden");
-		expect(folder.children.some((c) => c.id === betaNode.id)).toBe(true);
+		expect(childrenOf(folder).some((c) => c.id === betaNode.id)).toBe(true);
 	});
 
 	it("(a) list_nodes surfaces the still-matching managed row (acme.md), omits the hidden one (beta.md) entirely, and lifts beta's own nested child into the folder's children", () => {

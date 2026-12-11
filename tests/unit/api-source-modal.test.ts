@@ -45,6 +45,15 @@ vi.mock("obsidian", () => {
 				this.textContent = t;
 			},
 			setAttr() {},
+			/** PR-10: the hierarchy modal's refusal line is an element with an attribute and a toggled class. */
+			attrs: {} as Record<string, string>,
+			setAttribute(k: string, v: string) {
+				this.attrs[k] = v;
+			},
+			toggleClass(cls: string, on: boolean) {
+				this.toggled = { ...(this.toggled ?? {}), [cls]: on };
+			},
+			toggled: undefined as Record<string, boolean> | undefined,
 			/** Atlas-18: the Click function section tags its textarea and setting row with classes. */
 			classes: [] as string[],
 			addClass(cls: string) {
@@ -66,6 +75,8 @@ vi.mock("obsidian", () => {
 
 	class FakeTextComponent {
 		value = "";
+		/** PR-10: the hierarchy modal tags its name box with a class through `inputEl`. */
+		inputEl: any = createFakeElement();
 		disabled = false;
 		private changeCb?: (v: string) => void;
 		setPlaceholder() {
@@ -126,6 +137,11 @@ vi.mock("obsidian", () => {
 		private changeCb?: (v: string) => void;
 		addOption(value: string, label: string) {
 			this.options.push({ value, label });
+			return this;
+		}
+		disabled = false;
+		setDisabled(d: boolean) {
+			this.disabled = d;
 			return this;
 		}
 		setValue(v: string) {
@@ -889,16 +905,18 @@ describe("PR-4 R5 — the folder suggester's free-text field is normalized on Sa
 		);
 	});
 
-	it("a path typed as just '/' normalizes to the vault root, same as picking root from the suggester list", () => {
-		const onSave = vi.fn();
-		const modal = new ApiSourceModal({} as any, null, [], onSave);
-		(modal as any).onOpen();
-		settingNamed(modal, "Source type").components[0].select("folder");
+	it("F6: a path typed as just '/' (or '.', or blank) is refused: Save stays disabled and nothing is saved", () => {
+		for (const typed of ["/", "//", ".", "./", "   "]) {
+			const onSave = vi.fn();
+			const modal = new ApiSourceModal({} as any, null, [], onSave);
+			(modal as any).onOpen();
+			settingNamed(modal, "Source type").components[0].select("folder");
 
-		settingNamed(modal, "Folder").components[0].type("/");
-		(modal as any).saveButton.simulateClick();
-
-		expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ source: expect.objectContaining({ path: "" }) }));
+			settingNamed(modal, "Folder").components[0].type(typed);
+			expect((modal as any).saveButton.disabled).toBe(true);
+			(modal as any).saveButton.simulateClick();
+			expect(onSave).not.toHaveBeenCalled();
+		}
 	});
 
 	it("a nonexistent folder is still accepted, just normalized (E8: an unresolved path can recover later)", () => {
@@ -1263,5 +1281,113 @@ describe("Atlas-18 G7/G8 — the Click function section", () => {
 		settingNamed(modal, "Command").components[0].type("echo {path}");
 		saveButton(modal).simulateClick();
 		expect(savedSource(onSave)).not.toHaveProperty("clickFunction");
+	});
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PR-10 (G3): the hierarchy modal's Edit mode opens pre-filled with the saved name, type and config, per type, and
+// saving it unchanged hands the same config back. (The Create mode, the name rule and Meta are in
+// `hierarchy-modal.test.ts`; an Outside-Vault Folder's pre-fill is in `api-source-modal-outside-vault.test.ts`.)
+// ---------------------------------------------------------------------------------------------------------------------
+import type { CsvSourceConfig, FolderSourceConfig, MarkdownTableSourceConfig } from "../../src/types";
+
+describe("PR-10 (G3) — Edit... opens pre-filled per type, with the type locked, and Save hands the saved config back", () => {
+	interface EditArgs {
+		name: string;
+		api?: ApiSourceConfig;
+		folder?: FolderSourceConfig;
+		csv?: CsvSourceConfig;
+		md?: MarkdownTableSourceConfig;
+	}
+	function editModal(args: EditArgs) {
+		const submit = vi.fn(async () => null);
+		const modal = new ApiSourceModal({} as any, args.api ?? null, args.api ? [{ key: "Authorization", value: "Bearer t" }] : [], () => {}, args.folder ?? null, "", args.csv ?? null, args.md ?? null, {
+			mode: "edit",
+			name: args.name,
+			validateName: () => null,
+			submit,
+		});
+		(modal as any).onOpen();
+		return { modal, submit };
+	}
+	const typeSetting = (modal: unknown) => settingNamed(modal, "Type").components[0];
+	const nameSetting = (modal: unknown) => settingNamed(modal, "Name").components[0];
+	const saved = (submit: ReturnType<typeof vi.fn>) => (submit.mock.calls[0] as unknown[])[0] as Record<string, unknown>;
+	const flushPromises = async () => {
+		for (let i = 0; i < 5; i++) await Promise.resolve();
+	};
+
+	it("API: the name, type (locked), URL and Fill mode are filled in; Save returns the same source and headers", async () => {
+		const api: ApiSourceConfig = { ...validConfig(), mode: "overwrite" };
+		const { modal, submit } = editModal({ name: "Apps", api });
+		expect(nameSetting(modal).value).toBe("Apps");
+		expect(typeSetting(modal).value).toBe("api");
+		expect(typeSetting(modal).disabled).toBe(true);
+		expect(settingNamed(modal, "URL").components[0].value).toBe("https://api.example.com/items");
+		expect(settingNamed(modal, "Fill mode").components[0].value).toBe("overwrite");
+		const save = (modal as any).saveButton;
+		expect(save.buttonEl.textContent).toBe("Save");
+		expect(save.disabled).toBe(false);
+		save.simulateClick();
+		await flushPromises();
+		expect(saved(submit)).toMatchObject({ type: "api", name: "Apps", source: { url: api.url, mode: "overwrite", mapping: api.mapping }, headers: [{ key: "Authorization", value: "Bearer t" }] });
+	});
+
+	it("Folder (Inside Vault): the name, type (locked), Location, Folder path and Fill mode are filled in; Save returns the same source", async () => {
+		const folder: FolderSourceConfig = { location: "inside", path: "Projects/Active", showFiles: true, showFolders: false, mode: "append" };
+		const { modal, submit } = editModal({ name: "Proj", folder });
+		expect(nameSetting(modal).value).toBe("Proj");
+		expect(typeSetting(modal).value).toBe("folder");
+		expect(typeSetting(modal).disabled).toBe(true);
+		expect(settingNamed(modal, "Location").components[0].value).toBe("inside");
+		expect(settingNamed(modal, "Folder").components[0].value).toBe("Projects/Active");
+		expect(settingNamed(modal, "Show folders").components[0].value).toBe(false);
+		expect(settingNamed(modal, "Fill mode").components[0].value).toBe("append");
+		(modal as any).saveButton.simulateClick();
+		await flushPromises();
+		expect(saved(submit)).toMatchObject({ type: "folder", name: "Proj", source: { location: "inside", path: "Projects/Active", showFolders: false, mode: "append" }, outsidePath: "" });
+	});
+
+	it("Folder: an existing path of '/' (or '.') opens with Save disabled (F6), whatever was stored", () => {
+		for (const path of ["/", "."]) {
+			const { modal } = editModal({ name: "Proj", folder: { location: "inside", path, showFiles: true, showFolders: true, mode: "merge" } });
+			expect((modal as any).saveButton.disabled).toBe(true);
+		}
+	});
+
+	it("CSV: the name, type (locked), file path and Fill mode are filled in; Save returns the same source", async () => {
+		const csv: CsvSourceConfig = { type: "csv", path: "Notes/boats.csv", mapping: { idField: "id", labelField: "name" }, mode: "overwrite" };
+		const { modal, submit } = editModal({ name: "Boats", csv });
+		expect(nameSetting(modal).value).toBe("Boats");
+		expect(typeSetting(modal).value).toBe("csv");
+		expect(typeSetting(modal).disabled).toBe(true);
+		expect(settingNamed(modal, "CSV file").components[0].value).toBe("Notes/boats.csv");
+		expect(settingNamed(modal, "Fill mode").components[0].value).toBe("overwrite");
+		expect((modal as any).saveButton.disabled).toBe(false);
+		(modal as any).saveButton.simulateClick();
+		await flushPromises();
+		expect(saved(submit)).toMatchObject({ type: "csv", name: "Boats", source: { path: "Notes/boats.csv", mode: "overwrite", mapping: csv.mapping } });
+	});
+
+	it("Markdown table: the name, type (locked), note path, chosen table and Fill mode are filled in; Save returns the same source", async () => {
+		const md: MarkdownTableSourceConfig = { type: "markdown-table", path: "Notes/crew.md", tableIndex: 1, mapping: { idField: "id", labelField: "name" }, mode: "append" };
+		const { modal, submit } = editModal({ name: "Crew", md });
+		expect(nameSetting(modal).value).toBe("Crew");
+		expect(typeSetting(modal).value).toBe("markdown-table");
+		expect(typeSetting(modal).disabled).toBe(true);
+		expect(settingNamed(modal, "Markdown file").components[0].value).toBe("Notes/crew.md");
+		expect(settingNamed(modal, "Fill mode").components[0].value).toBe("append");
+		expect((modal as any).saveButton.disabled).toBe(false);
+		(modal as any).saveButton.simulateClick();
+		await flushPromises();
+		expect(saved(submit)).toMatchObject({ type: "markdown-table", name: "Crew", source: { path: "Notes/crew.md", tableIndex: 1, mode: "append" } });
+	});
+
+	it("the type stays locked through a re-render, and offers no Meta choice", () => {
+		const { modal } = editModal({ name: "Boats", csv: { type: "csv", path: "Notes/boats.csv", mapping: { idField: "id", labelField: "name" }, mode: "merge" } });
+		settingNamed(modal, "Fill mode").components[0].select("append"); // a change that re-renders
+		expect(typeSetting(modal).disabled).toBe(true);
+		expect(typeSetting(modal).value).toBe("csv");
+		expect(typeSetting(modal).options.map((o: { value: string }) => o.value)).not.toContain("meta");
 	});
 });

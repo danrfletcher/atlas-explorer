@@ -25,15 +25,29 @@ Every write names a **view** explicitly (it never falls back to the open one) an
 |---|---|
 | `atlas_status` | The vault's name and absolute path, the plugin's version and the list of enabled tools. Enough for an agent to confirm it reached the right vault. |
 | `list_views` | Every view's id, name and inbox mode. |
-| `list_nodes` | A view's node tree: id, type, label or ref, explicit and resolved status, children. Defaults to the open view. |
+| `list_nodes` | A view's node tree: id, type, label or ref, explicit and resolved status, and `hierarchies`: each node's [hierarchies](using-the-explorer.md#hierarchies) as `{ name, type, shown, children }`, in the popup's order. Defaults to the open view. |
 | `list_status_sets` | Every status set's id, name, ordered statuses and default. |
 | `get_node_status` | A node's own status, its resolved (inherited) status and its governing set. A `null` resolved status means nothing governs the node, which is a normal reply, not an error. |
 | `set_node_status` | Writes a status by label (ignoring case) against the node's governing set. Goes through the same save path as clicking a status dot. |
-| `add_node` | Places an existing vault unit (file, block or module) under a parent node or the view root. A path inside a module that isn't yet a unit is promoted automatically, the same as **Promote and place in view…**. |
+| `add_node` | Places an existing vault unit (file, block or module) under a parent node (in one of its Meta hierarchies) or the view root. A path inside a module that isn't yet a unit is promoted automatically, the same as **Promote and place in view…**. |
 | `move_node` | Reparents or reorders a node within one view. Refuses a drop onto itself or into its own descendant. |
-| `remove_node` | Removes one node instance, lifting its children into its old slot, the same as **Remove from view** (including clearing a sourced node's device-local headers and path). |
+| `remove_node` | Removes one node instance by the [removal rule](#removing-a-node), the same as **Remove from view** with no confirmation (including clearing a sourced node's device-local headers and path). |
 | `create_folder` | Creates a Folder (an Atlas-only label) under a named parent or the view root. |
 | `rename_folder` | Renames a Folder's label. Refused, pointing at the Obsidian CLI, if the target is a real file, block or module. |
+
+## Hierarchies
+
+An item can hold several [hierarchies](using-the-explorer.md#hierarchies), so the tools that touch a child list take an optional `hierarchy` parameter:
+
+- `hierarchy` is a hierarchy's **name**, matched ignoring case. It is accepted by `list_nodes` (with `parentNodeId`), `add_node`, `move_node` and `create_folder`.
+- It is **required when the item has two or more hierarchies** (a module with Disk and Meta has two). The call fails, and the error lists the names to choose from. With one hierarchy, or none, it can be left out (a module that has only Disk gets its Meta on the first placement, as a drop onto it does). A name that doesn't exist fails; it never makes a hierarchy.
+- `list_nodes` returns each node's `hierarchies` (name, type, shown flag) with their children. A Disk or Folder hierarchy lists at most **500 rows per folder**. A folder that was cut carries `truncated: true` and `omitted`, the number of rows left out.
+- **Reads of Disk are allowed.** Disk rows are mirrors of the folder: they can be listed and have their status read and set, but **writes into a Disk or a data-source hierarchy are refused** (a write names a Meta hierarchy instead), and a Disk or data-source row can't be moved.
+- There are **no tools to create, rename or delete a hierarchy, or to set a depth**. Do those in the explorer.
+
+### Removing a node
+
+`remove_node` lifts the items of the hierarchy the node shows into its old slot when that is a Meta hierarchy. Items in its other Meta hierarchies go back to the inbox, rows of a data-source hierarchy are deleted, and nothing lifts when the shown hierarchy is a data source or Disk. It never asks for confirmation. The reply's `sentToInbox` lists what went to the inbox (each with its hierarchy, `ref` and label), next to `liftedChildIds` and `sourceRemoved`.
 
 ## What it never does
 

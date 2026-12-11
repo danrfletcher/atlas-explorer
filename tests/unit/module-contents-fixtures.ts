@@ -53,6 +53,7 @@ export function makeModuleRig(files: string[], folders: string[], hidden: Record
 		flushSave,
 		saveManualPromotions,
 		expandedModuleFolders: expanded,
+		showHiddenModuleItems: {},
 		expandedInboxSources: new Set<string>(),
 	});
 

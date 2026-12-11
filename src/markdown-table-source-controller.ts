@@ -7,6 +7,7 @@ import { detectMarkdownTables, selectMarkdownTable } from "./markdown-table-mapp
 import { ConfirmDeleteAnswer } from "./api-source-controller";
 import { cacheSnapshot } from "./api-cache-snapshot";
 import { ApiCache, MarkdownTableSourceConfig, ViewNode } from "./types";
+import { sourceFieldsOf } from "./hierarchies";
 
 export interface MarkdownTableRefreshDeps {
 	vault: Vault;
@@ -74,11 +75,11 @@ export class MarkdownTableSourceController {
 		// Same race-guard `CsvSourceController.doRefresh` uses: re-checked after every await so a
 		// refresh that started against a source no longer in place never writes its cache/rows/
 		// itemState back onto the node.
-		const startingSource = node.markdownTableSource;
+		const startingSource = sourceFieldsOf(node).markdownTableSource;
 		const sourceChanged = (): boolean => {
-			if (node.markdownTableSource === startingSource) return false;
-			if (node.markdownTableSource === undefined || startingSource === undefined) return true;
-			return JSON.stringify(node.markdownTableSource) !== JSON.stringify(startingSource);
+			if (sourceFieldsOf(node).markdownTableSource === startingSource) return false;
+			if (sourceFieldsOf(node).markdownTableSource === undefined || startingSource === undefined) return true;
+			return JSON.stringify(sourceFieldsOf(node).markdownTableSource) !== JSON.stringify(startingSource);
 		};
 		// PR-1 R4 fix: same reasoning as `CsvSourceController.doRefresh` — this now runs on every view
 		// load/switch with no toggle, so persisting unconditionally would churn data.json even when the
@@ -91,7 +92,7 @@ export class MarkdownTableSourceController {
 			if (!(file instanceof TFile)) {
 				// G23/E4: the source file is missing — reported the same way a dead API URL/missing CSV
 				// file would be.
-				node.apiCache = emptyCache(node.apiCache, now(), `File not found: ${source.path}`);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), `File not found: ${source.path}`);
 				persistIfChanged();
 				return;
 			}
@@ -111,7 +112,7 @@ export class MarkdownTableSourceController {
 			if (sourceChanged()) return;
 
 			if (isMapError(mapped)) {
-				node.apiCache = emptyCache(node.apiCache, now(), mapped.error);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), mapped.error);
 				persistIfChanged();
 				return;
 			}
@@ -124,7 +125,7 @@ export class MarkdownTableSourceController {
 			// PR-6 (R7 fix): see `splitFolderSourceDeleted`'s doc comment — a Folder-source-demoted
 			// placeholder can be sitting on this same node (switching source types leaves
 			// `apiItemState`/`apiItemOrder` as-is), and must not be reconciled by this refresh.
-			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(node.apiItemState, node.apiItemOrder);
+			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(sourceFieldsOf(node).apiItemState, sourceFieldsOf(node).apiItemOrder);
 			const plan = planApiRefresh({
 				prevState: apiState,
 				prevOrder: apiOrder,
@@ -137,7 +138,7 @@ export class MarkdownTableSourceController {
 			});
 
 			const applyCacheSuccess = () => {
-				node.apiCache = {
+				sourceFieldsOf(node).apiCache = {
 					fetchedAt,
 					ok: true,
 					error: null,
@@ -150,15 +151,15 @@ export class MarkdownTableSourceController {
 
 			if (!plan.needsConfirmation) {
 				const merged = applyMergeResult(plan.result, deletedState, deletedOrder);
-				node.apiItemState = merged.itemState;
-				node.apiItemOrder = merged.order;
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiItemState = merged.itemState;
+				sourceFieldsOf(node).apiItemOrder = merged.order;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
-			if (trigger === "automatic" && node.apiAwaitingConfirmation) {
+			if (trigger === "automatic" && sourceFieldsOf(node).apiAwaitingConfirmation) {
 				return;
 			}
 
@@ -168,25 +169,25 @@ export class MarkdownTableSourceController {
 
 			if (answer === "confirmed") {
 				const merged = applyMergeResult(plan.result, deletedState, deletedOrder);
-				node.apiItemState = merged.itemState;
-				node.apiItemOrder = merged.order;
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiItemState = merged.itemState;
+				sourceFieldsOf(node).apiItemOrder = merged.order;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
 			if (answer === "cancelled" || trigger === "manual") {
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
-			node.apiAwaitingConfirmation = true;
+			sourceFieldsOf(node).apiAwaitingConfirmation = true;
 			persistIfChanged();
 		} catch (err) {
-			node.apiCache = emptyCache(node.apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
+			sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
 			persistIfChanged();
 		}
 	}

@@ -70,6 +70,25 @@ export function listOutsideChildren(path: string, options: { showFiles: boolean;
 	return listOutsideChildrenWith(fs, path, options);
 }
 
+/** PR-12 (G8): the direct children of a folder UNDER an Outside-Vault source's root, for a Folder hierarchy's depth. `rel`
+ * is the folder's path relative to the root (a name per segment, never absolute). A path that climbs out of the root
+ * (`..`) lists nothing, so a hand-edited key can never read outside the chosen folder. Refs carry
+ * the entry's name, as `listOutsideChildrenWith`'s do. Read-only; `[]` for anything that does not resolve. */
+export function listOutsideChildrenUnderWith(
+	fsLike: OutsideReaddirFsLike,
+	rootPath: string,
+	rel: string,
+	options: { showFiles: boolean; showFolders: boolean }
+): UnitRef[] {
+	const segments = rel.split("/").filter((segment) => segment !== "");
+	if (segments.some((segment) => segment === ".." || segment === ".")) return [];
+	return listOutsideChildrenWith(fsLike, segments.length === 0 ? rootPath : joinPath(rootPath, ...segments), options);
+}
+
+export function listOutsideChildrenUnder(rootPath: string, rel: string, options: { showFiles: boolean; showFolders: boolean }): UnitRef[] {
+	return listOutsideChildrenUnderWith(fs, rootPath, rel, options);
+}
+
 /** The one extra read `outsideChildMtimeWith` needs on top of `OutsideFsLike`. */
 export interface OutsideStatFsLike {
 	statSync(path: string): { isFile(): boolean; mtimeMs: number };

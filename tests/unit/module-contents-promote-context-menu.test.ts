@@ -21,6 +21,21 @@ describe("G2 right-click on a Module Contents item row", () => {
 		}
 	});
 
+	it("PR-4: the three existing entries are still there, and Hide / Unhide is the one entry added (never both)", () => {
+		const rig = makeModuleRig(FILES, FOLDERS, { Mod: ["Mod/a.md"] });
+		rig.plugin.setShowHiddenInModule("v1", "Mod", true);
+		const modal = rig.openModal();
+		for (const name of ["a.md", "sub"]) {
+			const titles = rightClick(itemRow(modal, name)).titles().filter((t) => t !== "Make its own source");
+			const expected = name === "a.md" ? "Unhide" : "Hide";
+			expect(titles.length, `${name}: ${titles.join(" | ")}`).toBe(4);
+			expect(titles.filter((t) => t === "Hide" || t === "Unhide"), name).toEqual([expected]);
+			expect(titles, name).toContain("Reveal in native explorer");
+			expect(titles, name).toContain("Promote to inbox");
+			expect(titles.filter((t) => t.startsWith("Promote and place in view")), name).toHaveLength(1);
+		}
+	});
+
 	it("'Promote to inbox' marks the file added in the real index, flushes the save, redraws and closes the modal", () => {
 		const rig = makeModuleRig(FILES, FOLDERS);
 		const modal = rig.openModal();
@@ -66,6 +81,7 @@ describe("G2 right-click on a Module Contents item row", () => {
 
 	it("promoting a hidden item keeps its hidden flag: the two are independent", () => {
 		const rig = makeModuleRig(FILES, FOLDERS, { Mod: ["Mod/a.md"] });
+		rig.plugin.setShowHiddenInModule("v1", "Mod", true); // a hidden row is only on screen with Show hidden on
 		const modal = rig.openModal();
 		clickMenuItem(rightClick(itemRow(modal, "a.md")), "Promote to inbox");
 		expect(rig.index.getHiddenModuleItems()).toEqual({ Mod: ["Mod/a.md"] });

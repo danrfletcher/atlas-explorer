@@ -14,6 +14,7 @@ import { currentSortMode } from "../../src/sort";
 import type { View, ViewNode } from "../../src/types";
 import { callRenderNodeList, makeFakeExplorer, makeStatusesManager, rowOrder } from "./explorer-view-sort-truncate-helpers";
 
+import { childrenOf } from "../../src/hierarchies";
 describe("PR-1 G16/E11 — sortMode/sortReverse round-trip through data.json", () => {
 	it("a node's sortMode/sortReverse survive a save-then-reload cycle", () => {
 		const app = new MockApp();
@@ -114,12 +115,12 @@ describe("PR-1 G14/F2 — a sort never mutates children; changing the setting al
 		views.placeUnit(viewId, { kind: "file", path: "Z.md" }, folder.id);
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folder.id);
 
-		const before = JSON.stringify(views.getNode(viewId, folder.id)!.children);
+		const before = JSON.stringify(childrenOf(views.getNode(viewId, folder.id)!));
 		views.updateStatusGovernance(viewId, folder.id, { sortMode: "alphabetical" });
 		views.updateStatusGovernance(viewId, folder.id, { sortReverse: true });
 		views.updateStatusGovernance(viewId, folder.id, { sortMode: "modified" });
 		views.updateStatusGovernance(viewId, folder.id, { sortMode: "manual", sortReverse: false });
-		const after = JSON.stringify(views.getNode(viewId, folder.id)!.children);
+		const after = JSON.stringify(childrenOf(views.getNode(viewId, folder.id)!));
 
 		expect(after).toBe(before);
 	});
@@ -136,7 +137,7 @@ describe("PR-1 G14/G15 — place, remove and drop edit the stored manual order u
 		views.placeUnit(viewId, { kind: "file", path: "Zebra.md" }, folder.id);
 		views.placeUnit(viewId, { kind: "file", path: "Apple.md" }, folder.id);
 
-		const children = views.getNode(viewId, folder.id)!.children;
+		const children = childrenOf(views.getNode(viewId, folder.id)!);
 		// Stored (manual) order is still build/insertion order, untouched by the folder's sort setting.
 		expect(children.map((n) => n.ref && "path" in n.ref ? n.ref.path : null)).toEqual(["Zebra.md", "Apple.md"]);
 	});
@@ -154,7 +155,7 @@ describe("PR-1 G14/G15 — place, remove and drop edit the stored manual order u
 		void outsider;
 
 		expect(views.moveNode(viewId, outsiderId, folder.id, 1)).toBe(true);
-		const children = views.getNode(viewId, folder.id)!.children;
+		const children = childrenOf(views.getNode(viewId, folder.id)!);
 		expect(children.map((n) => n.ref && "path" in n.ref ? n.ref.path : null)).toEqual(["A.md", "C.md", "B.md"]);
 	});
 
@@ -166,10 +167,10 @@ describe("PR-1 G14/G15 — place, remove and drop edit the stored manual order u
 		views.updateStatusGovernance(viewId, folder.id, { sortMode: "modified" });
 		views.placeUnit(viewId, { kind: "file", path: "A.md" }, folder.id);
 		views.placeUnit(viewId, { kind: "file", path: "B.md" }, folder.id);
-		const bId = views.getNode(viewId, folder.id)!.children.find((n) => n.ref && "path" in n.ref && n.ref.path === "B.md")!.id;
+		const bId = childrenOf(views.getNode(viewId, folder.id)!).find((n) => n.ref && "path" in n.ref && n.ref.path === "B.md")!.id;
 
 		views.unplaceNode(viewId, bId);
-		const children = views.getNode(viewId, folder.id)!.children;
+		const children = childrenOf(views.getNode(viewId, folder.id)!);
 		expect(children.map((n) => n.ref && "path" in n.ref ? n.ref.path : null)).toEqual(["A.md"]);
 	});
 });
@@ -275,7 +276,7 @@ describe("PR-1 E15 — folder-source reconciliation stamps new nodes it creates"
 		});
 		views.refreshFolderSource(viewId, folder.id);
 
-		const children = views.getNode(viewId, folder.id)!.children;
+		const children = childrenOf(views.getNode(viewId, folder.id)!);
 		expect(children.length).toBeGreaterThan(0);
 		for (const child of children) {
 			expect(child.placedAt).toBe(7_000_000);

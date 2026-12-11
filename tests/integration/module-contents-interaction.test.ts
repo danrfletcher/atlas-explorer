@@ -3,7 +3,7 @@ import { AtlasExplorerView } from "../../src/explorer-view";
 import { MODULE_DRAG_OUT_CLASS } from "../../src/explorer-view";
 import { unitRefKey, unitToRef } from "../../src/types";
 import type { UnitRef, View } from "../../src/types";
-import { dragEvent, fileRef, folderRef, itemRow, makeModuleRig, sizeModal } from "../unit/module-contents-fixtures";
+import { clickMenuItem, dragEvent, fileRef, folderRef, itemRow, makeModuleRig, rightClick, sizeModal } from "../unit/module-contents-fixtures";
 
 // The Obsidian mock DOM has no `hasClass` (the real API does); the module-row wiring calls it.
 if (!(HTMLElement.prototype as { hasClass?: unknown }).hasClass) {
@@ -90,10 +90,10 @@ describe("Module Contents, end to end: long-press -> hide -> promote by boundary
 		expect(document.body.contains(modal.containerEl)).toBe(true);
 		moduleRow.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
 
-		// 2. hide a.md with its eye button
-		const eyeA = itemRow(modal, "a.md").querySelector<HTMLElement>(".atlas-module-item-hide")!;
-		eyeA.click();
-		expect(itemRow(modal, "a.md").classList.contains("atlas-module-item-hidden")).toBe(true);
+		// 2. hide a.md from its right-click menu: the row leaves the modal (nothing left to drag)
+		clickMenuItem(rightClick(itemRow(modal, "a.md")), "Hide");
+		expect(() => itemRow(modal, "a.md")).toThrow();
+		expect(modal.contentEl.querySelector(".atlas-module-item-hide")).toBeNull();
 		expect(rig.index.getHiddenModuleItems()).toEqual({ Mod: ["Mod/a.md"] });
 		expect(rig.persistDebounced).toHaveBeenCalledTimes(1);
 
@@ -122,9 +122,14 @@ describe("Module Contents, end to end: long-press -> hide -> promote by boundary
 		expect(rig.app.vault.calls).toEqual(diskCallsBefore);
 		expect(rig.views.getViews()[0].root).toEqual([]);
 
-		// ...and reopening the module shows a.md still hidden.
+		// ...and reopening the module leaves a.md out (so it cannot be dragged), until Show hidden brings it
+		// back dimmed, and then it is draggable like any other row.
 		const reopened = rig.openModal();
-		expect(itemRow(reopened, "a.md").classList.contains("atlas-module-item-hidden")).toBe(true);
+		expect(() => itemRow(reopened, "a.md")).toThrow();
+		rig.plugin.setShowHiddenInModule("v1", "Mod", true);
+		const shown = rig.openModal();
+		expect(itemRow(shown, "a.md").classList.contains("atlas-module-item-hidden")).toBe(true);
+		expect(itemRow(shown, "a.md").getAttribute("draggable")).toBe("true");
 	});
 
 	it("an early release (< 500 ms) opens nothing, and the row's own click still runs", async () => {

@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { ApiSourceController } from "../../src/api-source-controller";
 import { CsvSourceController } from "../../src/csv-source-controller";
 import { RequestFn } from "../../src/api-http";
-import { ApiItemClickAction, ApiSourceConfig, CsvSourceConfig, PLACEHOLDER_ROW_KIND, ViewNode } from "../../src/types";
+import { ApiItemClickAction, ApiSourceConfig, CsvSourceConfig, PLACEHOLDER_ROW_KIND, View, ViewNode } from "../../src/types";
+import { migrateHierarchies } from "../../src/hierarchy-migration";
 import { ViewsManager } from "../../src/views";
 
 /** Atlas-18 E14/E16: what an API refresh does to an Item override. Runs the real `ApiSourceController` and
@@ -102,20 +103,22 @@ describe("E14 Merge: the override stays", () => {
 	});
 });
 
-describe("E16: an override under a removed source, or on a CSV row, is kept in data.json", () => {
+describe("E16: an override on a CSV row is kept in data.json, and goes only with its hierarchy (PR-11)", () => {
 	const roundTrip = (views: ViewsManager): ViewsManager => new ViewsManager(new App(), JSON.parse(JSON.stringify(views.getViews())), views.getViews()[0].id, () => {});
 
-	it("Remove data source leaves the rows and their overrides stored, and a reload keeps them", () => {
-		const views = new ViewsManager(new App(), [{ id: "v1", name: "Default", inboxMode: "view", root: [{ ...nodeWithOverrides(), apiSource: source("merge") }] }], "v1", () => {});
-		views.setApiSource("v1", "apps", undefined);
-		const afterRemoval = views.getNode("v1", "apps")!;
-		expect(afterRemoval.apiSource).toBeUndefined();
-		expect(afterRemoval.apiItemState![DOCKER.id].clickAction).toEqual(URI);
-		expect(afterRemoval.apiItemState![GIT.id].clickAction).toEqual(NONE);
+	it("deleting the source's hierarchy deletes the rows and their overrides, and a reload keeps nothing of them", () => {
+		const migrated = migrateHierarchies({ views: [{ id: "v1", name: "Default", inboxMode: "view", root: [{ ...nodeWithOverrides(), apiSource: source("merge") }] }] }).data as { views: View[] };
+		const views = new ViewsManager(new App(), migrated.views, "v1", () => {});
+		const holder = views.getNode("v1", "apps")!.hierarchies!.find((h) => h.type === "api")!;
+		expect(holder.apiItemState![DOCKER.id].clickAction).toEqual(URI);
+		expect(views.deleteHierarchy("v1", "apps", holder.id)).not.toBeNull();
+		const afterDelete = views.getNode("v1", "apps")!;
+		expect(afterDelete.hierarchies).toBeUndefined();
+		expect(holder.apiSource).toBeUndefined();
+		expect(holder.apiItemState).toBeUndefined();
 
 		const reloaded = roundTrip(views).getNode("v1", "apps")!;
-		expect(reloaded.apiItemState![DOCKER.id].clickAction).toEqual(URI);
-		expect(reloaded.apiItemState![GIT.id].clickAction).toEqual(NONE);
+		expect(reloaded.hierarchies).toBeUndefined();
 	});
 
 	it("a CSV refresh keeps an override on a surviving row, and a CSV row with an override survives a reload", async () => {

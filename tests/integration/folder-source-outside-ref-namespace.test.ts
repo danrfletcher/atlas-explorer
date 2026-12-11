@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { App } from "obsidian";
 import { ViewsManager } from "../../src/views";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 /** R9: an Outside-Vault-managed child's `ref.path` is a bare name relative to its source's root
  * (e.g. "Projects", "notes.md" — see `listOutsideChildrenWith`), not a vault path. That makes it
  * exactly the kind of short, ordinary-looking string a real vault-root unit could also use. Every
@@ -25,7 +26,7 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 		});
 
 		vm.placeUnit(view.id, { kind: "folder", path: "Projects" }, owner.id);
-		const outsideChild = vm.getNode(view.id, owner.id)!.children[0];
+		const outsideChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		outsideChild.folderSourceManaged = true;
 		outsideChild.folderSourceOwnerId = owner.id;
 
@@ -35,8 +36,8 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 
 		expect(vm.getNode(view.id, outsideChild.id)!.ref).toEqual({ kind: "folder", path: "Projects" });
 		const afterOwner = vm.getNode(view.id, owner.id)!;
-		expect(afterOwner.folderSource!.path).toBe("");
-		expect(afterOwner.folderSource!.removedRefs).toEqual(["folder:Projects"]);
+		expect(sourceFieldsOf(afterOwner).folderSource!.path).toBe("");
+		expect(sourceFieldsOf(afterOwner).folderSource!.removedRefs).toEqual(["folder:Projects"]);
 	});
 
 	it("control: an Inside-Vault managed child's ref, and its owner's path/removedRefs, are still rewritten on the same rename (unaffected)", () => {
@@ -55,7 +56,7 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 		});
 
 		vm.placeUnit(view.id, { kind: "folder", path: "Projects/Sub" }, owner.id);
-		const insideChild = vm.getNode(view.id, owner.id)!.children[0];
+		const insideChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		insideChild.folderSourceManaged = true;
 		insideChild.folderSourceOwnerId = owner.id;
 
@@ -63,8 +64,8 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 
 		expect(vm.getNode(view.id, insideChild.id)!.ref).toEqual({ kind: "folder", path: "Archive/Sub" });
 		const afterOwner = vm.getNode(view.id, owner.id)!;
-		expect(afterOwner.folderSource!.path).toBe("Archive");
-		expect(afterOwner.folderSource!.removedRefs).toEqual(["folder:Archive/Removed"]);
+		expect(sourceFieldsOf(afterOwner).folderSource!.path).toBe("Archive");
+		expect(sourceFieldsOf(afterOwner).folderSource!.removedRefs).toEqual(["folder:Archive/Removed"]);
 	});
 
 	it("R9(b): isPlaced/isPlacedAnywhere/getPlacements never count an Outside-managed child as placing a same-named real vault unit", () => {
@@ -77,7 +78,7 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 		vm.setFolderSource(view.id, owner.id, { location: "outside", path: "", showFiles: true, showFolders: true });
 
 		vm.placeUnit(view.id, { kind: "file", path: "notes.md" }, owner.id);
-		const outsideChild = vm.getNode(view.id, owner.id)!.children[0];
+		const outsideChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		outsideChild.folderSourceManaged = true;
 		outsideChild.folderSourceOwnerId = owner.id;
 
@@ -109,7 +110,7 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 		vm.setFolderSource(view.id, owner.id, { location: "outside", path: "", showFiles: true, showFolders: true });
 
 		vm.placeUnit(view.id, { kind: "file", path: "notes.md" }, owner.id);
-		const outsideChild = vm.getNode(view.id, owner.id)!.children[0];
+		const outsideChild = childrenOf(vm.getNode(view.id, owner.id)!)[0];
 		outsideChild.folderSourceManaged = true;
 		outsideChild.folderSourceOwnerId = owner.id;
 
@@ -117,7 +118,7 @@ describe("R9 — Outside-Vault child refs never collide with same-named vault-ro
 
 		const bucketRoot = vm.getViews()[0].root;
 		expect(bucketRoot).toHaveLength(2);
-		expect(vm.getNode(view.id, owner.id)!.children).toHaveLength(1);
-		expect(vm.getNode(view.id, owner.id)!.children[0].id).toBe(outsideChild.id);
+		expect(childrenOf(vm.getNode(view.id, owner.id)!)).toHaveLength(1);
+		expect(childrenOf(vm.getNode(view.id, owner.id)!)[0].id).toBe(outsideChild.id);
 	});
 });

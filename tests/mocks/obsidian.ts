@@ -556,8 +556,97 @@ export function prepareFuzzySearch(_query: string): (text: string) => { score: n
 }
 export function renderResults(_el: HTMLElement, _text: string, _match: unknown): void {}
 export class WorkspaceLeaf {}
-export class TextComponent {}
-export class ToggleComponent {}
+/** PR-10: the form components a `Setting` row builds, backed by real jsdom inputs so a test can type, pick and click
+ * as a user does. Each keeps `onChange` as the one listener, like Obsidian's. */
+export class TextComponent {
+	inputEl: HTMLInputElement | HTMLTextAreaElement;
+	constructor(containerEl: HTMLElement, tag: "input" | "textarea" = "input") {
+		this.inputEl = containerEl.createEl(tag);
+	}
+	setValue(value: string): this {
+		this.inputEl.value = value;
+		return this;
+	}
+	getValue(): string {
+		return this.inputEl.value;
+	}
+	setPlaceholder(text: string): this {
+		this.inputEl.placeholder = text;
+		return this;
+	}
+	setDisabled(disabled: boolean): this {
+		this.inputEl.disabled = disabled;
+		return this;
+	}
+	onChange(cb: (value: string) => void): this {
+		this.inputEl.addEventListener("input", () => cb(this.inputEl.value));
+		return this;
+	}
+}
+export class TextAreaComponent extends TextComponent {
+	constructor(containerEl: HTMLElement) {
+		super(containerEl, "textarea");
+	}
+}
+export class ToggleComponent {
+	inputEl: HTMLInputElement;
+	constructor(containerEl: HTMLElement) {
+		this.inputEl = containerEl.createEl("input");
+		this.inputEl.type = "checkbox";
+	}
+	setValue(value: boolean): this {
+		this.inputEl.checked = value;
+		return this;
+	}
+	setDisabled(disabled: boolean): this {
+		this.inputEl.disabled = disabled;
+		return this;
+	}
+	onChange(cb: (value: boolean) => void): this {
+		this.inputEl.addEventListener("change", () => cb(this.inputEl.checked));
+		return this;
+	}
+}
+export class DropdownComponent {
+	selectEl: HTMLSelectElement;
+	constructor(containerEl: HTMLElement) {
+		this.selectEl = containerEl.createEl("select");
+	}
+	addOption(value: string, label: string): this {
+		const option = this.selectEl.createEl("option", { text: label });
+		option.value = value;
+		return this;
+	}
+	setValue(value: string): this {
+		this.selectEl.value = value;
+		return this;
+	}
+	setDisabled(disabled: boolean): this {
+		this.selectEl.disabled = disabled;
+		return this;
+	}
+	onChange(cb: (value: string) => void): this {
+		this.selectEl.addEventListener("change", () => cb(this.selectEl.value));
+		return this;
+	}
+}
+export class ExtraButtonComponent {
+	extraSettingsEl: HTMLElement;
+	constructor(containerEl: HTMLElement) {
+		this.extraSettingsEl = containerEl.createDiv({ cls: "clickable-icon" });
+	}
+	setIcon(_icon: string): this {
+		return this;
+	}
+	setTooltip(tip: string): this {
+		this.extraSettingsEl.setAttribute("aria-label", tip);
+		return this;
+	}
+	onClick(cb: () => void): this {
+		this.extraSettingsEl.addEventListener("click", () => cb());
+		return this;
+	}
+}
 /** PR-12: just enough of Obsidian's `ButtonComponent` for a dialog's buttons to render and be clicked. */
 export class ButtonComponent {
 	buttonEl: HTMLButtonElement;
@@ -572,6 +661,17 @@ export class ButtonComponent {
 		this.buttonEl.addClass("mod-warning");
 		return this;
 	}
+	setCta(): this {
+		this.buttonEl.addClass("mod-cta");
+		return this;
+	}
+	setIcon(_icon: string): this {
+		return this;
+	}
+	setTooltip(tip: string): this {
+		this.buttonEl.setAttribute("aria-label", tip);
+		return this;
+	}
 	setDisabled(disabled: boolean): this {
 		this.buttonEl.toggleAttribute("disabled", disabled);
 		return this;
@@ -583,9 +683,51 @@ export class ButtonComponent {
 }
 
 export class Setting {
-	constructor(public containerEl: HTMLElement) {}
+	settingEl: HTMLElement;
+	nameEl: HTMLElement;
+	descEl: HTMLElement;
+	controlEl: HTMLElement;
+	constructor(public containerEl: HTMLElement) {
+		this.settingEl = containerEl.createDiv({ cls: "setting-item" });
+		const info = this.settingEl.createDiv({ cls: "setting-item-info" });
+		this.nameEl = info.createDiv({ cls: "setting-item-name" });
+		this.descEl = info.createDiv({ cls: "setting-item-description" });
+		this.controlEl = this.settingEl.createDiv({ cls: "setting-item-control" });
+	}
+	setName(name: string): this {
+		this.nameEl.setText(name);
+		return this;
+	}
+	setDesc(desc: string): this {
+		this.descEl.setText(desc);
+		return this;
+	}
+	setHeading(): this {
+		this.settingEl.addClass("setting-item-heading");
+		return this;
+	}
 	addButton(cb: (button: ButtonComponent) => void): this {
-		cb(new ButtonComponent(this.containerEl));
+		cb(new ButtonComponent(this.controlEl));
+		return this;
+	}
+	addText(cb: (text: TextComponent) => void): this {
+		cb(new TextComponent(this.controlEl));
+		return this;
+	}
+	addTextArea(cb: (text: TextAreaComponent) => void): this {
+		cb(new TextAreaComponent(this.controlEl));
+		return this;
+	}
+	addToggle(cb: (toggle: ToggleComponent) => void): this {
+		cb(new ToggleComponent(this.controlEl));
+		return this;
+	}
+	addDropdown(cb: (dropdown: DropdownComponent) => void): this {
+		cb(new DropdownComponent(this.controlEl));
+		return this;
+	}
+	addExtraButton(cb: (button: ExtraButtonComponent) => void): this {
+		cb(new ExtraButtonComponent(this.controlEl));
 		return this;
 	}
 }

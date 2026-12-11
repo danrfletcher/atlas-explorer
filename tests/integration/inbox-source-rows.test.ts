@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { App, Menu, Notice, Platform } from "obsidian";
 import { AddFileSuggestModal, AtlasExplorerView } from "../../src/explorer-view";
+import { HIERARCHIES_VERSION } from "../../src/hierarchies";
 import AtlasPlugin from "../../src/main";
 import { startFakeTephra } from "../fixtures/fake-tephra-server.mjs";
 import { makeSourcesRig, sectionEl, sectionRows, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
@@ -393,6 +394,7 @@ async function wirePlugin(options: { expanded: string[]; promoted?: string[]; ke
 		loadData: async () => ({
 			settings: { tephraEnabled: true, tephraUrl: `http://127.0.0.1:${fake.port}/rpc`, replaceNativeExplorerOnStartup: false },
 			expandedInboxSources: options.expanded,
+			hierarchiesVersion: HIERARCHIES_VERSION, // an install already upgraded to hierarchies: the one-time upgrade (and its backup) is not under test here
 		}),
 		saveData: async (data: Record<string, unknown>) => void saved.push(data),
 	});

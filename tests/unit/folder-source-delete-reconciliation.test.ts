@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig, PLACEHOLDER_ROW_KIND, ViewNode } from "../../src/types";
 
+import { childrenOf, sourceFieldsOf, ensureSourceFields } from "../../src/hierarchies";
 /** A MockApp-backed fixture (unlike `setup()` below, which uses `{} as App` since it never calls
  * anything that touches the vault) — needed by the R1/R2 tests here because they call
  * `refreshFolderSource`, which does read `app.vault` to rebuild real children. */
@@ -72,9 +73,9 @@ describe("ViewsManager.onVaultDelete — PR-6 mode-reconciliation rule (G12/G13/
 		const owner = vm.getNode("v1", ownerId)!;
 		// The real ViewNode is always removed from the tree — all three modes reconcile the *row*,
 		// never leave the stale real unit sitting there.
-		expect(owner.children.some((n) => n.id === childId)).toBe(false);
+		expect(childrenOf(owner).some((n) => n.id === childId)).toBe(false);
 
-		const entries = Object.values(owner.apiItemState ?? {});
+		const entries = Object.values(sourceFieldsOf(owner).apiItemState ?? {});
 		if (!expectRow) {
 			expect(entries).toHaveLength(0); // G14: overwrite leaves no placeholder at all.
 			return;
@@ -99,7 +100,7 @@ describe("ViewsManager.onVaultDelete — PR-6 mode-reconciliation rule (G12/G13/
 		vm.onVaultDelete("Projects/a.md");
 
 		const owner = vm.getNode("v1", ownerId)!;
-		const entry = Object.values(owner.apiItemState ?? {})[0];
+		const entry = Object.values(sourceFieldsOf(owner).apiItemState ?? {})[0];
 		// R3 fix: the title is the basename without extension ("a"), matching what the row displayed
 		// while "Projects/a.md" still existed — not the raw path segment ("a.md").
 		expect(entry).toEqual({
@@ -122,7 +123,7 @@ describe("ViewsManager.onVaultDelete — PR-6 mode-reconciliation rule (G12/G13/
 		vm.onVaultDelete("Projects/a.md");
 
 		const owner = vm.getNode("v1", ownerId)!;
-		const entry = Object.values(owner.apiItemState ?? {})[0];
+		const entry = Object.values(sourceFieldsOf(owner).apiItemState ?? {})[0];
 		expect(entry.label).toBe("a"); // R3 fix: was "a.md".
 		expect(entry.explicitStatusId).toBe("in-progress");
 		expect(entry.noteRef).toBeUndefined();
@@ -135,7 +136,7 @@ describe("ViewsManager.onVaultDelete — PR-6 mode-reconciliation rule (G12/G13/
 
 		vm.onVaultDelete("Projects/a.md");
 
-		expect(vm.getNode("v1", ownerId)!.apiItemState ?? {}).toEqual({});
+		expect(sourceFieldsOf(vm.getNode("v1", ownerId)).apiItemState ?? {}).toEqual({});
 		expect(persist).toHaveBeenCalledTimes(1);
 	});
 
@@ -161,7 +162,7 @@ describe("ViewsManager.onVaultDelete — PR-6 mode-reconciliation rule (G12/G13/
 
 		vm.onVaultDelete("Projects/a.md");
 
-		const entry = Object.values(vm.getNode("v1", "owner")!.apiItemState ?? {})[0];
+		const entry = Object.values(sourceFieldsOf(vm.getNode("v1", "owner")).apiItemState ?? {})[0];
 		expect(entry.notFound).toBe(true);
 	});
 });
@@ -172,15 +173,15 @@ describe("R1 fix: a sweep never drops noteRef/secondary a demoted row has since 
 
 		vm.onVaultDelete("Projects/a.md");
 		const owner = vm.getNode(viewId, ownerId)!;
-		const entryId = Object.keys(owner.apiItemState ?? {})[0];
+		const entryId = Object.keys(sourceFieldsOf(owner).apiItemState ?? {})[0];
 		// Simulate "Add note"/manual attachment happening after the delete-time demotion — exactly
 		// what the old sweep (which only ever reconstructed 4 fields) silently discarded.
-		owner.apiItemState![entryId].noteRef = { kind: "file", path: "Elsewhere.md" };
-		owner.apiItemState![entryId].secondary = "extra detail";
+		sourceFieldsOf(owner).apiItemState![entryId].noteRef = { kind: "file", path: "Elsewhere.md" };
+		sourceFieldsOf(owner).apiItemState![entryId].secondary = "extra detail";
 
 		vm.refreshFolderSource(viewId, ownerId);
 
-		const after = vm.getNode(viewId, ownerId)!.apiItemState![entryId];
+		const after = sourceFieldsOf(vm.getNode(viewId, ownerId)).apiItemState![entryId];
 		expect(after.noteRef).toEqual({ kind: "file", path: "Elsewhere.md" });
 		expect(after.secondary).toBe("extra detail");
 	});
@@ -190,13 +191,13 @@ describe("R1 fix: a sweep never drops noteRef/secondary a demoted row has since 
 
 		vm.onVaultDelete("Projects/a.md");
 		const owner = vm.getNode(viewId, ownerId)!;
-		const entryId = Object.keys(owner.apiItemState ?? {})[0];
-		expect(owner.apiItemState![entryId].noteRef).toBeUndefined(); // cleared by G27's sweep, same call.
-		owner.apiItemState![entryId].noteRef = { kind: "file", path: "Reattached.md" };
+		const entryId = Object.keys(sourceFieldsOf(owner).apiItemState ?? {})[0];
+		expect(sourceFieldsOf(owner).apiItemState![entryId].noteRef).toBeUndefined(); // cleared by G27's sweep, same call.
+		sourceFieldsOf(owner).apiItemState![entryId].noteRef = { kind: "file", path: "Reattached.md" };
 
 		vm.refreshFolderSource(viewId, ownerId);
 
-		expect(vm.getNode(viewId, ownerId)!.apiItemState![entryId].noteRef).toEqual({ kind: "file", path: "Reattached.md" });
+		expect(sourceFieldsOf(vm.getNode(viewId, ownerId)).apiItemState![entryId].noteRef).toEqual({ kind: "file", path: "Reattached.md" });
 	});
 });
 
@@ -207,17 +208,17 @@ describe("R2 fix: the sweep only ever touches entries it itself demoted, never a
 		// Simulate the exact R2 repro: this node still carries a genuine, unmarked API-sourced row
 		// (e.g. left over from when it was an apiSource before being switched to a folderSource) —
 		// `setApiSource`/`setFolderSource` each leave the other's state alone by design.
-		owner.apiItemState = {
-			...owner.apiItemState,
+		ensureSourceFields(owner, "api").apiItemState = {
+			...sourceFieldsOf(owner).apiItemState,
 			"api-leftover": { id: "api-leftover", label: "Leftover API row", kind: PLACEHOLDER_ROW_KIND, lastSeenAt: "2025-01-01T00:00:00.000Z" },
 		};
-		owner.apiItemOrder = [...(owner.apiItemOrder ?? []), "api-leftover"];
+		ensureSourceFields(owner, "api").apiItemOrder = [...(sourceFieldsOf(owner).apiItemOrder ?? []), "api-leftover"];
 
 		vm.onVaultDelete("Projects/a.md");
 		vm.refreshFolderSource(viewId, ownerId); // triggers sweepFolderSourceDeletedPlaceholders
 
 		const after = vm.getNode(viewId, ownerId)!;
-		expect(after.apiItemState!["api-leftover"]).toEqual({
+		expect(sourceFieldsOf(after).apiItemState!["api-leftover"]).toEqual({
 			id: "api-leftover",
 			label: "Leftover API row",
 			kind: PLACEHOLDER_ROW_KIND,

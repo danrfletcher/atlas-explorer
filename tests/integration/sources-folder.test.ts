@@ -22,6 +22,8 @@ import { UnitIndex } from "../../src/unit-index";
 import { ViewsManager } from "../../src/views";
 import type { UnitRef } from "../../src/types";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 /**
  * PR-3 integration: real symlinks in a temp dir, the real `SourcesFolder`, `TephraConnection`,
  * `TephraController` and `SourceDeleteClassifier`, a fake Tephra that answers `source.list` and pushes
@@ -729,9 +731,9 @@ describe("R3-4: deletes that Atlas or a missing source caused, through the real 
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "Holder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": { id: "1", label: "Workout Plan", kind: "placeholder", noteRef: { kind: "file", path } } as never };
-		node.apiItemOrder = ["1"];
-		return { view, node, noteRef: () => vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef };
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "Workout Plan", kind: "placeholder", noteRef: { kind: "file", path } } as never };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
+		return { view, node, noteRef: () => sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef };
 	}
 
 	it("toggle off: the unlinks' deletes are expected, so views keep their refs and a same-named vault file is not a move", async () => {

@@ -428,3 +428,37 @@ describe("PR-1.F1 — closing without Save leaves stored rules untouched (G2)", 
 		expect(stored).toEqual(snapshot);
 	});
 });
+
+/** PR-12 (F6): the vault root is never a Folder source's path, in Edit as in +. The Data source modal disables Save for it
+ * and says why; the path itself stays as typed. */
+describe("PR-12 F6 — the vault root is refused as an Inside-Vault Folder path", () => {
+	const shown = (modal: unknown): string => (modal as any).folderPathMessageEl.children.map((c: any) => c.textContent).join("");
+
+	it.each(["/", "//", ".", "./"])("Edit with the path %j: Save is disabled, never saves, and the message names the vault root", (path) => {
+		const onSave = vi.fn();
+		const modal = openModal(folderSource({ path }), onSave);
+		expect((modal as any).saveButton.disabled).toBe(true);
+		save(modal);
+		expect(onSave).not.toHaveBeenCalled();
+		expect(shown(modal)).toMatch(/vault root/i);
+	});
+
+	it("a blank path keeps Save disabled", () => {
+		const modal = openModal(folderSource({ path: "   " }));
+		expect((modal as any).saveButton.disabled).toBe(true);
+	});
+
+	it("a real folder path saves and shows no message", () => {
+		const onSave = vi.fn();
+		const modal = openModal(folderSource({ path: "Jobs" }), onSave);
+		expect((modal as any).saveButton.disabled).toBe(false);
+		expect(shown(modal)).toBe("");
+		save(modal);
+		expect(savedSource(onSave).path).toBe("Jobs");
+	});
+
+	it("an Outside-Vault source is not held to the rule: the vault root only matters inside the vault", () => {
+		const modal = openModal(folderSource({ location: "outside", path: "" }), vi.fn(), "/Volumes/Archive/Reps");
+		expect((modal as any).saveButton.disabled).toBe(false);
+	});
+});

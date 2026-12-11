@@ -855,24 +855,40 @@ input.atlas-yaml-key-invalid[type="text"]:not(:disabled) {
 	border-radius: 0;
 }
 
-/* PR-2 (G2): Module Contents — the per-item eye button, the dimmed look of a hidden item, the empty
- * notice, and the fade a dragged-out item puts the whole modal under. */
-.atlas-module-item-hide {
-	margin-left: auto;
-	display: flex;
-	flex-shrink: 0;
-	cursor: pointer;
-	color: var(--text-faint);
-}
-
-.atlas-module-item-hide:hover,
-.atlas-module-item-hide.is-hidden-item {
-	color: var(--text-normal);
-}
-
+/* PR-2 (G2): Module Contents — the dimmed look of a hidden item (shown only while Show hidden is on), the
+ * empty notice, and the fade a dragged-out item puts the whole modal under. */
 .atlas-module-item-hidden,
 .atlas-module-hidden-branch .atlas-row-internal {
 	opacity: 0.45;
+}
+
+/* PR-6 (G21): a hidden Disk row, shown only while the module's Show hidden is on. Same dimming as a hidden row in
+ * Module contents; a modifier class, so the shared `.atlas-row-text` rule is untouched. */
+.atlas-row-disk-hidden {
+	opacity: 0.45;
+}
+
+/* PR-8 (G17): the "N more. Show 500 more" row that closes a capped Disk folder. A modifier class on the row and one on
+ * its text; the shared `.atlas-row-text` rule is untouched. It has no chevron or icon slot, so its text is pushed past
+ * the two (14px chevron + 18px icon + two 6px gaps) to line up with the text of the rows above it. */
+.atlas-row-disk-more {
+	color: var(--text-muted);
+}
+
+.atlas-row-disk-more .atlas-disk-more-text {
+	margin-left: 44px;
+}
+
+/* PR-4 (G21): the Show hidden / Hide hidden control at the top of Module Contents. It stays in view while
+ * the tree scrolls under it. */
+.atlas-module-show-hidden-bar {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	justify-content: flex-end;
+	padding: 0 0 6px;
+	background: var(--background-primary);
 }
 
 .atlas-module-hidden-notice {
@@ -1133,6 +1149,33 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 
 .atlas-name-message.atlas-hidden {
 	visibility: hidden;
+}
+
+/* The hierarchy modal (PR-10): the refusal line under its name field; the line stays reserved so the modal doesn't jump. */
+.atlas-hierarchy-modal-message {
+	margin: 0 0 8px;
+	color: var(--color-red);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	min-height: 1.4em;
+	overflow-wrap: anywhere;
+}
+
+.atlas-hierarchy-modal-message.atlas-hidden {
+	visibility: hidden;
+}
+
+/* The Data source modal's Folder path (PR-12, F6): why a path naming the vault root can't be saved. Empty = no room. */
+.atlas-folder-path-message {
+	margin: 4px 0 8px;
+	color: var(--color-red);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.atlas-folder-path-message:empty {
+	display: none;
 }
 
 .atlas-name-buttons {
@@ -1461,4 +1504,114 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 
 .atlas-remote-cache-error.atlas-hidden {
 	display: none;
+}
+
+/* Hierarchy popup (PR-2 of "Hierarchies per item"): an Atlas-owned popup hung under an item's chevron. */
+.atlas-hierarchy-popup {
+	z-index: var(--layer-menu);
+	min-width: 180px;
+	max-width: 320px;
+	padding: 4px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	font-size: var(--font-ui-small);
+}
+
+.atlas-hierarchy-entry,
+.atlas-hierarchy-add {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.atlas-hierarchy-entry:hover,
+.atlas-hierarchy-add:hover {
+	background: var(--background-modifier-hover);
+}
+
+.atlas-hierarchy-check {
+	display: flex;
+	width: 14px;
+	flex-shrink: 0;
+	color: var(--text-accent);
+}
+
+.atlas-hierarchy-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.atlas-hierarchy-lock {
+	display: flex;
+	color: var(--text-faint);
+}
+
+.atlas-hierarchy-add {
+	margin-top: 2px;
+	border-top: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+}
+
+.atlas-hierarchy-add-icon {
+	width: 14px;
+	text-align: center;
+}
+
+input.atlas-hierarchy-rename[type="text"]:not(:disabled) {
+	flex: 1;
+	min-width: 0;
+	height: 22px;
+}
+
+input.atlas-hierarchy-rename.atlas-name-invalid[type="text"]:not(:disabled) {
+	border-color: var(--color-red);
+}
+
+.atlas-hierarchy-rename-message {
+	padding: 0 8px 4px;
+	color: var(--color-red);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.atlas-hierarchy-rename-message.atlas-hidden {
+	display: none;
+}
+
+/* The chevron a row with no hierarchy draws while the pointer is over it. The slot itself is always there. */
+.atlas-chevron.atlas-chevron-hover {
+	color: var(--text-muted);
+}
+
+/* G16: a chevron slot that opens the hierarchy popup on a touch hold. iOS shows no callout or text-selection loupe during
+ * the hold, and the slot keeps a hit area while it is empty (a row with no hierarchy draws nothing in it). The size
+ * floor matches the row's icon (18px) so the slot is a target the height of the row's text. Scoped to this modifier. */
+.atlas-chevron-hold {
+	-webkit-touch-callout: none;
+	-webkit-user-select: none;
+	user-select: none;
+	touch-action: manipulation;
+	min-width: 14px;
+	min-height: 18px;
+}
+
+/* The type dropdown the new-hierarchy dialog adds under the name. */
+.atlas-name-type-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+.atlas-name-type-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
 }

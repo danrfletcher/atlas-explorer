@@ -4,6 +4,7 @@ import { planApiRefresh } from "./api-refresh-plan";
 import { MergeResult, applyMergeResult, splitFolderSourceDeleted } from "./api-merge";
 import { httpGetJson, HTTP_TIMEOUT_MS, RequestFn, ScheduleTimeout } from "./api-http";
 import { ApiCache, ApiHeader, ApiItemState, ApiSourceConfig, ViewNode } from "./types";
+import { sourceFieldsOf } from "./hierarchies";
 import { cacheSnapshot } from "./api-cache-snapshot";
 
 /** The outcome of a confirm-delete prompt (G6b(ii)): "confirmed"/"cancelled" are both an *answer* —
@@ -100,8 +101,8 @@ function emptyCache(prev: ApiCache | undefined, fetchedAt: number, error: string
  * by the API refresh that just ran. */
 function applyApiMergeResult(node: ViewNode, result: MergeResult, deletedState: Record<string, ApiItemState>, deletedOrder: string[]): void {
 	const merged = applyMergeResult(result, deletedState, deletedOrder);
-	node.apiItemState = merged.itemState;
-	node.apiItemOrder = merged.order;
+	sourceFieldsOf(node).apiItemState = merged.itemState;
+	sourceFieldsOf(node).apiItemOrder = merged.order;
 }
 
 /**
@@ -149,29 +150,29 @@ export class ApiSourceController {
 	private async doRefresh(node: ViewNode, source: ApiSourceConfig, headers: ApiHeader[], persist: (changed: boolean) => void, deps: RefreshDeps): Promise<void> {
 		const now = deps.now ?? (() => Date.now());
 		const trigger = deps.trigger ?? "manual";
-		// R5/R8: `node` is a live reference into the view tree, so another call (Remove data source, a
-		// later save, Delete folder) can mutate `node.apiSource` out from under this refresh while it's
+		// R5/R8: `node` is a live reference into the view tree, so another call (deleting its hierarchy, a
+		// later save, Delete folder) can mutate `sourceFieldsOf(node).apiSource` out from under this refresh while it's
 		// awaiting the fetch or a confirm-delete answer. Re-checked after every await below — a refresh
 		// that started against a source no longer in place must never write its cache/rows/itemState
-		// back onto the node, or "Remove data source" (G4: rows survive as static, source+cache dropped)
+		// back onto the node, or deleting its hierarchy (PR-11: the rows go with it and the source is cleared)
 		// could be silently undone by a refresh that was already in flight when it ran.
 		//
 		// R8: a *different reference* is not necessarily a *changed* source. Saving the Data source
 		// modal without changing anything still calls `setApiSource` with a brand-new object
-		// (src/views.ts), so `node.apiSource` becomes a different reference even though nothing
+		// (src/views.ts), so `sourceFieldsOf(node).apiSource` becomes a different reference even though nothing
 		// changed. `ApiSourceController.refresh` already merges that unchanged-config Save into this
 		// same in-flight promise (matching `sourceKey`, which also covers headers, for the purpose of
 		// deduping requests) rather than starting a second request — so if this bail were purely
 		// identity-based, the one run everybody is waiting on would quietly no-op, dropping the fetch
 		// result or a just-confirmed delete with nothing to replace it. Only fall back to a content
-		// comparison (never involving headers — `node.apiSource` doesn't hold them) once the reference
+		// comparison (never involving headers — `sourceFieldsOf(node).apiSource` doesn't hold them) once the reference
 		// has actually moved; one side becoming/staying `undefined` while the other isn't is always a
 		// real change (the source was added or removed).
-		const startingApiSource = node.apiSource;
+		const startingApiSource = sourceFieldsOf(node).apiSource;
 		const sourceChanged = (): boolean => {
-			if (node.apiSource === startingApiSource) return false;
-			if (node.apiSource === undefined || startingApiSource === undefined) return true;
-			return JSON.stringify(node.apiSource) !== JSON.stringify(startingApiSource);
+			if (sourceFieldsOf(node).apiSource === startingApiSource) return false;
+			if (sourceFieldsOf(node).apiSource === undefined || startingApiSource === undefined) return true;
+			return JSON.stringify(sourceFieldsOf(node).apiSource) !== JSON.stringify(startingApiSource);
 		};
 		// PR-2 (S3): same rule the CSV and Markdown-table controllers use. `fetchedAt`/`lastSuccessAt` stamp
 		// every refresh and are left out of the comparison (see `cacheSnapshot`), so a refresh that
@@ -191,7 +192,7 @@ export class ApiSourceController {
 			if (sourceChanged()) return;
 
 			if (!result.ok) {
-				node.apiCache = emptyCache(node.apiCache, now(), result.error.message);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), result.error.message);
 				persistIfChanged();
 				return;
 			}
@@ -205,7 +206,7 @@ export class ApiSourceController {
 			if (sourceChanged()) return;
 
 			if (isMapError(mapped)) {
-				node.apiCache = emptyCache(node.apiCache, now(), mapped.error);
+				sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), mapped.error);
 				persistIfChanged();
 				return;
 			}
@@ -213,7 +214,7 @@ export class ApiSourceController {
 			const fetchedAt = now();
 			// PR-6 (R7 fix): a Folder-source-deleted placeholder on this same node is set aside before
 			// the plan is computed and folded back in untouched below, whatever this refresh's mode is.
-			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(node.apiItemState, node.apiItemOrder);
+			const { apiState, apiOrder, deletedState, deletedOrder } = splitFolderSourceDeleted(sourceFieldsOf(node).apiItemState, sourceFieldsOf(node).apiItemOrder);
 			const plan = planApiRefresh({
 				prevState: apiState,
 				prevOrder: apiOrder,
@@ -227,7 +228,7 @@ export class ApiSourceController {
 			});
 
 			const applyCacheSuccess = () => {
-				node.apiCache = {
+				sourceFieldsOf(node).apiCache = {
 					fetchedAt,
 					ok: true,
 					error: null,
@@ -240,14 +241,14 @@ export class ApiSourceController {
 
 			if (!plan.needsConfirmation) {
 				applyApiMergeResult(node, plan.result, deletedState, deletedOrder);
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
 			}
 
 			// G6b(ii): this refresh would delete `plan.deletedCount` row(s) and the guard is on.
-			if (trigger === "automatic" && node.apiAwaitingConfirmation) {
+			if (trigger === "automatic" && sourceFieldsOf(node).apiAwaitingConfirmation) {
 				// Already asked once for this Folder and got no answer — G6b: ask at most once per
 				// Folder until answered or dismissed. Leave everything exactly as it is; only a manual
 				// "Refresh now" (which always asks again) or an actual answer changes this.
@@ -260,7 +261,7 @@ export class ApiSourceController {
 
 			if (answer === "confirmed") {
 				applyApiMergeResult(node, plan.result, deletedState, deletedOrder);
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
@@ -269,7 +270,7 @@ export class ApiSourceController {
 			if (answer === "cancelled" || trigger === "manual") {
 				// Explicit Cancel, or a manual refresh's dismiss (edge case: counts as Cancel on manual)
 				// — keep every row and all itemState exactly as it was; the fetch itself still succeeded.
-				node.apiAwaitingConfirmation = false;
+				sourceFieldsOf(node).apiAwaitingConfirmation = false;
 				applyCacheSuccess();
 				persistIfChanged();
 				return;
@@ -277,7 +278,7 @@ export class ApiSourceController {
 
 			// Dismissed on an automatic trigger: unanswered — keep rows untouched, go amber, and leave
 			// the cache alone (nothing from this refresh was actually applied).
-			node.apiAwaitingConfirmation = true;
+			sourceFieldsOf(node).apiAwaitingConfirmation = true;
 			persistIfChanged();
 		} catch (err) {
 			// R17/E9: `ViewsManager` sanitizes `apiSource`/`apiItemOrder`/`apiItemState` on load, but this
@@ -287,7 +288,7 @@ export class ApiSourceController {
 			// red, per the caller's `void` refresh call turning it into an unhandled rejection instead of
 			// a shown error), and — since `refresh()`'s R15 follow-up chains onto this promise with
 			// `.then` — would silently drop any queued follow-up refresh for a newer config too.
-			node.apiCache = emptyCache(node.apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
+			sourceFieldsOf(node).apiCache = emptyCache(sourceFieldsOf(node).apiCache, now(), err instanceof Error ? err.message : "Unexpected error");
 			persistIfChanged();
 		}
 	}

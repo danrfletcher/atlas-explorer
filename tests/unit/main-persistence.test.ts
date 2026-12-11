@@ -225,10 +225,10 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 
 		// No top-level key beyond what PR-2 already established (dismissedByView/dismissedGlobal/
 		// addedItems, defaulted here since the fixture predates them) and atlas-17 PR-2's
-		// hiddenModuleItems — PR-1.F2 adds none of its own.
+		// hiddenModuleItems — PR-1.F2 adds none of its own. Hierarchies per item PR-1 adds hierarchiesVersion.
 		const topLevelKeys = Object.keys(persisted).sort();
 		expect(topLevelKeys).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
 		);
 	});
 
@@ -277,7 +277,7 @@ describe("highlightOpenNote persistence (PR-1.F2, F3)", () => {
 			expect(JSON.stringify(persisted[key]), key).toBe(JSON.stringify(fixture[key] ?? (key === "activeViewId" ? "" : [])));
 		}
 		expect(Object.keys(persisted).sort()).toEqual(
-			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems"].sort()
+			["settings", "manualPromotions", "views", "activeViewId", "expandedModuleFolders", "expandedInboxSources", "statusSets", "colorPalette", "dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems", "hierarchiesVersion", "showHiddenModuleItems"].sort()
 		);
 	});
 });
@@ -349,12 +349,96 @@ describe("render log vs data.json", () => {
 				"expandedModuleFolders",
 				"expandedInboxSources",
 				"hiddenModuleItems",
+				// Hierarchies per item PR-1: the marker that stored views are in the hierarchies shape.
+				"hierarchiesVersion",
 				"manualPromotions",
 				"settings",
+				// Hierarchies per item PR-4: the Show hidden choice (view id -> module path -> true).
+				"showHiddenModuleItems",
 				"statusSets",
 				"views",
 			].sort()
 		);
 		expect(JSON.stringify(saved[0])).not.toMatch(/render|durationMs/i);
+	});
+});
+
+describe("Show hidden choice (Hierarchies per item PR-4): showHiddenModuleItems through loadFromData and persistNow", () => {
+	const BASE = { settings: DEFAULT_SETTINGS, manualPromotions: [], views: [], activeViewId: "default", expandedModuleFolders: [], statusSets: [], colorPalette: ["#ff0000"] };
+	type Hooks = {
+		loadFromData(d: unknown): void;
+		persistNow(): Promise<void>;
+		isShowHiddenInModule(viewId: string, modulePath: string): boolean;
+		setShowHiddenInModule(viewId: string, modulePath: string, show: boolean): void;
+	};
+	/** A plugin loaded from `data`, wired the way `onload` wires it, with `persistNow` writing to `saved`. */
+	function load(data: unknown): { plugin: Hooks; saved: Record<string, unknown>[] } {
+		const plugin = makePlugin();
+		const hooks = plugin as unknown as Hooks;
+		hooks.loadFromData(data);
+		const app = new App();
+		const saved: Record<string, unknown>[] = [];
+		Object.assign(plugin, {
+			unitIndex: new UnitIndex(app, DEFAULT_SETTINGS, [], {}, [], []),
+			viewsManager: new ViewsManager(app, [], "default", () => {}),
+			statusesManager: new StatusesManager([], [], () => {}),
+			persistDebounced: vi.fn(),
+			saveData: async (d: Record<string, unknown>) => void saved.push(d),
+		});
+		return { plugin: hooks, saved };
+	}
+
+	it("round-trips: a choice set in one session is read back after persist and a fresh load", async () => {
+		const first = load(BASE);
+		first.plugin.setShowHiddenInModule("v1", "Mod", true);
+		first.plugin.setShowHiddenInModule("v2", "Mod/sub", true);
+		await first.plugin.persistNow();
+		expect(first.saved[0].showHiddenModuleItems).toEqual({ v1: { Mod: true }, v2: { "Mod/sub": true } });
+
+		const second = load(JSON.parse(JSON.stringify(first.saved[0])));
+		expect(second.plugin.isShowHiddenInModule("v1", "Mod")).toBe(true);
+		expect(second.plugin.isShowHiddenInModule("v2", "Mod/sub")).toBe(true);
+		// separate per view and per module
+		expect(second.plugin.isShowHiddenInModule("v2", "Mod")).toBe(false);
+		expect(second.plugin.isShowHiddenInModule("v1", "Mod/sub")).toBe(false);
+	});
+
+	it("switching it off removes the key, so nothing stale is saved", async () => {
+		const { plugin, saved } = load({ ...BASE, showHiddenModuleItems: { v1: { Mod: true } } });
+		plugin.setShowHiddenInModule("v1", "Mod", false);
+		await plugin.persistNow();
+		expect(saved[0].showHiddenModuleItems).toEqual({});
+	});
+
+	it("a data.json from before the key existed loads as off everywhere and persists an empty object", async () => {
+		const { plugin, saved } = load(BASE);
+		expect(plugin.isShowHiddenInModule("default", "Mod")).toBe(false);
+		await plugin.persistNow();
+		expect(saved[0].showHiddenModuleItems).toEqual({});
+	});
+
+	it.each([
+		["a string", { v1: { Mod: "true" } }],
+		["a number", { v1: { Mod: 1 } }],
+		["null", { v1: { Mod: null } }],
+		["false", { v1: { Mod: false } }],
+		["an array under the view", { v1: ["Mod"] }],
+		["a non-object value", "yes"],
+		["an array at the top", [{ Mod: true }]],
+	])("a hand-edited %s falls back to off, without throwing, and is not carried into the next save", async (_label, bad) => {
+		const { plugin, saved } = load({ ...BASE, showHiddenModuleItems: bad });
+		expect(plugin.isShowHiddenInModule("v1", "Mod")).toBe(false);
+		await plugin.persistNow();
+		expect(saved[0].showHiddenModuleItems).toEqual({});
+	});
+
+	it("a good entry beside a bad one survives; a stale view or module key is kept quietly and read as what it says", async () => {
+		const { plugin, saved } = load({ ...BASE, showHiddenModuleItems: { v1: { Mod: true, Bad: "x" }, "deleted-view": { "Gone/Module": true } } });
+		expect(plugin.isShowHiddenInModule("v1", "Mod")).toBe(true);
+		expect(plugin.isShowHiddenInModule("v1", "Bad")).toBe(false);
+		expect(() => plugin.isShowHiddenInModule("never-a-view", "Nope")).not.toThrow();
+		expect(plugin.isShowHiddenInModule("never-a-view", "Nope")).toBe(false);
+		await plugin.persistNow();
+		expect(saved[0].showHiddenModuleItems).toEqual({ v1: { Mod: true }, "deleted-view": { "Gone/Module": true } });
 	});
 });

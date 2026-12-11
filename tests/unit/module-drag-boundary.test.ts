@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AtlasExplorerView, MODULE_DRAG_OUT_CLASS } from "../../src/explorer-view";
 import { dragEvent, fileRef, folderRef, itemRow, makeModuleRig, sizeModal } from "./module-contents-fixtures";
 
+import { childrenOf } from "../../src/hierarchies";
 // atlas-17 PR-3 (G3/E4): dragging a Module Contents row across the modal boundary. Real modal, real
 // explorer drag/drop methods (`startModuleItemDrag`, `handleDrop`, `endModuleItemDrag`), real UnitIndex
 // and ViewsManager. The Inbox and view drop zones' own listeners are just `handleDrop(target)`, which is
@@ -132,7 +133,7 @@ describe("G3 boundary drop onto a view / bucket target", () => {
 		row.dispatchEvent(dragEvent("dragend", ...OUTSIDE));
 		const root = rig.views.getViews()[0].root;
 		expect(root).toHaveLength(1);
-		expect(root[0].children.map((n) => n.ref)).toEqual([fileRef("Mod/a.md")]);
+		expect(childrenOf(root[0]).map((n) => n.ref)).toEqual([fileRef("Mod/a.md")]);
 		expect(rig.index.getManualPromotions()).toEqual([fileRef("Mod/a.md")]);
 	});
 

@@ -1,0 +1,370 @@
+{
+  "settings": {
+    "poolFolder": "_pool",
+    "excludedFolders": [
+      ".obsidian",
+      "_pool",
+      "_to_delete"
+    ],
+    "interfaceNoteAcceptAltNames": false,
+    "replaceNativeExplorerOnStartup": true,
+    "blockDisplayLength": 80,
+    "defaultViewId": "default",
+    "confirmAddToModule": true,
+    "glowEnabled": false,
+    "retainIcons": false,
+    "retainIconMatchBackground": false
+  },
+  "manualPromotions": [
+    {
+      "kind": "file",
+      "path": "Foo.md"
+    },
+    {
+      "kind": "block",
+      "path": "Foo.md",
+      "subpath": "^abc"
+    }
+  ],
+  "views": [
+    {
+      "id": "default",
+      "name": "Default",
+      "inboxMode": "view",
+      "statusEnabled": true,
+      "statusSetId": "set1",
+      "root": [
+        {
+          "id": "m-api",
+          "type": "meta",
+          "label": "API with notes",
+          "children": [
+            {
+              "id": "n-api-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Notes/Hand placed.md"
+              },
+              "children": []
+            }
+          ],
+          "apiSource": {
+            "type": "api",
+            "url": "https://api.example.com/items",
+            "method": "GET",
+            "mapping": {
+              "idField": "id",
+              "labelField": "name"
+            },
+            "mode": "merge"
+          },
+          "apiCache": {
+            "fetchedAt": 1700000000000,
+            "ok": true,
+            "error": null,
+            "rows": [
+              {
+                "id": "a",
+                "label": "Alpha"
+              }
+            ],
+            "skippedCount": 0,
+            "truncated": false
+          },
+          "apiItemState": {
+            "a": {
+              "id": "a",
+              "label": "Alpha",
+              "kind": "placeholder"
+            },
+            "b": {
+              "id": "b",
+              "label": "Beta",
+              "kind": "placeholder",
+              "explicitStatusId": "s1"
+            }
+          },
+          "apiItemOrder": [
+            "a",
+            "b"
+          ],
+          "apiAwaitingConfirmation": false
+        },
+        {
+          "id": "m-csv",
+          "type": "meta",
+          "label": "CSV only",
+          "children": [],
+          "csvSource": {
+            "type": "csv",
+            "path": "Data/items.csv",
+            "mapping": {
+              "idField": "id",
+              "labelField": "name"
+            },
+            "mode": "merge"
+          },
+          "apiItemState": {
+            "c1": {
+              "id": "c1",
+              "label": "Row one",
+              "kind": "placeholder"
+            }
+          },
+          "apiItemOrder": [
+            "c1"
+          ],
+          "apiCache": {
+            "fetchedAt": 1700000000000,
+            "ok": true,
+            "error": null,
+            "rows": [
+              {
+                "id": "c1",
+                "label": "Row one"
+              }
+            ],
+            "skippedCount": 0,
+            "truncated": false
+          }
+        },
+        {
+          "id": "m-md",
+          "type": "meta",
+          "label": "Table with child",
+          "children": [
+            {
+              "id": "n-md-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Notes/Beside table.md"
+              },
+              "children": []
+            }
+          ],
+          "markdownTableSource": {
+            "type": "markdown-table",
+            "path": "Data/table.md",
+            "tableIndex": 0,
+            "mapping": {
+              "idField": "id",
+              "labelField": "name"
+            },
+            "mode": "merge"
+          },
+          "apiItemState": {
+            "r1": {
+              "id": "r1",
+              "label": "Table row",
+              "kind": "placeholder"
+            }
+          },
+          "apiItemOrder": [
+            "r1"
+          ]
+        },
+        {
+          "id": "m-fin",
+          "type": "meta",
+          "label": "Folder inside",
+          "children": [
+            {
+              "id": "f-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Projects/a.md"
+              },
+              "children": [],
+              "folderSourceManaged": true,
+              "folderSourceOwnerId": "m-fin",
+              "explicitStatusId": "s1"
+            },
+            {
+              "id": "f-2",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Projects/b.md"
+              },
+              "children": [],
+              "folderSourceManaged": true,
+              "folderSourceOwnerId": "m-fin"
+            },
+            {
+              "id": "f-hand",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Notes/Hand in folder.md"
+              },
+              "children": []
+            }
+          ],
+          "folderSource": {
+            "type": "folder",
+            "location": "inside",
+            "path": "Projects",
+            "showFiles": true,
+            "showFolders": true
+          }
+        },
+        {
+          "id": "m-fout",
+          "type": "meta",
+          "label": "Folder outside",
+          "children": [
+            {
+              "id": "o-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Elsewhere/x.md"
+              },
+              "children": [],
+              "folderSourceManaged": true,
+              "folderSourceOwnerId": "m-fout"
+            }
+          ],
+          "folderSource": {
+            "type": "folder",
+            "location": "outside",
+            "path": "",
+            "showFiles": true,
+            "showFolders": true
+          }
+        },
+        {
+          "id": "m-hold",
+          "type": "meta",
+          "label": "Hand-placed Meta",
+          "children": [
+            {
+              "id": "rel-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Projects/c.md"
+              },
+              "children": [],
+              "folderSourceManaged": true,
+              "folderSourceOwnerId": "m-fin",
+              "folderSourceHiddenAtSave": true
+            },
+            {
+              "id": "rel-2",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Projects/d.md"
+              },
+              "children": [
+                {
+                  "id": "rel-2-kid",
+                  "type": "unit",
+                  "ref": {
+                    "kind": "file",
+                    "path": "Notes/Kid.md"
+                  },
+                  "children": []
+                }
+              ],
+              "explicitStatusId": "s1",
+              "folderSourceManaged": true,
+              "folderSourceOwnerId": "m-fin"
+            },
+            {
+              "id": "m-sub",
+              "type": "meta",
+              "label": "Sub folder",
+              "children": [
+                {
+                  "id": "s-1",
+                  "type": "unit",
+                  "ref": {
+                    "kind": "file",
+                    "path": "Notes/Sub.md"
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "u-empty",
+          "type": "unit",
+          "ref": {
+            "kind": "file",
+            "path": "Modules/Empty.md"
+          },
+          "children": []
+        },
+        {
+          "id": "u-mod",
+          "type": "unit",
+          "ref": {
+            "kind": "file",
+            "path": "Modules/Full.md"
+          },
+          "children": [
+            {
+              "id": "u-mod-1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Notes/In module.md"
+              },
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "second",
+      "name": "Second",
+      "inboxMode": "view",
+      "root": [
+        {
+          "id": "u-mod-b",
+          "type": "unit",
+          "ref": {
+            "kind": "file",
+            "path": "Modules/Full.md"
+          },
+          "children": [
+            {
+              "id": "u-mod-b1",
+              "type": "unit",
+              "ref": {
+                "kind": "file",
+                "path": "Notes/Other.md"
+              },
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "u-empty-b",
+          "type": "unit",
+          "ref": {
+            "kind": "file",
+            "path": "Modules/Empty.md"
+          },
+          "children": []
+        }
+      ]
+    }
+  ],
+  "activeViewId": "default",
+  "expandedModuleFolders": [
+    "Projects/Sub"
+  ],
+  "statusSets": [],
+  "colorPalette": [
+    "#ff0000"
+  ]
+}

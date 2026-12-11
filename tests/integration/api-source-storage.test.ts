@@ -4,6 +4,8 @@ import { ViewsManager } from "../../src/views";
 import { ApiSourceConfig, View, ViewNode } from "../../src/types";
 import type { App } from "obsidian";
 
+import { sourceFieldsOf } from "../../src/hierarchies";
+import { ensureSourceFields } from "../../src/hierarchies";
 /** In-memory stand-in for Obsidian's real per-device `loadLocalStorage`/`saveLocalStorage` — good
  * enough to prove `ApiHeadersStore`'s own keying/round-trip behavior without needing the real plugin. */
 class FakeLocalStorageHost {
@@ -76,7 +78,7 @@ describe("Persisted view data — G13: headers never appear in the synced shape"
 		vm.setApiSource(view.id, folder.id, makeSource());
 
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiCache = { fetchedAt: 123, ok: true, error: null, rows: [{ id: "1", label: "One" }], skippedCount: 0, truncated: false };
+		ensureSourceFields(node, "api").apiCache = { fetchedAt: 123, ok: true, error: null, rows: [{ id: "1", label: "One" }], skippedCount: 0, truncated: false };
 
 		const persistedJson = JSON.stringify(vm.getViews());
 		expect(persistedJson).toContain("api.example.com");
@@ -110,7 +112,7 @@ describe("E7 — rename/move leave a Folder's API source untouched", () => {
 
 		const node = vm.getNode(view.id, folder.id)!;
 		expect(node.label).toBe("Renamed folder");
-		expect(node.apiSource).toEqual(makeSource());
+		expect(sourceFieldsOf(node).apiSource).toEqual(makeSource());
 	});
 
 	// R10: this only exercises `moveNode` — plain re-nesting of a meta Folder within the bucket tree.
@@ -126,7 +128,7 @@ describe("E7 — rename/move leave a Folder's API source untouched", () => {
 		vm.moveNode(view.id, folder.id, target.id, 0);
 
 		const node = vm.getNode(view.id, folder.id)!;
-		expect(node.apiSource).toEqual(makeSource());
+		expect(sourceFieldsOf(node).apiSource).toEqual(makeSource());
 	});
 });
 
@@ -140,12 +142,12 @@ describe("R12 — renaming a file/folder rewrites an API item's attached note (r
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "Old.md" } } };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "Old.md" } } };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		vm.onVaultRename("Old.md", "New.md");
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "New.md" });
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "New.md" });
 	});
 
 	it("onVaultRename rewrites a noteRef nested under a renamed containing folder (prefix match)", () => {
@@ -153,12 +155,12 @@ describe("R12 — renaming a file/folder rewrites an API item's attached note (r
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "Pool/Old.md" } } };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "One", noteRef: { kind: "file", path: "Pool/Old.md" } } };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		vm.onVaultRename("Pool", "Renamed pool");
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Renamed pool/Old.md" });
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Renamed pool/Old.md" });
 	});
 
 	it("an item with no attachment yet is untouched", () => {
@@ -166,12 +168,12 @@ describe("R12 — renaming a file/folder rewrites an API item's attached note (r
 		const view = vm.getViews()[0];
 		const folder = vm.addMetaFolder(view.id, null, "API folder")!;
 		const node = vm.getNode(view.id, folder.id)!;
-		node.apiItemState = { "1": { id: "1", label: "One" } };
-		node.apiItemOrder = ["1"];
+		ensureSourceFields(node, "api").apiItemState = { "1": { id: "1", label: "One" } };
+		ensureSourceFields(node, "api").apiItemOrder = ["1"];
 
 		vm.onVaultRename("Old.md", "New.md");
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)!).apiItemState!["1"].noteRef).toBeUndefined();
 	});
 });
 
@@ -229,14 +231,14 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiItemOrder: {} as unknown as string[],
 		});
 		const sanitized = loadedNode(node);
-		expect(Array.isArray(sanitized.apiItemOrder)).toBe(true);
-		expect(sanitized.apiItemOrder).toEqual(["1"]);
+		expect(Array.isArray(sourceFieldsOf(sanitized).apiItemOrder)).toBe(true);
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1"]);
 	});
 
 	it("apiItemOrder as a bare number is replaced with a real array", () => {
 		const node = nodeWithApiSource({ apiItemOrder: 5 as unknown as string[] });
 		const sanitized = loadedNode(node);
-		expect(Array.isArray(sanitized.apiItemOrder)).toBe(true);
+		expect(Array.isArray(sourceFieldsOf(sanitized).apiItemOrder)).toBe(true);
 	});
 
 	it("apiItemOrder entries with no matching apiItemState are dropped", () => {
@@ -245,14 +247,14 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiItemOrder: ["1", "stale-id-not-in-state"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemOrder).toEqual(["1"]);
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1"]);
 	});
 
 	it("apiItemState missing while apiSource is valid becomes an empty object, not left undefined", () => {
 		const node = nodeWithApiSource({ apiItemState: undefined, apiItemOrder: undefined });
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({});
-		expect(sanitized.apiItemOrder).toEqual([]);
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({});
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual([]);
 	});
 
 	it("an apiSource with no mapping is dropped entirely, along with its cache — but PR-3's G4 means its rows survive as static rows, not wiped", () => {
@@ -263,16 +265,16 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toBeUndefined();
-		expect(sanitized.apiCache).toBeUndefined();
-		expect(sanitized.apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
-		expect(sanitized.apiItemOrder).toEqual(["1"]);
+		expect(sourceFieldsOf(sanitized).apiSource).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiCache).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1"]);
 	});
 
 	it("an apiSource that isn't even an object is dropped, not thrown on", () => {
 		const node = nodeWithApiSource({ apiSource: "not an object" as unknown as ApiSourceConfig });
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiSource).toBeUndefined();
 	});
 
 	it("a node with no apiSource at all still has its stray apiCache cleared, but PR-3's G4 means leftover apiItemState/apiItemOrder survive as static rows", () => {
@@ -285,9 +287,9 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiItemOrder: ["1"],
 		};
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiCache).toBeUndefined();
-		expect(sanitized.apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
-		expect(sanitized.apiItemOrder).toEqual(["1"]);
+		expect(sourceFieldsOf(sanitized).apiCache).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1"]);
 	});
 
 	it("sanitizing recurses into nested meta-folder children", () => {
@@ -295,7 +297,7 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 		const parent: ViewNode = { id: "parent", type: "meta", label: "Parent", children: [child] };
 		const views: View[] = [{ id: "v1", name: "V", root: [parent], inboxMode: "view" }];
 		const vm = new ViewsManager({} as App, views, "v1", () => {});
-		expect(Array.isArray(vm.getNode("v1", "child")!.apiItemOrder)).toBe(true);
+		expect(Array.isArray(sourceFieldsOf(vm.getNode("v1", "child")!).apiItemOrder)).toBe(true);
 	});
 
 	it("a well-formed apiSource/cache/state round-trips unchanged", () => {
@@ -305,9 +307,9 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource).toEqual(makeSource());
-		expect(sanitized.apiItemOrder).toEqual(["1"]);
-		expect(sanitized.apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
+		expect(sourceFieldsOf(sanitized).apiSource).toEqual(makeSource());
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1"]);
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
 	});
 
 	it("R6: a hand-edited refreshEveryMinutes of zero is clamped to the minimum, not treated as invalid and switched off", () => {
@@ -315,8 +317,8 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiSource: { ...makeSource(), refreshEveryMinutesEnabled: true, refreshEveryMinutes: 0 },
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource!.refreshEveryMinutesEnabled).toBe(true);
-		expect(sanitized.apiSource!.refreshEveryMinutes).toBe(5);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutesEnabled).toBe(true);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutes).toBe(5);
 	});
 
 	it("R6: a hand-edited negative refreshEveryMinutes is clamped to the minimum, not treated as invalid and switched off", () => {
@@ -324,8 +326,8 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiSource: { ...makeSource(), refreshEveryMinutesEnabled: true, refreshEveryMinutes: -30 },
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource!.refreshEveryMinutesEnabled).toBe(true);
-		expect(sanitized.apiSource!.refreshEveryMinutes).toBe(5);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutesEnabled).toBe(true);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutes).toBe(5);
 	});
 
 	it("R6: a hand-edited refreshEveryMinutes above the setTimeout-overflow ceiling is clamped down, not left to overflow", () => {
@@ -333,8 +335,8 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiSource: { ...makeSource(), refreshEveryMinutesEnabled: true, refreshEveryMinutes: 999999999 },
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource!.refreshEveryMinutesEnabled).toBe(true);
-		expect(sanitized.apiSource!.refreshEveryMinutes).toBe(35791);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutesEnabled).toBe(true);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutes).toBe(35791);
 	});
 
 	it("a toggle left on with a non-numeric refreshEveryMinutes is forced off, since there's no value to clamp", () => {
@@ -342,8 +344,8 @@ describe("R17/E9 — corrupt or missing apiSource/apiCache/apiItemState/apiItemO
 			apiSource: { ...makeSource(), refreshEveryMinutesEnabled: true, refreshEveryMinutes: "not a number" as unknown as number },
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiSource!.refreshEveryMinutesEnabled).toBe(false);
-		expect(sanitized.apiSource!.refreshEveryMinutes).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutesEnabled).toBe(false);
+		expect(sourceFieldsOf(sanitized).apiSource!.refreshEveryMinutes).toBeUndefined();
 	});
 });
 
@@ -371,8 +373,8 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({});
-		expect(sanitized.apiItemOrder).toEqual([]);
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({});
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual([]);
 	});
 
 	it("an entry that isn't even an object (a bare number) is dropped", () => {
@@ -381,8 +383,8 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({});
-		expect(sanitized.apiItemOrder).toEqual([]);
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({});
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual([]);
 	});
 
 	it("a label that is not a string is dropped", () => {
@@ -391,7 +393,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({});
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({});
 	});
 
 	it("an entry's id is always retaken from the state map's own key, even if the stored id disagrees", () => {
@@ -400,7 +402,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({ "1": { id: "1", label: "One", kind: "placeholder" } });
 	});
 
 	it("a lastSeenAt that isn't a string is dropped rather than rendering 'NaN-NaN-NaN'", () => {
@@ -409,7 +411,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].lastSeenAt).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].lastSeenAt).toBeUndefined();
 	});
 
 	it("a lastSeenAt that doesn't parse as a date is dropped", () => {
@@ -418,7 +420,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].lastSeenAt).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].lastSeenAt).toBeUndefined();
 	});
 
 	it("a valid lastSeenAt survives untouched", () => {
@@ -427,7 +429,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].lastSeenAt).toBe("2026-09-25T00:00:00.000Z");
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].lastSeenAt).toBe("2026-09-25T00:00:00.000Z");
 	});
 
 	it("a secondary that isn't a string is dropped", () => {
@@ -436,7 +438,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].secondary).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].secondary).toBeUndefined();
 	});
 
 	it("a noteRef with no valid shape (missing kind/path) is dropped, not trusted by openRef later", () => {
@@ -445,7 +447,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].noteRef).toBeUndefined();
 	});
 
 	it("a noteRef that's a bare string (not a UnitRef object) is dropped", () => {
@@ -454,7 +456,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].noteRef).toBeUndefined();
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].noteRef).toBeUndefined();
 	});
 
 	it("a well-formed noteRef survives untouched", () => {
@@ -463,7 +465,7 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Notes/One.md" });
+		expect(sourceFieldsOf(sanitized).apiItemState!["1"].noteRef).toEqual({ kind: "file", path: "Notes/One.md" });
 	});
 
 	it("one corrupt entry among otherwise-valid ones is dropped without disturbing its siblings", () => {
@@ -476,11 +478,11 @@ describe("R20/E9 — corrupt individual apiItemState entries never crash on load
 			apiItemOrder: ["1", "2", "3"],
 		});
 		const sanitized = loadedNode(node);
-		expect(sanitized.apiItemState).toEqual({
+		expect(sourceFieldsOf(sanitized).apiItemState).toEqual({
 			"1": { id: "1", label: "One", kind: "placeholder" },
 			"3": { id: "3", label: "Three", kind: "placeholder" },
 		});
-		expect(sanitized.apiItemOrder).toEqual(["1", "3"]);
+		expect(sourceFieldsOf(sanitized).apiItemOrder).toEqual(["1", "3"]);
 	});
 });
 
@@ -499,10 +501,10 @@ describe("Atlas-18 (G7): the source's clickFunction through save, reload and dup
 	it("a saved function round-trips through data.json unchanged, and a duplicate keeps it", () => {
 		const { vm, view, folder } = withSource({ ...makeSource(), clickFunction: FN });
 		const reloaded = reload(vm.getViews());
-		expect(reloaded.getNode(view.id, folder.id)!.apiSource!.clickFunction).toBe(FN);
+		expect(sourceFieldsOf(reloaded.getNode(view.id, folder.id)!).apiSource!.clickFunction).toBe(FN);
 
 		const copy = reloaded.duplicateNode(view.id, folder.id)!;
-		expect(copy.apiSource!.clickFunction).toBe(FN);
+		expect(sourceFieldsOf(copy).apiSource!.clickFunction).toBe(FN);
 		expect(JSON.stringify(reloaded.getViews())).toContain("app-runner:open-");
 	});
 
@@ -514,9 +516,9 @@ describe("Atlas-18 (G7): the source's clickFunction through save, reload and dup
 	it("a non-string stored value is dropped on load; the rest of the source is kept", () => {
 		const { vm, view, folder } = withSource(makeSource());
 		const raw = JSON.parse(JSON.stringify(vm.getViews())) as View[];
-		(raw[0].root[0].apiSource as unknown as Record<string, unknown>).clickFunction = { not: "a string" };
+		(sourceFieldsOf(raw[0].root[0]).apiSource as unknown as Record<string, unknown>).clickFunction = { not: "a string" };
 		const reloaded = new ViewsManager({} as App, raw, view.id, () => {});
-		const source = reloaded.getNode(view.id, folder.id)!.apiSource!;
+		const source = sourceFieldsOf(reloaded.getNode(view.id, folder.id)!).apiSource!;
 		expect(source.clickFunction).toBeUndefined();
 		expect(source.url).toBe("https://api.example.com/items");
 	});
@@ -524,7 +526,7 @@ describe("Atlas-18 (G7): the source's clickFunction through save, reload and dup
 	it("a data.json from before this field loads as today", () => {
 		const { vm, view, folder } = withSource(makeSource());
 		const reloaded = reload(vm.getViews());
-		const source = reloaded.getNode(view.id, folder.id)!.apiSource!;
+		const source = sourceFieldsOf(reloaded.getNode(view.id, folder.id)!).apiSource!;
 		expect(source.clickFunction).toBeUndefined();
 		expect(source.url).toBe("https://api.example.com/items");
 	});

@@ -8,6 +8,7 @@ import { resolveUnit } from "../../src/unit-display";
 import { seedRoot } from "../helpers";
 import type { AddedItem, UnitRef } from "../../src/types";
 
+import { childrenOf } from "../../src/hierarchies";
 const folder = (path: string): UnitRef => ({ kind: "folder", path });
 const file = (path: string): UnitRef => ({ kind: "file", path });
 
@@ -173,11 +174,11 @@ describe("G4 — an added folder places, nests, removes and dismisses like any m
 		f.views.placeUnit(f.viewId, folder("Jobs/Acme"), null);
 		const [parent, child] = f.views.getViews()[0].root;
 		expect(f.views.moveNode(f.viewId, child.id, parent.id, 0)).toBe(true);
-		expect(f.views.getViews()[0].root[0].children[0].ref).toEqual(folder("Jobs/Acme"));
+		expect(childrenOf(f.views.getViews()[0].root[0])[0].ref).toEqual(folder("Jobs/Acme"));
 
 		f.views.unplaceNode(f.viewId, child.id);
 
-		expect(f.views.getViews()[0].root.flatMap((n) => n.children)).toEqual([]);
+		expect(f.views.getViews()[0].root.flatMap((n) => childrenOf(n))).toEqual([]);
 		expect(f.index.isAdded(folder("Jobs/Acme"))).toBe(true);
 	});
 

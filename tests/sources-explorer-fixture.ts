@@ -179,6 +179,8 @@ export async function makeSourcesRig(
 		isModuleItemHidden: vi.fn(() => false),
 		moduleHiddenBy: vi.fn(() => null),
 		setModuleItemHidden: vi.fn(),
+		isShowHiddenInModule: vi.fn(() => false),
+		setShowHiddenInModule: vi.fn(),
 		tephraConnection: connection,
 		getVaultBasePath: () => options.promote?.vaultPath ?? "",
 	};
@@ -253,8 +255,22 @@ export async function makeSourcesRig(
 	await explorer.onOpen();
 
 	const settle = async () => {
-		await tick(); // a queued render is a zero-delay timeout
-		await explorer.awaitRenderSettled();
+		// A queued render is a zero-delay `window.setTimeout`; `tick` is a zero-delay Node timeout. On a loaded machine
+		// the two can fire in either order, so a single tick can return before the render was even started and
+		// `awaitRenderSettled` would find nothing to wait on. A second round picks up a render the first one missed.
+		for (let round = 0; round < 2; round++) {
+			await tick();
+			await explorer.awaitRenderSettled();
+		}
+	};
+	// A check can be running that the caller did not start: the push channel opening asks for one, and a check asked
+	// for while another runs is queued to start the moment that one ends (`recheckQueued`). Joining one check is not
+	// enough, so `check()` and `push()` wait until none is running before the render is awaited: its answer is what
+	// the render shows. (`settle()` alone never waits on a check: some tests hold the first one at the gate.)
+	const checkedAndSettled = async () => {
+		await connection.check();
+		while (connection.isChecking()) await connection.check();
+		await settle();
 	};
 	await settle(); // `onOpen` queues its first render
 	return {
@@ -271,15 +287,11 @@ export async function makeSourcesRig(
 		notices,
 		confirms,
 		settle,
-		check: async () => {
-			await connection.check();
-			await settle();
-		},
+		check: checkedAndSettled,
 		push: async (params = { source: "tephra" }) => {
 			if (!socket) throw new Error("Tephra's push channel was never opened");
 			socket.onText(JSON.stringify({ jsonrpc: "2.0", method: "graph:changed", params }));
-			await connection.check(); // joins the check the push started
-			await settle();
+			await checkedAndSettled(); // joins the check the push started, and any queued behind it
 		},
 		teardown: async () => {
 			unsubscribe();

@@ -13,6 +13,7 @@ import { makeSectionHarness, SectionHarness } from "../explorer-header-fixtures"
 import { bucketRows, drawBucketRows, flush, openExplorer, pointer, PressEnv, PressInternals } from "../unit/explorer-view-press-helpers";
 import { callRenderApiItemRow, callRenderNodeList, makeFakeExplorer, makeStatusesManager, proto } from "../unit/explorer-view-sort-truncate-helpers";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 // R1 (PR-1.F2 review): Obsidian's `Setting` is replaced with a recorder so the "Highlight the open
 // note" toggle's *real* settings-tab `onChange` (settings.ts:253-257) can be captured and invoked
 // directly — the same technique `tests/unit/no-auto-promote.test.ts` already uses for the toggle
@@ -142,13 +143,13 @@ function setup({ acmeDone = false }: { acmeDone?: boolean } = {}): Harness {
 }
 
 const folderOf = (h: Harness): ViewNode => h.vm.getNode(h.viewId, h.folderId)!;
-const rowFor = (h: Harness, path: string): ViewNode => folderOf(h).children.find((c) => c.ref?.path === path)!;
+const rowFor = (h: Harness, path: string): ViewNode => childrenOf(folderOf(h)).find((c) => c.ref?.path === path)!;
 
 /** Renders the folder's rows through the real explorer pass, with the current filter text. */
 async function render(h: Harness, filterText = ""): Promise<HTMLElement> {
 	h.fake.filterText = filterText;
 	const container = document.createElement("div");
-	await callRenderNodeList(h.fake, folderOf(h).children, container, h.vm.getViews()[0], 1, [folderOf(h)], undefined);
+	await callRenderNodeList(h.fake, childrenOf(folderOf(h)), container, h.vm.getViews()[0], 1, [folderOf(h)], undefined);
 	return container;
 }
 
@@ -180,7 +181,7 @@ describe("G12 — filter-box search: hidden rows never show, and filtered-out ro
 		expect(removeBtn).not.toBeNull();
 		removeBtn.click();
 		expect(rowFor(h, "Jobs/acme.md")).toBeUndefined();
-		expect(folderOf(h).folderSource?.removedRefs ?? []).toEqual([]);
+		expect(sourceFieldsOf(folderOf(h)).folderSource?.removedRefs ?? []).toEqual([]);
 	});
 });
 
@@ -355,7 +356,7 @@ function setupHighlightHarness(settings: AtlasSettings = { ...DEFAULT_SETTINGS }
 			const wrap = container.createDiv({ cls: "atlas-meta-children" });
 			await (proto.renderNodeList as unknown as (nodes: ViewNode[], c: HTMLElement, v2: unknown, d: number, a: unknown[], o?: ViewNode) => Promise<void>).call(
 				fake,
-				n.children,
+				childrenOf(n),
 				wrap,
 				view,
 				depth + 1,
@@ -887,6 +888,8 @@ describe("PR-1 (deferred-findings R3) — a bucket row's own dragstart tracks it
 	it("sets bucketDragRowEl alongside dragPayload, so render() can detect a mid-drag teardown", async () => {
 		const h = setup();
 		const acme = rowFor(h, "Jobs/acme.md");
+		// PR-6 (G9): a source-managed row starts no drag at all, so this checks an ordinary (hand-placed) row.
+		acme.folderSourceManaged = false;
 		(h.fake as unknown as { buildNodeDragPayload: ReturnType<typeof vi.fn> }).buildNodeDragPayload = vi.fn(() => ({
 			kind: "node",
 			nodeId: acme.id,
@@ -997,7 +1000,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 		const container = document.createElement("div");
 		// A Folder row is only a header here (its children are the foldable list); render the leaf
 		// unit rows it holds, which is what the user sees under "FDE Play".
-		const leaves = node.type === "meta" ? node.children : [node];
+		const leaves = node.type === "meta" ? childrenOf(node) : [node];
 		for (const leaf of leaves) {
 			await (explorer.renderNode as (n: ViewNode, c: HTMLElement, v: View, d: number, a: unknown[]) => Promise<void>)(leaf, container, b.views.getViews()[0], 0, opts.ancestors ?? []);
 		}
@@ -1027,7 +1030,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 		const after = nodeAt(b, "resp");
 		expect(after).toBe(before);
 		expect(after.ref).toEqual({ kind: "file", path: MOVED });
-		expect(parent.children.map((n) => n.id)).toEqual(["resp"]);
+		expect(childrenOf(parent).map((n) => n.id)).toEqual(["resp"]);
 
 		const row = rowsOf(await renderNode(b, parent))[0];
 		expect(textOf(row)).toBe("Responsibilities");
@@ -1087,7 +1090,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 		expect(row.querySelector(".atlas-row-secondary")?.textContent).toBe("(missing)");
 		expect(row.querySelector(".atlas-row-action")).not.toBeNull();
 		expect(nodeAt(b, "resp")).toBeDefined();
-		expect(nodeAt(b, "fde").children.map((n) => n.id)).toEqual(["resp"]);
+		expect(childrenOf(nodeAt(b, "fde")).map((n) => n.id)).toEqual(["resp"]);
 	});
 
 	it("E4: delete then recreate at the same path flips the row missing -> normal", async () => {
@@ -1208,7 +1211,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 
 		await (explorer.removeUnitsFromView as (viewId: string, nodes: ViewNode[]) => Promise<void>)("actionable", [node]);
 		await flushPromises();
-		expect(nodeAt(b, "fde").children).toEqual([]);
+		expect(childrenOf(nodeAt(b, "fde"))).toEqual([]);
 		expect(b.app.vault.getAbstractFileByPath(MOVED)).not.toBeNull(); // nothing on disk changed
 		expect(b.app.vault.calls.filter((c) => c !== "rename")).toEqual([]);
 		const inboxPaths = () => b.views.getInboxUnits(b.unitIndex.getUnits(), "actionable", "view", b.unitIndex).map((u) => u.path);
@@ -1288,7 +1291,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 
 		// Nesting: another unit can be placed under the moved row.
 		expect(b.views.placeUnit("actionable", { kind: "file", path: "Other.md" }, "resp")).not.toBeNull();
-		expect(nodeAt(b, "resp").children.map((n) => n.ref)).toEqual([{ kind: "file", path: "Other.md" }]);
+		expect(childrenOf(nodeAt(b, "resp")).map((n) => n.ref)).toEqual([{ kind: "file", path: "Other.md" }]);
 	});
 
 	it("a stale kind:file ref to an existing module interface note (Foo/Foo.md) is not a unit but renders as a normal row named 'Foo' and opens the note", async () => {
@@ -1325,7 +1328,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 		expect(remove).not.toBeNull();
 		remove.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 		await flushPromises();
-		expect(nodeAt(b, "fde").children).toEqual([]);
+		expect(childrenOf(nodeAt(b, "fde"))).toEqual([]);
 	});
 
 	it("E3/T3: a placed file promoted by a real backlink stays a normal row after the backlink is removed", async () => {
@@ -1364,7 +1367,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 
 		await (explorer.removeUnitsFromView as (viewId: string, nodes: ViewNode[]) => Promise<void>)("actionable", [nodeAt(b, "resp")]);
 		await flushPromises();
-		expect(nodeAt(b, "fde").children).toEqual([]);
+		expect(childrenOf(nodeAt(b, "fde"))).toEqual([]);
 		expect(b.app.vault.getAbstractFileByPath(MOVED)).not.toBeNull();
 		expect(b.app.vault.calls).toEqual([]);
 		const inboxPaths = () => b.views.getInboxUnits(b.unitIndex.getUnits(), "actionable", "view", b.unitIndex).map((u) => u.path);
@@ -1421,7 +1424,7 @@ describe("Atlas #13 PR-1 — a moved note that is no longer a unit stays a norma
 
 		await (explorer.removeUnitsFromView as (viewId: string, nodes: ViewNode[]) => Promise<void>)("actionable", [nodeAt(b, "deep")]);
 		await flushPromises();
-		expect(nodeAt(b, "fde").children).toEqual([]);
+		expect(childrenOf(nodeAt(b, "fde"))).toEqual([]);
 		expect(b.app.vault.getAbstractFileByPath("Areas/Deep")).not.toBeNull();
 		expect(b.app.vault.calls).toEqual([]);
 		expect(inboxPaths()).toEqual(inboxBefore);

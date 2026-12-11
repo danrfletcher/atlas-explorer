@@ -2,6 +2,7 @@ import { TAbstractFile, TFile, TFolder } from "obsidian";
 import { ApiItemState, FolderSourceConfig, PLACEHOLDER_ROW_KIND, UnitRef, ViewNode, unitRefKey } from "./types";
 import { listOutsideChildren, resolveOutsidePath } from "./folder-source-outside";
 import { matchesYamlRules, type YamlFilterRule } from "./folder-filter";
+import { allChildLists, flatChildren } from "./hierarchies";
 
 /** PR-1.S1: what a rule-filtered Folder source needs from the plugin to decide whether a file joins.
  * Frontmatter comes from `app.metadataCache` only, never from file content. */
@@ -95,7 +96,7 @@ export function reconcileManagedChildren(
 		if (child.folderSourceManaged && child.ref) {
 			const kindEnabled = child.ref.kind === "folder" ? options.showFolders : options.showFiles;
 			if (!kindEnabled) {
-				kept.push(...child.children);
+				kept.push(...flatChildren(child));
 				continue;
 			}
 			managedElsewhere.add(unitRefKey(child.ref));
@@ -122,7 +123,7 @@ export function collectManagedRefKeys(nodes: ViewNode[], sourceNodeId: string): 
 			if (node.folderSourceManaged && node.folderSourceOwnerId === sourceNodeId && node.ref) {
 				keys.add(unitRefKey(node.ref));
 			}
-			walk(node.children);
+			for (const list of allChildLists(node)) walk(list);
 		}
 	};
 	walk(nodes);

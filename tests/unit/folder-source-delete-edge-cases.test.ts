@@ -5,6 +5,7 @@ import { AtlasExplorerView } from "../../src/explorer-view";
 import { ViewsManager } from "../../src/views";
 import { ApiSourceConfig, FolderSourceConfig, View, ViewNode } from "../../src/types";
 
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 function source(overrides: Partial<FolderSourceConfig> = {}): FolderSourceConfig {
 	return {
 		type: "folder",
@@ -35,7 +36,7 @@ describe("E9: a same-named file recreated after a merge-mode deletion is treated
 		const { vm, view, folder, app } = makeVm("merge");
 
 		vm.onVaultDelete("Projects/a.md");
-		const staleEntry = Object.values(vm.getNode(view.id, folder.id)!.apiItemState ?? {})[0];
+		const staleEntry = Object.values(sourceFieldsOf(vm.getNode(view.id, folder.id)).apiItemState ?? {})[0];
 		expect(staleEntry.notFound).toBe(true);
 
 		// Recreate a file at the same path, then refresh — as if the user undid the deletion or made
@@ -44,13 +45,13 @@ describe("E9: a same-named file recreated after a merge-mode deletion is treated
 		vm.refreshFolderSource(view.id, folder.id);
 
 		const after = vm.getNode(view.id, folder.id)!;
-		const freshRow = after.children.find((n) => n.ref?.path === "Projects/a.md");
+		const freshRow = childrenOf(after).find((n) => n.ref?.path === "Projects/a.md");
 		expect(freshRow).toBeTruthy();
 		expect(freshRow!.id).not.toBe(staleEntry.id); // a brand-new node, not the demoted one resurrected.
 
 		// The stale last-seen placeholder is untouched — still present, still not-found, no attempt to
 		// fold the fresh row back into it.
-		expect(after.apiItemState![staleEntry.id]).toEqual(staleEntry);
+		expect(sourceFieldsOf(after).apiItemState![staleEntry.id]).toEqual(staleEntry);
 	});
 });
 
@@ -59,25 +60,25 @@ describe("mode is read at reconciliation time, not delete time", () => {
 		const { vm, view, folder } = makeVm("merge");
 
 		vm.onVaultDelete("Projects/a.md");
-		expect(Object.keys(vm.getNode(view.id, folder.id)!.apiItemState ?? {})).toHaveLength(1);
+		expect(Object.keys(sourceFieldsOf(vm.getNode(view.id, folder.id)).apiItemState ?? {})).toHaveLength(1);
 
-		vm.setFolderSource(view.id, folder.id, { ...vm.getNode(view.id, folder.id)!.folderSource!, mode: "overwrite" });
+		vm.setFolderSource(view.id, folder.id, { ...sourceFieldsOf(vm.getNode(view.id, folder.id)).folderSource!, mode: "overwrite" });
 		vm.refreshFolderSource(view.id, folder.id);
 
-		expect(vm.getNode(view.id, folder.id)!.apiItemState ?? {}).toEqual({});
+		expect(sourceFieldsOf(vm.getNode(view.id, folder.id)).apiItemState ?? {}).toEqual({});
 	});
 
 	it("append-mode deletion, then switch to merge before the next refresh: the link-cleared row converts to a last-seen placeholder with Remove available", () => {
 		const { vm, view, folder } = makeVm("append");
 
 		vm.onVaultDelete("Projects/a.md");
-		const appendEntry = Object.values(vm.getNode(view.id, folder.id)!.apiItemState ?? {})[0];
+		const appendEntry = Object.values(sourceFieldsOf(vm.getNode(view.id, folder.id)).apiItemState ?? {})[0];
 		expect(appendEntry.notFound).toBeFalsy();
 
-		vm.setFolderSource(view.id, folder.id, { ...vm.getNode(view.id, folder.id)!.folderSource!, mode: "merge" });
+		vm.setFolderSource(view.id, folder.id, { ...sourceFieldsOf(vm.getNode(view.id, folder.id)).folderSource!, mode: "merge" });
 		vm.refreshFolderSource(view.id, folder.id);
 
-		const converted = vm.getNode(view.id, folder.id)!.apiItemState![appendEntry.id];
+		const converted = sourceFieldsOf(vm.getNode(view.id, folder.id)).apiItemState![appendEntry.id];
 		expect(converted.notFound).toBe(true); // "Remove available" is gated on notFound in the explorer menu.
 		expect(converted.id).toBe(appendEntry.id);
 		expect(converted.label).toBe(appendEntry.label);
@@ -92,8 +93,8 @@ describe("batch deletion of multiple children from the same Folder source", () =
 		vm.onVaultDelete("Projects/b.md");
 
 		const owner = vm.getNode(view.id, folder.id)!;
-		expect(owner.children.some((n) => n.ref?.path === "Projects/a.md" || n.ref?.path === "Projects/b.md")).toBe(false);
-		const entries = Object.values(owner.apiItemState ?? {});
+		expect(childrenOf(owner).some((n) => n.ref?.path === "Projects/a.md" || n.ref?.path === "Projects/b.md")).toBe(false);
+		const entries = Object.values(sourceFieldsOf(owner).apiItemState ?? {});
 		expect(entries).toHaveLength(2);
 		expect(entries.every((e) => e.notFound === true)).toBe(true);
 		expect(new Set(entries.map((e) => e.id)).size).toBe(2); // distinct ids, no collision/merge of the two.
@@ -114,8 +115,8 @@ describe("deleting a child of a Folder source that has zero other rows", () => {
 		vm.onVaultDelete("Solo/only.md");
 
 		const owner = vm.getNode(view.id, folder.id)!;
-		expect(owner.children).toHaveLength(0);
-		expect(Object.keys(owner.apiItemState ?? {})).toHaveLength(1);
+		expect(childrenOf(owner)).toHaveLength(0);
+		expect(Object.keys(sourceFieldsOf(owner).apiItemState ?? {})).toHaveLength(1);
 	});
 
 	it("overwrite mode: leaves an empty source with no error", () => {
@@ -131,8 +132,8 @@ describe("deleting a child of a Folder source that has zero other rows", () => {
 		expect(() => vm.onVaultDelete("Solo/only.md")).not.toThrow();
 
 		const owner = vm.getNode(view.id, folder.id)!;
-		expect(owner.children).toHaveLength(0);
-		expect(owner.apiItemState ?? {}).toEqual({});
+		expect(childrenOf(owner)).toHaveLength(0);
+		expect(sourceFieldsOf(owner).apiItemState ?? {}).toEqual({});
 	});
 });
 
@@ -206,7 +207,7 @@ describe("G15a — Remove from view on a sourced unit confirms, and Cancel chang
 		expect(confirms[0].message).toContain('"A.md"');
 		// Cancel = the confirm callback never runs.
 		expect(vm.getNode(viewId, unit.id)).not.toBeNull();
-		expect(vm.getNode(viewId, unit.id)!.apiSource).toBeDefined();
+		expect(sourceFieldsOf(vm.getNode(viewId, unit.id)).apiSource).toBeDefined();
 		expect(apiHeadersStore.delete).not.toHaveBeenCalled();
 		expect(folderSourcePathStore.delete).not.toHaveBeenCalled();
 	});

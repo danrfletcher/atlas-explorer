@@ -41,12 +41,42 @@ Every folder is a unit: a **module** whose **interface** is a note saying what t
 
 ## Views and the inbox
 
-- A **view** is one arrangement of units into a hierarchy. There can be many; the same unit can sit in many at once; no view is "the real one". View names are unique (ignoring case), and deleting the last view recreates *Default*.
+- A **view** is the whole arrangement of units. There can be many; the same unit can sit in many at once; no view is "the real one". View names are unique (ignoring case), and deleting the last view recreates *Default*.
 - The explorer shows a view as its arranged tree, under the **View** header. Its branches are **Folders**: labels that exist only in Atlas, not folders on disk (not to be confused with **modules**, which are real folders).
 - A view's **inbox** is every unit not placed in that view. Switch the inbox between **This view** and **Global**: the global inbox is every unit placed in no view at all.
 - Placing or removing a unit in the view never touches disk.
 - Any block, file or module can be the organizational parent of any other view item, the same way a Folder can: drag one onto another's row to nest it. A parent gets a chevron and folds like a Folder. Duplicates are allowed: the same unit can sit in a view more than once, and **Remove from view** removes only the one you chose.
-- Removing or deleting a unit or Folder lifts its children up one level.
+- Removing or deleting a unit or Folder lifts the children of the hierarchy it shows up one level. The exact rule, for items with several hierarchies, is under [Removing and deleting](#removing-and-deleting).
+
+## Hierarchies
+
+A **hierarchy** is one named child list of an item; a [view](#views-and-the-inbox) is the whole arrangement. An item can hold several hierarchies and its row shows one at a time. You switch, make, rename, edit and delete them from the popup on the item's chevron (see [Hierarchies in Using the explorer](using-the-explorer.md#hierarchies)).
+
+There are six types:
+
+| Type | What it holds |
+|---|---|
+| **Meta** | Items you place by hand. The only type that takes drops. |
+| **Disk** | A module's own folder on disk, locked. Modules only. |
+| **API**, **Folder**, **Markdown Table**, **CSV** | Rows read from a [data source](data-sources.md). |
+
+- **Meta is created on first placement.** An item has no Meta hierarchy until something is placed under it, and then it gets one named **Meta**. A module with nothing placed under it shows no hierarchy and looks as it always did, while **Disk** stays one pick away.
+- **Placed** means placed in any Meta or source hierarchy of any row in the view. Switching hierarchies never changes the inbox. **Disk rows are mirrors that are never placed**: a Disk row and a Meta row of the same file are independent items, and a file that is only listed under Disk still shows in the inbox until you place it.
+- **Names** are unique on an item, ignoring case, and **Disk** is reserved on a module. A refused name shows the name dialog's message.
+- **Statuses stay on the item**, not on the hierarchy. A hierarchy has a name, a type, its settings and, on a folder-listing one, a depth, and nothing else.
+- Only a Meta hierarchy takes hand-placed items. A drop onto a row that shows a data source or Disk is refused; a drop onto a row with no hierarchy creates its Meta.
+- Arranging, switching and Disk never touch disk, and Atlas never edits a note.
+
+### Removing and deleting
+
+**Remove from view**, **Delete folder** and the Delete key on an item with hierarchies:
+
+- The hierarchy the item **shows**, when it is Meta, lifts its items one level into the item's old slot, in order.
+- Items in its **other** Meta hierarchies go back to the inbox.
+- Rows of a data-source hierarchy are **deleted** with it, with their statuses and notes. Items you had placed under those rows go to the inbox.
+- **Nothing lifts** when the shown hierarchy is a data source or Disk. Disk rows are simply dropped.
+
+A confirmation appears only when something beyond a plain removal would happen: source rows deleted, or Meta items sent to the inbox. It lists what is affected with counts, and says nothing on disk changes. Deleting a single hierarchy from the popup follows the same idea: a Meta hierarchy's items go to the inbox (Atlas asks when it isn't empty), and a data-source hierarchy deletes its rows after a counted confirmation. There is no Detach.
 
 ## Missing and renamed things
 

@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS } from "../../src/settings";
 import { ViewsManager } from "../../src/views";
 import { FolderSourceConfig, View, ViewNode } from "../../src/types";
 import { openRepaintRig, RepaintRig } from "./repaint-rig";
+import { childrenOf, sourceFieldsOf } from "../../src/hierarchies";
 
 /** PR-1 (G5, E1, E2, E4-E6): the live trigger for Inside-Vault Folder sources. Drives the real
  * `AtlasPlugin` vault handlers against a real `ViewsManager` and a fake vault, with fake timers only —
@@ -352,7 +353,7 @@ describe("PR-1 (G5): inside-vault live trigger", () => {
 		it("R2: renaming the source folder keeps a child's row when the child's event arrives first", () => {
 			const { plugin, vault, viewsManager, refreshSpy, old } = populated("merge");
 			const source = viewsManager.getNode("v1", "src");
-			const child = source?.children[0];
+			const child = childrenOf(source)[0];
 			if (!child) throw new Error("expected a managed child row");
 			child.explicitStatusId = "status-kept";
 			const childId = child.id;
@@ -367,11 +368,11 @@ describe("PR-1 (G5): inside-vault live trigger", () => {
 			settle();
 
 			const after = viewsManager.getNode("v1", "src");
-			expect(after?.folderSource?.path).toBe("Projects/Clients2");
-			expect(after?.children).toHaveLength(1);
-			expect(after?.children[0].id).toBe(childId);
-			expect(after?.children[0].explicitStatusId).toBe("status-kept");
-			expect(after?.children[0].ref?.path).toBe("Projects/Clients2/Old.md");
+			expect(sourceFieldsOf(after).folderSource?.path).toBe("Projects/Clients2");
+			expect(childrenOf(after)).toHaveLength(1);
+			expect(childrenOf(after)[0].id).toBe(childId);
+			expect(childrenOf(after)[0].explicitStatusId).toBe("status-kept");
+			expect(childrenOf(after)[0].ref?.path).toBe("Projects/Clients2/Old.md");
 			expect(refreshSpy).toHaveBeenCalled();
 		});
 
@@ -382,7 +383,7 @@ describe("PR-1 (G5): inside-vault live trigger", () => {
 			plugin.onVaultRenameEvent(fileAt("Projects/Clients/New.md"), old.path);
 			settle();
 			const source = viewsManager.getNode("v1", "src");
-			expect(source?.children.map((child) => child.ref?.path)).toEqual(["Projects/Clients/New.md"]);
+			expect(childrenOf(source).map((child) => child.ref?.path)).toEqual(["Projects/Clients/New.md"]);
 		});
 	});
 
