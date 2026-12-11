@@ -157,6 +157,8 @@ export async function makeSourcesRig(
 		isModuleItemHidden: vi.fn(() => false),
 		moduleHiddenBy: vi.fn(() => null),
 		setModuleItemHidden: vi.fn(),
+		isShowHiddenInModule: vi.fn(() => false),
+		setShowHiddenInModule: vi.fn(),
 		tephraConnection: connection,
 		getVaultBasePath: () => options.promote?.vaultPath ?? "",
 	};

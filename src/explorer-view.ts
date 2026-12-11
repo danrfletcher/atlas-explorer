@@ -423,9 +423,11 @@ export function candidateFoldersForAdd(
  * whatever's still being dragged, skipping the usual confirm dialog entirely, since choosing an
  * exact destination inside this modal already *is* the confirmation.
  *
- * PR-2 (G2) adds three controls that touch only Atlas's own data, never the files: an eye button per
- * row (hide/unhide, kept per module), a "Promote to inbox" entry in the right-click menu, and dragging
- * a row out of the modal (the frame fades and goes click-through so the Inbox/view can take the drop). */
+ * PR-2 (G2) adds controls that touch only Atlas's own data, never the files: a Hide / Unhide entry in a
+ * row's right-click menu (kept per module; a hidden row is absent from the modal until the "Show hidden"
+ * control at its top is on, and then it is dimmed), a "Promote to inbox" entry in the same menu, and
+ * dragging a row out of the modal (the frame fades and goes click-through so the Inbox/view can take
+ * the drop). */
 export interface ModuleContentsModalCallbacks {
 	onOpenFile: (file: TFile) => void;
 	onRevealInNative: (path: string) => void;
@@ -442,15 +444,22 @@ export interface ModuleContentsModalCallbacks {
 	 * the new state via `AtlasPlugin.setModuleFolderExpanded`. */
 	onToggleFolder: (path: string, expanded: boolean) => void;
 	/** PR-2 (G2): whether this item is hidden (in this module or, for an item seen through a sub-folder
-	 * module, in the module it was hidden from) — backed by `AtlasPlugin.isModuleItemHidden`, so the eye
+	 * module, in the module it was hidden from) — backed by `AtlasPlugin.isModuleItemHidden`, so the hidden
 	 * state survives closing and reopening the modal and matches what the inbox does. */
 	isItemHidden: (path: string) => boolean;
 	/** The hidden-list entry that hides this module's own folder (the folder itself or one above it), or
 	 * null. `isModuleItemHidden` hides everything under a hidden folder, so a module opened directly
-	 * (an added sub-folder hidden from its parent module) shows its rows dimmed with an Unhide notice. */
+	 * (an added sub-folder hidden from its parent module) shows its rows dimmed with an Unhide notice, and
+	 * its rows never vanish, whatever "Show hidden" says (that would leave an empty module). */
 	hiddenBy?: (path: string) => string | null;
-	/** PR-2 (G2): the eye button — sets or clears the item's hidden flag in plugin data (never on disk). */
+	/** PR-2 (G2): the right-click Hide / Unhide entry and the notice's Unhide — set or clear the item's
+	 * hidden flag in plugin data (never on disk). An unhide clears the item from every module's list. */
 	onToggleItemHidden: (path: string, hidden: boolean) => void;
+	/** Whether hidden rows are shown (dimmed) in this module for the active view; off by default. Backed by
+	 * `AtlasPlugin.isShowHiddenInModule`, so the choice survives closing the modal and a restart. */
+	isShowHidden: () => boolean;
+	/** The "Show hidden" / "Hide hidden" control at the top of the modal. Plugin data only. */
+	onToggleShowHidden: (show: boolean) => void;
 	/** PR-2 (G2): the "Promote to inbox" menu item — marks the item "added". The modal closes after. */
 	onPromoteToInbox: (path: string, isFolder: boolean) => void;
 	/** PR-2 (G2): a drag of one item row has started. The explorer arms its drop zones with this item. */
@@ -473,7 +482,11 @@ export const MODULE_ITEM_DRAG_MIME = "application/x-atlas-module-item";
 
 export class ModuleContentsModal extends Modal {
 	private filterText = "";
-	private rows: { el: HTMLElement; name: string }[] = [];
+	private readonly rows: { el: HTMLElement; name: string }[] = [];
+	/** The part of the modal that is rebuilt when a row is hidden or unhidden or Show hidden flips: the
+	 * notice, the tree and the empty-state text. The Show hidden control above it is never rebuilt. */
+	private bodyEl: HTMLElement | null = null;
+	private showHiddenBtn: HTMLButtonElement | null = null;
 	/** The item row being dragged out of this modal, from `dragstart` to `dragend`. */
 	private internalDrag: { path: string } | null = null;
 	/** Set when Escape (or a close request) aborted that drag; held until the browser's own `dragend` (or
@@ -490,16 +503,47 @@ export class ModuleContentsModal extends Modal {
 	onOpen(): void {
 		this.titleEl.setText(this.folder.name);
 		this.contentEl.addClass("atlas-module-modal-content");
-		const hiddenNoticeEl = this.contentEl.createDiv({ cls: "atlas-module-hidden-notice" });
-		const treeEl = this.contentEl.createDiv({ cls: "atlas-module-modal-tree" });
+		// G21: the Show hidden control sits above the part that is rebuilt, so a click on it never
+		// replaces the button itself (focus stays on it) and only its label is repainted.
+		const bar = this.contentEl.createDiv({ cls: "atlas-module-show-hidden-bar" });
+		this.showHiddenBtn = bar.createEl("button", { cls: "atlas-module-show-hidden" });
+		this.showHiddenBtn.addEventListener("click", () => {
+			this.callbacks.onToggleShowHidden(!this.callbacks.isShowHidden());
+			this.paintShowHiddenControl();
+			this.render();
+		});
+		this.paintShowHiddenControl();
+		this.bodyEl = this.contentEl.createDiv({ cls: "atlas-module-modal-body" });
+		this.render();
+	}
+
+	/** "Show hidden" while hidden rows are left out, "Hide hidden" while they are shown (same pattern as
+	 * Show Dismissed on the inbox header). */
+	private paintShowHiddenControl(): void {
+		const on = this.callbacks.isShowHidden();
+		this.showHiddenBtn?.setText(on ? "Hide hidden" : "Show hidden");
+		this.showHiddenBtn?.setAttr("aria-pressed", on ? "true" : "false");
+	}
+
+	/** Builds the notice, the tree and the empty-state text from the current hidden state. Called on open
+	 * and again whenever a row is hidden or unhidden or Show hidden flips, so a hidden row leaves (and comes
+	 * back) without closing the modal. It saves and restores the modal's own scroll position, so no caller
+	 * can forget to. Fold state is persisted per folder, so a rebuilt tree opens as it was. */
+	private render(): void {
+		const bodyEl = this.bodyEl;
+		if (!bodyEl) return;
+		const modalScroll = this.modalEl.scrollTop;
+		const contentScroll = this.contentEl.scrollTop;
+		bodyEl.empty();
+		this.rows.length = 0;
+		const hiddenNoticeEl = bodyEl.createDiv({ cls: "atlas-module-hidden-notice" });
+		const treeEl = bodyEl.createDiv({ cls: "atlas-module-modal-tree" });
 		// This module's own folder may be hidden (from its parent module's modal): the inbox then keeps
-		// everything in it out, so the rows are dimmed and the notice offers the unhide.
-		const paintModuleHidden = (): void => {
-			const cover = this.callbacks.hiddenBy?.(this.folder.path) ?? null;
-			treeEl.toggleClass("atlas-module-hidden-branch", cover !== null);
-			hiddenNoticeEl.empty();
-			hiddenNoticeEl.toggleClass("is-visible", cover !== null);
-			if (cover === null) return;
+		// everything in it out, so the rows are dimmed (never left out) and the notice offers the unhide.
+		const cover = this.callbacks.hiddenBy?.(this.folder.path) ?? null;
+		treeEl.toggleClass("atlas-module-hidden-branch", cover !== null);
+		hiddenNoticeEl.toggleClass("is-visible", cover !== null);
+		if (cover !== null) {
 			const own = cover === this.folder.path;
 			hiddenNoticeEl.createSpan({
 				text: own
@@ -509,10 +553,9 @@ export class ModuleContentsModal extends Modal {
 			const unhide = hiddenNoticeEl.createEl("button", { cls: "atlas-module-hidden-unhide", text: "Unhide" });
 			unhide.addEventListener("click", () => {
 				this.callbacks.onToggleItemHidden(cover, false);
-				paintModuleHidden();
+				this.render();
 			});
-		};
-		paintModuleHidden();
+		}
 
 		if (this.callbacks.dropTarget) {
 			const rootRow = treeEl.createDiv({ cls: "atlas-row atlas-row-internal atlas-module-modal-root" });
@@ -521,11 +564,17 @@ export class ModuleContentsModal extends Modal {
 			this.rows.push({ el: rootRow, name: this.folder.name });
 		}
 
-		this.renderTree(this.folder, treeEl, 0);
+		// A module that is itself hidden shows every row (dimmed): leaving them out would show an empty module.
+		const leaveHiddenOut = !this.callbacks.isShowHidden() && cover === null;
+		const leftOut = this.renderTree(this.folder, treeEl, 0, leaveHiddenOut);
 		if (this.folder.children.length === 0) {
-			this.contentEl.createDiv({ cls: "atlas-module-modal-empty", text: "This module is empty." });
+			bodyEl.createDiv({ cls: "atlas-module-modal-empty", text: "This module is empty." });
+		} else if (leftOut > 0 && treeEl.querySelector(".atlas-row-internal:not(.atlas-module-modal-root)") === null) {
+			bodyEl.createDiv({ cls: "atlas-module-modal-empty", text: "Everything in this module is hidden. Use Show hidden at the top to see it." });
 		}
 		if (this.filterText) this.setFilterText(this.filterText);
+		this.modalEl.scrollTop = modalScroll;
+		this.contentEl.scrollTop = contentScroll;
 	}
 
 	/** PR-3 (E4): a close request while a boundary drag is in progress aborts the drag instead and the
@@ -545,6 +594,8 @@ export class ModuleContentsModal extends Modal {
 	onClose(): void {
 		this.cancelItemDrag(); // a drag still in progress must not leave the explorer's drop zones armed
 		this.contentEl.empty();
+		this.bodyEl = null;
+		this.showHiddenBtn = null;
 		this.callbacks.onCloseCallback?.();
 	}
 
@@ -564,9 +615,19 @@ export class ModuleContentsModal extends Modal {
 	 * re-render side effect to worry about (unlike the main tree's meta-folder collapse, whose
 	 * persist call triggers a full external re-render) — it's just a class toggle plus a debounced
 	 * write, so no delayed-persist trick is needed. */
-	private renderTree(folder: TFolder, container: HTMLElement, depth: number): void {
+	private renderTree(folder: TFolder, container: HTMLElement, depth: number, leaveHiddenOut: boolean): number {
+		let leftOut = 0;
 		for (const child of folder.children) {
 			if (child instanceof TFolder && this.callbacks.isPromotedRoot?.(child.path)) continue;
+			// G20: this item's own flag. With Show hidden off the row is not rendered at all, and a hidden
+			// folder takes its whole subtree with it (those rows are never built, so they keep their own flags
+			// and unhiding the folder brings them back). With it on, the row is dimmed in place, and so is
+			// everything under a hidden folder (via the `atlas-module-hidden-branch` class on its wrapper).
+			const hidden = this.callbacks.isItemHidden(child.path);
+			if (hidden && leaveHiddenOut) {
+				leftOut++;
+				continue;
+			}
 			const row = container.createDiv({ cls: "atlas-row atlas-row-internal" });
 			const isFolder = child instanceof TFolder;
 			row.style.paddingLeft = `${depth * 16 + 16}px`;
@@ -580,27 +641,7 @@ export class ModuleContentsModal extends Modal {
 			setIcon(iconEl, child instanceof TFolder ? "folder" : "file");
 			row.createSpan({ cls: "atlas-row-text", text: child.name });
 			this.rows.push({ el: row, name: child.name });
-
-			// PR-2 (G2): the eye button. `hidden` is this item's own flag; the rows under a hidden folder
-			// are dimmed too (via the `atlas-module-hidden-branch` class on their wrapper) but keep their
-			// own eye state, so unhiding the folder is what brings them back.
-			let hidden = this.callbacks.isItemHidden(child.path);
-			let branchEl: HTMLElement | null = null;
-			const hideBtn = row.createDiv({ cls: "atlas-module-item-hide" });
-			const paintHidden = () => {
-				setIcon(hideBtn, hidden ? "eye-off" : "eye");
-				hideBtn.setAttr("aria-label", hidden ? "Unhide" : "Hide");
-				hideBtn.toggleClass("is-hidden-item", hidden);
-				row.toggleClass("atlas-module-item-hidden", hidden);
-				branchEl?.toggleClass("atlas-module-hidden-branch", hidden);
-			};
-			paintHidden();
-			hideBtn.addEventListener("click", (evt) => {
-				evt.stopPropagation(); // never also opens the file
-				hidden = !hidden;
-				paintHidden();
-				this.callbacks.onToggleItemHidden(child.path, hidden);
-			});
+			row.toggleClass("atlas-module-item-hidden", hidden);
 
 			this.wireItemDrag(row, child.path, isFolder);
 
@@ -639,6 +680,17 @@ export class ModuleContentsModal extends Modal {
 							this.close();
 						})
 				);
+				// G20: Hide on a visible row, Unhide on a hidden one (never both). Plugin data only; the
+				// modal is rebuilt, so a hidden row leaves (or an unhidden one un-dims) at once.
+				menu.addItem((item) =>
+					item
+						.setTitle(hidden ? "Unhide" : "Hide")
+						.setIcon(hidden ? "eye" : "eye-off")
+						.onClick(() => {
+							this.callbacks.onToggleItemHidden(child.path, !hidden);
+							this.render();
+						})
+				);
 				const own = isFolder ? (this.callbacks.makeOwnSourceState?.(child.path) ?? null) : null;
 				if (own !== null) {
 					menu.addItem((item) => {
@@ -662,10 +714,9 @@ export class ModuleContentsModal extends Modal {
 
 				const childrenWrap = container.createDiv({ cls: "atlas-meta-children" });
 				childrenWrap.toggleClass("is-collapsed", !expanded);
+				childrenWrap.toggleClass("atlas-module-hidden-branch", hidden);
 				const childrenInner = childrenWrap.createDiv({ cls: "atlas-meta-children-inner" });
-				this.renderTree(child, childrenInner, depth + 1);
-				branchEl = childrenWrap;
-				paintHidden();
+				this.renderTree(child, childrenInner, depth + 1, leaveHiddenOut);
 
 				chevron.addEventListener("click", (evt) => {
 					evt.stopPropagation();
@@ -676,6 +727,7 @@ export class ModuleContentsModal extends Modal {
 				});
 			}
 		}
+		return leftOut;
 	}
 
 	/** PR-2 (G2): makes an item row draggable out of the modal. Crossing the modal's frame dims it (and
@@ -6135,6 +6187,8 @@ export class AtlasExplorerView extends ItemView {
 			isItemHidden: (path) => this.plugin.isModuleItemHidden(path),
 			hiddenBy: (path) => this.plugin.moduleHiddenBy(path),
 			onToggleItemHidden: (path, hidden) => this.plugin.setModuleItemHidden(folderPath, path, hidden),
+			isShowHidden: () => this.plugin.isShowHiddenInModule(this.plugin.viewsManager.getActiveViewId(), folderPath),
+			onToggleShowHidden: (show) => this.plugin.setShowHiddenInModule(this.plugin.viewsManager.getActiveViewId(), folderPath, show),
 			onPromoteToInbox: (path, isFolder) => this.promoteToInbox(path, isFolder),
 			onItemDragStart: (path, isFolder) => this.startModuleItemDrag(path, isFolder),
 			onItemDragEnd: () => this.endModuleItemDrag(),

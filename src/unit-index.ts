@@ -55,6 +55,22 @@ export function sanitizeHiddenModuleItems(raw: unknown): Record<string, string[]
 	return out;
 }
 
+/** The Show hidden choice (Module contents, PR-4 of "Hierarchies per item"): view id -> module path -> true.
+ * Only a real `true` counts, so off is simply absent, and a missing key, a non-object or a hand-edited
+ * non-boolean value all read as off everywhere rather than throwing. A key for a module or view that no
+ * longer exists is kept as it is (nothing looks it up) and costs nothing. */
+export function sanitizeShowHiddenModules(raw: unknown): Record<string, Record<string, true>> {
+	const out: Record<string, Record<string, true>> = {};
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+	for (const [viewId, modules] of Object.entries(raw as Record<string, unknown>)) {
+		if (!modules || typeof modules !== "object" || Array.isArray(modules)) continue;
+		const on: Record<string, true> = {};
+		for (const [modulePath, value] of Object.entries(modules as Record<string, unknown>)) if (value === true) on[modulePath] = true;
+		if (Object.keys(on).length > 0) out[viewId] = on;
+	}
+	return out;
+}
+
 /**
  * In-memory index of every unit in the vault (F2). Rebuilt fully on load, then kept current by
  * two separate incremental paths: vault structure events (create/delete/rename — cheap, O(1) per

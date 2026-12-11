@@ -742,24 +742,23 @@ input.atlas-yaml-key-invalid[type="text"]:not(:disabled) {
 	border-radius: 0;
 }
 
-/* PR-2 (G2): Module Contents — the per-item eye button, the dimmed look of a hidden item, the empty
- * notice, and the fade a dragged-out item puts the whole modal under. */
-.atlas-module-item-hide {
-	margin-left: auto;
-	display: flex;
-	flex-shrink: 0;
-	cursor: pointer;
-	color: var(--text-faint);
-}
-
-.atlas-module-item-hide:hover,
-.atlas-module-item-hide.is-hidden-item {
-	color: var(--text-normal);
-}
-
+/* PR-2 (G2): Module Contents — the dimmed look of a hidden item (shown only while Show hidden is on), the
+ * empty notice, and the fade a dragged-out item puts the whole modal under. */
 .atlas-module-item-hidden,
 .atlas-module-hidden-branch .atlas-row-internal {
 	opacity: 0.45;
+}
+
+/* PR-4 (G21): the Show hidden / Hide hidden control at the top of Module Contents. It stays in view while
+ * the tree scrolls under it. */
+.atlas-module-show-hidden-bar {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	justify-content: flex-end;
+	padding: 0 0 6px;
+	background: var(--background-primary);
 }
 
 .atlas-module-hidden-notice {

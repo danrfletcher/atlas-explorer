@@ -15,7 +15,7 @@ import {
 	showsInSearch,
 	rewriteNoAutoPromoteFolders,
 } from "./settings";
-import { UnitIndex, sanitizeHiddenModuleItems } from "./unit-index";
+import { UnitIndex, sanitizeHiddenModuleItems, sanitizeShowHiddenModules } from "./unit-index";
 import { AddedItem, UnitRef, View } from "./types";
 import { registerAddBlockCommand } from "./commands";
 import { AtlasLinkSuggest } from "./link-suggest";
@@ -112,6 +112,10 @@ interface AtlasData {
 	/** PR-2 (G2): module path -> vault paths of items hidden inside that module's Module Contents
 	 * modal. Absent in a `data.json` written before this existed (read as nothing hidden). */
 	hiddenModuleItems: Record<string, string[]>;
+	/** Show hidden in Module contents (PR-4 of "Hierarchies per item"): view id -> module path -> true, for the
+	 * modules whose hidden rows are shown (dimmed) in that view. Off is simply absent, so a `data.json` from
+	 * before this key existed reads as off everywhere. */
+	showHiddenModuleItems?: Record<string, Record<string, true>>;
 	/** Hierarchies per item (PR-1): set once the stored views are in the hierarchies shape. Absent on a
 	 * `data.json` written before the upgrade, and left absent when the upgrade could not run (its backup
 	 * could not be written), so the next load tries again. */
@@ -127,6 +131,8 @@ export default class AtlasPlugin extends Plugin {
 	private dismissedGlobal: UnitRef[];
 	private addedItems: AddedItem[];
 	private hiddenModuleItems: Record<string, string[]>;
+	/** Runtime form of `AtlasData.showHiddenModuleItems` (view id -> module path -> true). */
+	private showHiddenModuleItems: Record<string, Record<string, true>> = {};
 	/** PR 10: runtime form of `AtlasData.expandedModuleFolders` — a `Set` for O(1) membership checks
 	 * from the modal, which re-checks every visible subfolder's expanded state on each open. */
 	private expandedModuleFolders: Set<string>;
@@ -893,6 +899,7 @@ export default class AtlasPlugin extends Plugin {
 		this.dismissedGlobal = data?.dismissedGlobal ?? [];
 		this.addedItems = data?.addedItems ?? [];
 		this.hiddenModuleItems = sanitizeHiddenModuleItems(data?.hiddenModuleItems);
+		this.showHiddenModuleItems = sanitizeShowHiddenModules(data?.showHiddenModuleItems);
 		this.expandedModuleFolders = new Set(data?.expandedModuleFolders ?? []);
 		if (!data) {
 			this.settings.excludedFolders = computeDefaultExcludedFolders(this.app, this.settings.poolFolder);
@@ -1034,13 +1041,14 @@ export default class AtlasPlugin extends Plugin {
 			dismissedGlobal: this.unitIndex.getDismissedGlobal(),
 			addedItems: this.unitIndex.getAddedItems(),
 			hiddenModuleItems: this.unitIndex.getHiddenModuleItems(),
+			showHiddenModuleItems: sanitizeShowHiddenModules(this.showHiddenModuleItems),
 			hierarchiesVersion: this.hierarchiesVersion,
 		} satisfies AtlasData);
 	}
 
 	/** PR-2 (G2): hides or unhides one item of a module's contents. Plugin data only; saved through the
-	 * debounced persist, so a run of quick clicks on the eye button writes once. A hide is recorded under
-	 * the module being viewed; an unhide clears the item from every module's list, so the eye never reads
+	 * debounced persist, so a run of quick changes writes once. A hide is recorded under
+	 * the module being viewed; an unhide clears the item from every module's list, so a row never reads
 	 * "visible" while the item is still hidden through another module (`UnitIndex.isModuleItemHidden`). */
 	setModuleItemHidden(modulePath: string, itemPath: string, hidden: boolean): void {
 		const changed = hidden
@@ -1049,8 +1057,8 @@ export default class AtlasPlugin extends Plugin {
 		if (changed) this.persistDebounced();
 	}
 
-	/** PR-2 (G2): whether `itemPath` itself is hidden, in whichever module it was hidden from. The eye
-	 * button reads this, so it agrees with what the inbox does with the item. */
+	/** PR-2 (G2): whether `itemPath` itself is hidden, in whichever module it was hidden from. The row menu's
+	 * Hide / Unhide and the modal's vanishing rows read this, so they agree with what the inbox does with the item. */
 	isModuleItemHidden(itemPath: string): boolean {
 		return this.unitIndex.isItemHiddenInAnyModule(itemPath);
 	}
@@ -1059,6 +1067,27 @@ export default class AtlasPlugin extends Plugin {
 	 * opened directly show that it is hidden as a whole, as the inbox treats it. */
 	moduleHiddenBy(path: string): string | null {
 		return this.unitIndex.findHiddenCover(path);
+	}
+
+	/** Whether hidden rows are shown (dimmed) in `modulePath`'s Module contents for view `viewId`. Off unless
+	 * that exact view and module were switched on; an unknown view or module is simply off. */
+	isShowHiddenInModule(viewId: string, modulePath: string): boolean {
+		return this.showHiddenModuleItems[viewId]?.[modulePath] === true;
+	}
+
+	/** Switches Show hidden on or off for one module in one view (other views and modules are untouched).
+	 * Plugin data only, saved through the debounced persist; setting the value it already has changes and
+	 * saves nothing. Off is stored as an absent key, and a view left with no module is dropped. */
+	setShowHiddenInModule(viewId: string, modulePath: string, show: boolean): void {
+		if (this.isShowHiddenInModule(viewId, modulePath) === show) return;
+		const modules = { ...(this.showHiddenModuleItems[viewId] ?? {}) };
+		if (show) modules[modulePath] = true;
+		else delete modules[modulePath];
+		const next = { ...this.showHiddenModuleItems };
+		if (Object.keys(modules).length > 0) next[viewId] = modules;
+		else delete next[viewId];
+		this.showHiddenModuleItems = next;
+		this.persistDebounced();
 	}
 
 	/** PR 10: whether a module-internal subfolder should render expanded in a Module Contents modal.

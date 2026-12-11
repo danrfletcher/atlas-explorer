@@ -17,7 +17,7 @@ describe("data compatibility (a v0.2.1 data.json)", () => {
 		expect(Object.keys(DEFAULT_SETTINGS).sort()).toEqual([...Object.keys(data.settings), "noAutoPromoteFolders", "highlightOpenNote", "mcpServerEnabled", "autoPromotion", "tephraEnabled", "tephraSourceSettings", "tephraLinkFallback", "tephraLinks", "tephraPromotedRoots", "tephraExcludes"].sort());
 	});
 
-	it("persisted AtlasData keys are the v0.2.1 fixture's keys plus PR-2's new fields and the hierarchies version", () => {
+	it("persisted AtlasData keys are the v0.2.1 fixture's keys plus PR-2's new fields, the hierarchies version and Show hidden", () => {
 		const main = read("src/main.ts");
 		const block = main.slice(main.indexOf("await this.saveData({"), main.indexOf("} satisfies AtlasData"));
 		const keys = [...block.matchAll(/^\s+(\w+):/gm)].map((m) => m[1]).sort();
@@ -26,7 +26,7 @@ describe("data compatibility (a v0.2.1 data.json)", () => {
 		// doesn't silently hide in this list the way PR-2's did before.
 		const newPr2Keys = ["dismissedByView", "dismissedGlobal", "addedItems", "hiddenModuleItems"]; // hiddenModuleItems: atlas-17 PR-2
 		// hierarchiesVersion: Hierarchies per item PR-1, the marker that the stored views are in the hierarchies shape.
-		const hierarchiesKeys = ["hierarchiesVersion"];
+		const hierarchiesKeys = ["hierarchiesVersion", "showHiddenModuleItems"]; // showHiddenModuleItems: PR-4, the per-module per-view Show hidden choice
 		expect(keys).toEqual([...Object.keys(data), ...newPr2Keys, ...hierarchiesKeys].sort());
 	});
 

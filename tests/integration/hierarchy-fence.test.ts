@@ -97,6 +97,64 @@ describe("F1: no new row-menu entry, and the menu does not change with the hiera
 	});
 });
 
+describe("F1 (PR-4): Hide / Unhide appears only on Module-contents rows", () => {
+	it("the bucket-row, module-row and Atlas-Folder menus carry no Hide, Unhide or Show hidden entry", () => {
+		const { vm, view } = rows();
+		const moduleNode = vm.placeUnit(view.id, MODULE, null)!;
+		vm.placeUnit(view.id, FILE, null);
+		const folderNode = vm.addMetaFolder(view.id, null, "Group")!;
+		const walked = [
+			menuTitles(unitMenu(MODULE), vm, view),
+			menuTitles(unitMenu(FILE), vm, view),
+			menuTitles((fake) => void proto.showMetaFolderMenu.call(fake, new MouseEvent("contextmenu"), folderNode, view, []), vm, view),
+		];
+		void moduleNode;
+		for (const titles of walked) {
+			expect(titles.length).toBeGreaterThan(3); // a real menu was walked, not an empty one
+			expect(titles.filter((t) => /^(un)?hide|hidden/i.test(t))).toEqual([]);
+		}
+	});
+
+	it("the inbox-row menu carries no Hide, Unhide or Show hidden entry for a file, a module or a block", () => {
+		const { view } = rows();
+		for (const ref of [FILE, MODULE, { kind: "block", path: "_pool/20260101000000-abcd.md" } as UnitRef]) {
+			let built: Menu | undefined;
+			vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
+				built = this;
+			});
+			const fake: Record<string, unknown> = {
+				plugin: { app: new App(), settings: { ...DEFAULT_SETTINGS }, unitIndex: { getUnits: () => [], isDismissed: () => false, isAddedItem: () => false }, viewsManager: undefined, statusesManager: undefined },
+				openRef: vi.fn(),
+				openModuleContentsModal: vi.fn(),
+			};
+			try {
+				proto.showInboxUnitMenu.call(fake, new MouseEvent("contextmenu"), ref, view);
+			} catch {
+				// A bare fake may lack a collaborator some entries need; the titles added before it are still checked.
+			}
+			const titles = built?.titles() ?? [];
+			expect(titles.filter((t) => /^(un)?hide|hidden/i.test(t)), ref.kind).toEqual([]);
+		}
+	});
+
+	it("in src, the only Hide / Unhide menu entries are the Module-contents row and the inbox's existing Unhide for a revealed-dismissed row; none is titled Show hidden", () => {
+		const hits: string[] = [];
+		for (const name of ["explorer-view", "views", "modals", "commands", "f10-commands", "swap", "add-under", "settings", "main"]) {
+			const text = readFileSync(`src/${name}.ts`, "utf8");
+			for (const m of text.matchAll(/setTitle\(([^)]*)\)/g)) if (/hide|hidden/i.test(m[1]) && !/dismiss/i.test(m[1])) hits.push(`${name}: ${m[1]}`);
+		}
+		// The second is the dismiss menu's Unhide (a revealed-dismissed inbox row), which predates this PR.
+		expect(hits).toEqual(['explorer-view: hidden ? "Unhide" : "Hide"', 'explorer-view: "Unhide"']);
+	});
+
+	it("no command, setting or hotkey was added for it", () => {
+		for (const name of ["commands", "f10-commands", "settings"]) {
+			const text = readFileSync(`src/${name}.ts`, "utf8");
+			expect(text, name).not.toMatch(/show.?hidden/i);
+		}
+	});
+});
+
 describe("F5: no 'where did it go' pill on inbox rows after a switch or a delete", () => {
 	it("an inbox row drawn after a switch and after a Meta delete carries only its own pills", () => {
 		const fx = buildFixture({ autoPromotion: true });
