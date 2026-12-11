@@ -6,6 +6,7 @@
  * as real `TFile`/`TFolder`s), jsdom's missing layout (the section harness), the Tephra daemon (PR-2's fake server,
  * on an ephemeral port, now also answering `unit.list`) and its push channel (`push()` is what a `graph:changed`
  * frame looks like to the client). Not a `*.test.ts` file, so vitest's include glob skips it. */
+import { RemoteServices } from "../src/remote-services";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +72,9 @@ export interface SourcesRig {
 		gate: Promise<void> | null;
 	};
 	plugin: Record<string, unknown>;
+	/** Atlas-28: the fold state the rig's `isInboxSourceExpanded` / `setInboxSourceExpanded` read and write, as
+	 * `AtlasPlugin` keeps `expandedInboxSources`. `saves` counts the writes that changed it. */
+	fold: { expanded: Set<string>; saves: number };
 	/** PR-12: the promoter wired as `main.ts` wires it (null unless the rig was made with the `promote` option), and
 	 * what it said to the user (Notices) and asked (confirm texts, answered with `promote.answer`). */
 	promoter: SourcePromoter | null;
@@ -99,6 +103,12 @@ export async function makeSourcesRig(
 		methods?: Record<string, (params: unknown) => unknown>;
 		/** PR-12: wire the promoted-roots sync and the promoter as `main.ts` does. `answer` is what the confirm says. */
 		promote?: { vaultPath?: string; answer?: () => Promise<boolean> };
+		/** Atlas-28: the fold keys (`notes` or a source name) that start unfolded. Omitted: every source is unfolded, so a
+		 * test that reads a source's rows sees them; pass `[]` to start as a new install does, all folded. */
+		expanded?: string[];
+		/** Atlas-28: wire `plugin.remote` (`RemoteServices`) as `main.ts` does, over the rig's connection: what Keep
+		 * downloaded and Cache downloaded files act through. Its refresh re-checks Tephra, as `main.ts`'s does. */
+		remoteServices?: boolean;
 	} = {}
 ): Promise<SourcesRig> {
 	const vaultPaths = options.vaultPaths ?? sourcesVaultPaths();
@@ -141,9 +151,21 @@ export async function makeSourcesRig(
 	const notices: string[] = [];
 	const confirms: string[] = [];
 
+	// With no `expanded` option every key is unfolded unless a test folds it: the set then holds the folded ones.
+	const unfoldAll = options.expanded === undefined;
+	const fold = { expanded: new Set<string>(options.expanded ?? []), saves: 0 };
 	const plugin: Record<string, unknown> = {
 		app,
 		settings,
+		isInboxSourceExpanded: (key: string) => (unfoldAll ? !fold.expanded.has(key) : fold.expanded.has(key)),
+		setInboxSourceExpanded: (key: string, expanded: boolean) => {
+			const has = fold.expanded.has(key);
+			const wantIn = unfoldAll ? !expanded : expanded;
+			if (has === wantIn) return;
+			if (wantIn) fold.expanded.add(key);
+			else fold.expanded.delete(key);
+			fold.saves++;
+		},
 		unitIndex,
 		viewsManager,
 		statusesManager: makeStatusesManager(),
@@ -160,6 +182,26 @@ export async function makeSourcesRig(
 		tephraConnection: connection,
 		getVaultBasePath: () => options.promote?.vaultPath ?? "",
 	};
+	if (options.remoteServices) {
+		plugin.remote = new RemoteServices({
+			getConnection: () => connection,
+			dataDir: () => dir,
+			vaultHasFile: (path) => app.vault.getAbstractFileByPath(path) !== null,
+			ensureLinks: async () => {},
+			openVaultFile: async () => false,
+			openUrl: () => {},
+			notify: (message) => {
+				notices.push(message);
+				return () => {};
+			},
+			confirm: async (message) => {
+				confirms.push(message);
+				return true;
+			},
+			sleep: async () => {},
+			refresh: () => connection.requestCheck(),
+		});
+	}
 	let promoter: SourcePromoter | null = null;
 	let unbindRoots: () => void = () => {};
 	let sourceLinks: SourceLinkController | null = null;
@@ -188,6 +230,7 @@ export async function makeSourcesRig(
 		});
 	}
 	const h = makeSectionHarness({ real: plugin });
+	h.setViewportHeight(100_000); // the Inbox is one virtual list now: draw every row unless a test narrows the window
 	const explorer = h.explorer as unknown as {
 		leaf: unknown;
 		registerEvent: unknown;
@@ -223,6 +266,7 @@ export async function makeSourcesRig(
 		connection,
 		daemon,
 		plugin,
+		fold,
 		promoter,
 		notices,
 		confirms,
@@ -252,8 +296,67 @@ export async function makeSourcesRig(
 	};
 }
 
-/** Rows' text in one Inbox section. */
-export const sectionRows = (section: Element): string[] => [...section.querySelectorAll(".atlas-inbox-spacer .atlas-row")].map((el) => (el.querySelector(".atlas-row-text")?.textContent ?? ""));
-export const sectionEl = (h: SectionHarness, name: string | null): HTMLElement => h.panel().querySelector<HTMLElement>(name === null ? ".atlas-inbox:not(.atlas-inbox-source)" : `.atlas-inbox-source[data-source="${name}"]`)!;
-export const sectionTitles = (h: SectionHarness): string[] => [...h.panel().querySelectorAll(".atlas-inbox > .atlas-section-header .atlas-section-title")].map((el) => el.textContent ?? "");
+/** Atlas-28: the Inbox is one section whose root rows are the sources. These helpers keep the per-source reading the
+ * tests were written against: `sectionEl(h, name)` is a view of one source's root row and the unit rows drawn under it
+ * (`name` null: the vault's root row), and `sectionEl(h, "inbox")` the Inbox header alone. */
+const inboxRows = (h: SectionHarness): HTMLElement[] =>
+	[...h.panel().querySelectorAll<HTMLElement>(".atlas-inbox-spacer > .atlas-row")].sort((a, b) => parseFloat(a.style.top || "0") - parseFloat(b.style.top || "0"));
+export const sourceRowEl = (h: SectionHarness, name: string | null): HTMLElement | null =>
+	h.panel().querySelector<HTMLElement>(`.atlas-row-inbox-source[data-source-key="${name === null ? "inbox" : `source:${name}`}"]`);
+/** The unit rows drawn under a source's root row, in order. */
+export const rowsUnder = (h: SectionHarness, name: string | null): HTMLElement[] => {
+	const rows = inboxRows(h);
+	const at = rows.findIndex((el) => el === sourceRowEl(h, name));
+	if (at === -1) return [];
+	const out: HTMLElement[] = [];
+	for (const el of rows.slice(at + 1)) {
+		if (el.classList.contains("atlas-row-inbox-source")) break;
+		out.push(el);
+	}
+	return out;
+};
+export interface SectionView {
+	/** The source's root row (the Inbox header for `inbox`): where its right-click menu and markers live. */
+	header: HTMLElement;
+	rows: HTMLElement[];
+	querySelector: <T extends HTMLElement = HTMLElement>(selector: string) => T | null;
+	querySelectorAll: <T extends HTMLElement = HTMLElement>(selector: string) => T[];
+	readonly textContent: string;
+	readonly outerHTML: string;
+}
+export const sectionEl = (h: SectionHarness, name: string | null): SectionView => {
+	const root = name === null ? sourceRowEl(h, null) : sourceRowEl(h, name);
+	const header = (root ?? h.panel().querySelector<HTMLElement>(".atlas-inbox > .atlas-section-header"))!;
+	const rows = root ? rowsUnder(h, name) : [];
+	const parts = root ? [root, ...rows] : [];
+	const search = <T extends HTMLElement>(selector: string): T[] => {
+		const scoped = selector.replace(/^:scope > /, "");
+		if (scoped === ".atlas-section-header" || scoped === ".atlas-meta-children") return scoped === ".atlas-section-header" ? [header as T] : [];
+		const hits: T[] = [];
+		for (const part of parts) {
+			if (part.matches(scoped)) hits.push(part as T);
+			hits.push(...part.querySelectorAll<T>(scoped));
+		}
+		return hits;
+	};
+	return {
+		header,
+		rows,
+		querySelector: <T extends HTMLElement>(selector: string) => search<T>(selector)[0] ?? null,
+		querySelectorAll: <T extends HTMLElement>(selector: string) => search<T>(selector),
+		get textContent() {
+			return parts.map((el) => el.textContent ?? "").join("");
+		},
+		get outerHTML() {
+			return parts.map((el) => el.outerHTML).join("");
+		},
+	};
+};
+/** Rows' text under one source's root row. */
+export const sectionRows = (section: SectionView): string[] => section.rows.map((el) => el.querySelector(".atlas-row-text")?.textContent ?? "");
+/** The Inbox header's title, then one `[name]` for each Tephra source row (the vault's root row has none). */
+export const sectionTitles = (h: SectionHarness): string[] => [
+	...[...h.panel().querySelectorAll(".atlas-inbox > .atlas-section-header .atlas-section-title")].map((el) => el.textContent ?? ""),
+	...[...h.panel().querySelectorAll<HTMLElement>(".atlas-row-inbox-source")].filter((el) => el.dataset.sourceKey !== "inbox").map((el) => `[${el.querySelector(".atlas-row-text")?.textContent ?? ""}]`),
+];
 export const rowByKey = (h: SectionHarness, key: string): HTMLElement => h.panel().querySelector<HTMLElement>(`.atlas-inbox [data-select-key="${key}"]`)!;

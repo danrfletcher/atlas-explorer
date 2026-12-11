@@ -113,6 +113,7 @@ async function startArrangeServer(
 	plugin.linkSuggest = undefined;
 	plugin.mcpServer = null;
 	plugin.expandedModuleFolders = new Set<string>();
+	plugin.expandedInboxSources = new Set<string>();
 	plugin.settings = { ...DEFAULT_SETTINGS, mcpServerEnabled: true };
 	plugin.apiHeadersStore = new Map<string, unknown>();
 	plugin.folderSourcePathStore = new Map<string, string>();

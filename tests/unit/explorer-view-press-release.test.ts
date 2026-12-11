@@ -146,6 +146,48 @@ describe("Atlas #16 (E8) — right-click keeps the hold while the context menu i
 		expect(env.renderNow).toHaveBeenCalledTimes(1);
 	});
 
+	it("menu closed with the keyboard (no pointer event after): the held render still runs, once", async () => {
+		await pressAndRequest({ buttons: 2, button: 2 });
+		pointer("contextmenu", row, { buttons: 2, button: 2 });
+		const menu = openMenu();
+		pointer("pointerup", row, { button: 2 });
+		await vi.advanceTimersByTimeAsync(50);
+		expect(env.renderNow).not.toHaveBeenCalled();
+
+		menu.remove(); // Escape: Obsidian removes the menu, and nothing moves the pointer
+		await flush(env);
+		expect(env.renderNow).toHaveBeenCalledTimes(1);
+	});
+
+	it("a render requested after the menu was closed with the keyboard is not held (Tephra coming back)", async () => {
+		pointer("pointerdown", row, { buttons: 2, button: 2 });
+		pointer("contextmenu", row, { buttons: 2, button: 2 });
+		const menu = openMenu();
+		pointer("pointerup", row, { button: 2 });
+		await vi.advanceTimersByTimeAsync(0);
+		menu.remove();
+		await vi.advanceTimersByTimeAsync(0);
+
+		env.ex.refreshForTephra();
+		await flush(env);
+		expect(env.renderNow).toHaveBeenCalledTimes(1);
+	});
+
+	it("a menu closing after a newer press began does not cut that press short", async () => {
+		pointer("pointerdown", row, { buttons: 2, button: 2 });
+		pointer("contextmenu", row, { buttons: 2, button: 2 });
+		const menu = openMenu();
+		await vi.advanceTimersByTimeAsync(0); // the watcher has seen the menu open
+		await pressAndRequest({ buttons: 1 }); // a new press inside the pane; the render stays held
+		menu.remove();
+		await vi.advanceTimersByTimeAsync(50);
+		expect(env.renderNow).not.toHaveBeenCalled();
+
+		pointer("pointerup", row);
+		await flush(env);
+		expect(env.renderNow).toHaveBeenCalledTimes(1);
+	});
+
 	it("menu closed (a row with no menu): pointerup after contextmenu releases at once", async () => {
 		await pressAndRequest({ buttons: 2, button: 2 });
 		pointer("contextmenu", row, { buttons: 2, button: 2 });

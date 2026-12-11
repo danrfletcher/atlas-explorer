@@ -4,6 +4,8 @@ import {
 	isListableTopLevelName,
 	owningSourceName,
 	parseUnitList,
+	pruneExpandedInboxSources,
+	sanitizeExpandedInboxSources,
 	sourceUnitsFromEntries,
 	VAULT_SECTION_KEY,
 } from "../../src/inbox-sections";
@@ -31,12 +33,12 @@ describe("groupInboxSections (G1)", () => {
 			[{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: vaultUnits.map((u) => u.path) }],
 		],
 		[
-			"vault first, then the others A-Z case-insensitively; the vault is matched as `notes` and gets no section of its own",
+			"the vault and the sources sort A-Z together, case-insensitively; the vault is matched as `notes` (here also its default label) and gets no row of its own",
 			{ enabled: true, sources: [src("tephra"), src("Zed"), src("notes"), src("alpha"), src("Beta")], units: vaultUnits },
 			[
-				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: vaultUnits.map((u) => u.path) },
 				{ key: "source:alpha", kind: "source", missing: false, paths: [] },
 				{ key: "source:Beta", kind: "source", missing: false, paths: [] },
+				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: vaultUnits.map((u) => u.path) },
 				{ key: "source:tephra", kind: "source", missing: false, paths: [] },
 				{ key: "source:Zed", kind: "source", missing: false, paths: [] },
 			],
@@ -70,16 +72,16 @@ describe("groupInboxSections (G1)", () => {
 			"an empty source keeps its section with no rows",
 			{ enabled: true, sources: [src("empty")], units: [] },
 			[
-				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: [] },
 				{ key: "source:empty", kind: "source", missing: false, paths: [] },
+				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: [] },
 			],
 		],
 		[
 			"a missing source keeps its section, flagged, with no rows even if units still point under it",
 			{ enabled: true, sources: [src("gone", "missing"), src("tephra")], units: [file("Sources/gone/a.md"), file("Sources/tephra/b.md")] },
 			[
-				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: [] },
 				{ key: "source:gone", kind: "source", missing: true, paths: [] },
+				{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: [] },
 				{ key: "source:tephra", kind: "source", missing: false, paths: ["Sources/tephra/b.md"] },
 			],
 		],
@@ -119,6 +121,51 @@ describe("groupInboxSections (G1)", () => {
 	it("ignores a source name that isn't a safe single segment", () => {
 		const sections = groupInboxSections({ enabled: true, sources: [src("a/b"), src(".."), src("ok")], units: [] });
 		expect(sections.map((s) => s.key)).toEqual([VAULT_SECTION_KEY, "source:ok"]);
+	});
+
+	// Atlas-28 (G3): the vault is a root row labelled with the vault's name and sorted with the sources.
+	it("the vault row is labelled with the vault's name, folds under `notes`, and sorts among the sources by that name", () => {
+		const sections = groupInboxSections({ enabled: true, vaultDisplayName: "My Vault", sources: [src("zeta"), src("alpha"), src("notes"), src("Mango")], units: [] });
+		expect(sections.map((s) => [s.displayName, s.foldKey, s.key])).toEqual([
+			["alpha", "alpha", "source:alpha"],
+			["Mango", "Mango", "source:Mango"],
+			["My Vault", "notes", VAULT_SECTION_KEY],
+			["zeta", "zeta", "source:zeta"],
+		]);
+	});
+
+	it("a source named exactly like the vault's label sorts after it, whatever order the sources arrive in; a case-variant tie breaks on the raw name", () => {
+		const a = groupInboxSections({ enabled: true, vaultDisplayName: "work", sources: [src("work"), src("Work"), src("zed")], units: [] });
+		const b = groupInboxSections({ enabled: true, vaultDisplayName: "work", sources: [src("zed"), src("Work"), src("work")], units: [] });
+		expect(a.map((s) => s.key)).toEqual(b.map((s) => s.key));
+		expect(a.map((s) => s.key)).toEqual(["source:Work", VAULT_SECTION_KEY, "source:work", "source:zed"]);
+	});
+
+	it("the Tephra source called `Notes` is the vault too: no row of its own, and its units are not claimed", () => {
+		const sections = groupInboxSections({ enabled: true, vaultDisplayName: "Vault", sources: [src("Notes")], units: [file("Home.md")] });
+		expect(sections.map((s) => s.key)).toEqual([VAULT_SECTION_KEY]);
+		expect(sections[0].units.map((u) => u.path)).toEqual(["Home.md"]);
+	});
+
+	it("toggle off: the one vault section ignores the sources and carries the vault's label", () => {
+		const sections = groupInboxSections({ enabled: false, vaultDisplayName: "Vault", sources: [src("alpha")], units: vaultUnits });
+		expect(sections.map((s) => [s.key, s.displayName, s.foldKey])).toEqual([[VAULT_SECTION_KEY, "Vault", "notes"]]);
+	});
+});
+
+describe("sanitizeExpandedInboxSources / pruneExpandedInboxSources (Atlas-28 G4)", () => {
+	it("keeps the strings, drops everything else and repeats, and never throws", () => {
+		expect(sanitizeExpandedInboxSources(["notes", "tephra", "tephra", "", 3, null, { a: 1 }, ["x"], "whoop"])).toEqual(["notes", "tephra", "whoop"]);
+		for (const bad of [undefined, null, 5, "notes", {}, { length: 2 }]) expect(sanitizeExpandedInboxSources(bad)).toEqual([]);
+	});
+
+	it("prunes only when Tephra is online and has answered; `notes` always stays", () => {
+		const listed = ["tephra"];
+		expect(pruneExpandedInboxSources(["notes", "tephra", "gone"], listed, { online: true, checked: true })).toEqual(["notes", "tephra"]);
+		expect(pruneExpandedInboxSources(["notes", "tephra"], listed, { online: true, checked: true })).toBeNull();
+		expect(pruneExpandedInboxSources(["notes", "tephra", "gone"], [], { online: false, checked: true })).toBeNull();
+		expect(pruneExpandedInboxSources(["notes", "tephra", "gone"], [], { online: true, checked: false })).toBeNull();
+		expect(pruneExpandedInboxSources([], listed, { online: true, checked: true })).toBeNull();
 	});
 });
 
@@ -223,8 +270,8 @@ describe("sections with promoted sources (PR-12)", () => {
 			units: [file("Weekly.md"), file("Projects/Atlas/Plan.md"), file("Sources/tephra/Cargo.toml"), file("Sources/tephra/crates/tephrad/src/a.rs"), mod("Sources/tephra/crates/tephractl")],
 		});
 		expect(summarise(sections)).toEqual([
-			{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: ["Weekly.md"] },
 			{ key: "source:atlas", kind: "source", missing: false, paths: ["Projects/Atlas/Plan.md"] },
+			{ key: VAULT_SECTION_KEY, kind: "vault", missing: false, paths: ["Weekly.md"] },
 			{ key: "source:tephra", kind: "source", missing: false, paths: ["Sources/tephra/Cargo.toml", "Sources/tephra/crates/tephractl"] },
 			{ key: "source:tephrad", kind: "source", missing: false, paths: ["Sources/tephra/crates/tephrad/src/a.rs"] },
 		]);

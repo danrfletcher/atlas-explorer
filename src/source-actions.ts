@@ -41,6 +41,8 @@ export interface SourceActionsDeps {
 	linkSources?: (sources: TephraSource[]) => TephraSource[];
 	/** The Add GitHub repository / Add Google Drive folder dialog; replaced by tests only. */
 	openRemoteAddDialog?: typeof openRemoteAddDialog;
+	/** Atlas-28 (G4): a source was unregistered, so its Inbox fold key goes. Called once Tephra has accepted the removal. */
+	onSourceRemoved?: (name: string) => void;
 }
 
 export const TEPHRA_NOT_RUNNING = "Tephra isn't running";
@@ -301,6 +303,7 @@ export class SourceActions {
 					return;
 				}
 			}
+			this.deps.onSourceRemoved?.(name);
 			connection.requestCheck(); // the section goes now, not at the next 10 s check
 			const remaining = (this.deps.linkSources ?? ((list) => list))(connection.getSnapshot().sources.filter((source) => source.name !== name));
 			const outcome = await this.deps.sourcesFolder.removeSource(name, remaining);

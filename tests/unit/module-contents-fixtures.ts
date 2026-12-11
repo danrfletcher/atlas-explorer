@@ -53,6 +53,7 @@ export function makeModuleRig(files: string[], folders: string[], hidden: Record
 		flushSave,
 		saveManualPromotions,
 		expandedModuleFolders: expanded,
+		expandedInboxSources: new Set<string>(),
 	});
 
 	const render = vi.fn(async () => {});

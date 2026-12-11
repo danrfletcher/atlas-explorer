@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stuckScrollTarget } from "../src/explorer-view";
 import { makeSectionHarness, SectionHarness } from "./explorer-header-fixtures";
-import { makeSourcesRig, SourcesRig, fixtureEntries } from "./sources-explorer-fixture";
+import { makeSourcesRig, SourcesRig, fixtureEntries, sourceRowEl } from "./sources-explorer-fixture";
 
 // PR-1.B1: the JS pinning emulation (`computeStickyHeaders`, `updateStickyHeaders`, the scroll
 // listener, the per-header `translateY` transforms and `scroll-padding-top`/`-bottom`) is gone, so
@@ -279,11 +279,12 @@ describe("stylesheet: .atlas-section-header is a native sticky rule (F1, F2, F3,
 	});
 });
 
-// PR-4 (G1, E12): N Tephra source headers. The real explorer over a vault and three sources big enough to scroll
-// (the sources-vault fixture's layout, each source with 20 more files), through the real connection. jsdom has no
-// layout, so the section harness lays the sections out from the DOM (header 28 px, 28 px rows, a 300 px viewport)
-// and the expected numbers below are worked out from that DOM here, not by the code under test.
-describe("N source headers stack and stick in order, and a title click lands each on stuckScrollTarget (G1, E12)", () => {
+// PR-4 (G1, E12), Atlas-28 (G2): the Inbox is one section now, however many sources there are; a source is a row in
+// its virtualised list, not a header of its own. The real explorer over a vault and three sources big enough to
+// scroll, through the real connection. jsdom has no layout, so the section harness lays the sections out from the DOM
+// (header 28 px, 28 px rows, a 300 px viewport) and the expected numbers below are worked out from that DOM here, not
+// by the code under test.
+describe("the one Inbox section stacks under the bucket's header and a title click lands it on stuckScrollTarget (G2, E12)", () => {
 	let rig: SourcesRig | null = null;
 	afterEach(async () => {
 		await rig?.teardown();
@@ -307,75 +308,63 @@ describe("N source headers stack and stick in order, and a title click lands eac
 		return made;
 	};
 	const sections = (r: SourcesRig) => [...r.h.panel().querySelectorAll<HTMLElement>(".atlas-explorer-scroll > .atlas-section")];
-	/** Where each section's header sits in the content (the heights of everything before it), from the DOM. */
-	const expectedTops = (r: SourcesRig) => {
-		let top = 0;
-		const tops = sections(r).map((section) => {
-			const here = top;
-			const content = section.querySelector(":scope > .atlas-meta-children")!.classList.contains("is-collapsed")
-				? 0
-				: section.classList.contains("atlas-bucket")
-				? section.querySelectorAll(".atlas-row").length * ROW
-				: parseFloat(section.querySelector<HTMLElement>(".atlas-inbox-spacer")!.style.height);
-			top += HEADER + content;
-			return here;
-		});
-		return { tops, max: top - VIEWPORT };
-	};
 
-	it("lays out bucket, Inbox and the three sources in order, each header stacked under the ones above and pinned above the ones below", async () => {
+	it("lays out the bucket and one Inbox, whatever the number of sources, with only the Inbox header stacked under the bucket's", async () => {
 		rig = await open();
 		const all = sections(rig);
-		expect(all.map((el) => el.querySelector(".atlas-section-title")!.textContent)).toEqual(["View", "Inbox", "[alpha]", "[tephra]", "[whoop]"]);
-		const sourceSections = all.slice(2);
-		expect(sourceSections.map((el) => el.style.getPropertyValue("--atlas-section-top"))).toEqual(["56px", "84px", "112px"]);
-		expect(sourceSections.map((el) => el.style.getPropertyValue("--atlas-section-bottom"))).toEqual(["56px", "28px", "0px"]);
-		expect(all[1].style.getPropertyValue("--atlas-section-bottom")).toBe("84px");
-		expect(rig.h.body().classList.contains("atlas-sticky-disabled")).toBe(false);
-	});
-
-	it("each source header is a sticky rule fed by those variables, in the stylesheet", () => {
-		const css = readFileSync(join(__dirname, "..", "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-		const rule = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g)).find((m) => m[1].trim() === ".atlas-inbox.atlas-inbox-source > .atlas-section-header");
-		expect(rule).toBeDefined();
-		expect(rule![2]).toMatch(/top\s*:\s*var\(--atlas-section-top/);
-		expect(rule![2]).toMatch(/bottom\s*:\s*var\(--atlas-section-bottom/);
-	});
-
-	it("a title click on each header, in turn, scrolls to that header's stuckScrollTarget with every header before it stacked above", async () => {
-		rig = await open();
-		const all = sections(rig);
-		const { tops, max } = expectedTops(rig);
-		const wanted = all.map((_, i) => stuckScrollTarget(tops[i], HEADER * i, max));
-		// The Inbox header already sits directly under the bucket's at the top (target 0); each source header's target
-		// is further down than the one before, and none is clamped to the end.
-		expect(wanted[1]).toBe(0);
-		expect(wanted.slice(2).every((top) => top > 0 && top < max)).toBe(true);
-		expect(wanted.slice(2)).toEqual([...wanted.slice(2)].sort((a, b) => a - b));
-		expect(new Set(wanted.slice(2)).size).toBe(3);
-
-		for (let i = 1; i < all.length; i++) {
-			rig.h.scrollTo(wanted[i] === 0 ? 500 : 0); // away from the target, so the click has a scroll to make
-			rig.h.scrollCalls.length = 0;
-			all[i].querySelector<HTMLElement>(".atlas-section-title")!.click();
-			expect(rig.h.scrollCalls.map((call) => call.top), `header ${i}`).toEqual([wanted[i]]);
-			expect(rig.h.body().scrollTop, `header ${i}`).toBe(wanted[i]);
-			// Stuck: this header sits directly under the i headers before it, and each of those is stacked at the top.
-			expect(all[i].querySelector<HTMLElement>(":scope > .atlas-section-header")!.getBoundingClientRect().top, `header ${i}`).toBe(HEADER * i);
+		expect(all.map((el) => el.querySelector(".atlas-section-title")!.textContent)).toEqual(["View", "Inbox"]);
+		expect(rig.h.panel().querySelectorAll(".atlas-inbox-source")).toHaveLength(0);
+		for (const section of all) {
+			expect(section.style.getPropertyValue("--atlas-section-top")).toBe("");
+			expect(section.style.getPropertyValue("--atlas-section-bottom")).toBe("");
 		}
+		expect(rig.h.body().classList.contains("atlas-sticky-disabled")).toBe(false);
+		// the vault and the three sources are four root rows of that one list (the header's badge counts them)
+		expect(rig.h.inboxHeader().querySelector(".atlas-count-badge")?.textContent).toBe("4");
 	});
 
-	it("the same holds after a collapse and a Tephra-driven re-render: the targets follow the new heights", async () => {
+	it("the stylesheet has no sticky rule left for per-source headers", () => {
+		const css = readFileSync(join(__dirname, "..", "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		expect(css).not.toMatch(/\.atlas-inbox\.atlas-inbox-source/);
+		expect(css).not.toMatch(/--atlas-section-top/);
+		expect(css).not.toMatch(/--atlas-section-bottom/);
+	});
+
+	it("a title click on the Inbox header scrolls to its stuckScrollTarget, the bucket's header stacked above it", async () => {
 		rig = await open();
-		sections(rig)[2].querySelector<HTMLElement>(":scope > .atlas-section-header > .atlas-chevron")!.click(); // collapse [alpha]
+		const all = sections(rig);
+		const bucketContent = all[0].querySelectorAll(".atlas-row").length * ROW;
+		const inboxTop = HEADER + bucketContent;
+		const inboxContent = parseFloat(all[1].querySelector<HTMLElement>(".atlas-inbox-spacer")!.style.height);
+		const max = inboxTop + HEADER + inboxContent - VIEWPORT;
+		const wanted = stuckScrollTarget(inboxTop, HEADER, max);
+		// The Inbox header already sits directly under the bucket's at the top, so its target is 0.
+		expect(wanted).toBe(0);
+		expect(max).toBeGreaterThan(0);
+
+		rig.h.scrollTo(500); // away from the target, so the click has a scroll to make
+		rig.h.scrollCalls.length = 0;
+		all[1].querySelector<HTMLElement>(".atlas-section-title")!.click();
+		expect(rig.h.scrollCalls.map((call) => call.top)).toEqual([wanted]);
+		expect(rig.h.body().scrollTop).toBe(wanted);
+		expect(all[1].querySelector<HTMLElement>(":scope > .atlas-section-header")!.getBoundingClientRect().top).toBe(HEADER);
+	});
+
+	it("the same holds after a source folds and a Tephra-driven re-render: the target follows the new height", async () => {
+		rig = await open();
+		sourceRowEl(rig.h, "alpha")!.querySelector<HTMLElement>(".atlas-chevron")!.click();
 		await rig.settle();
 		await rig.check();
-		const { tops, max } = expectedTops(rig);
 		const all = sections(rig);
-		expect(tops[3] - tops[2]).toBe(HEADER); // a collapsed section is its header alone
-		rig.h.scrollTo(0);
+		const bucketContent = all[0].querySelectorAll(".atlas-row").length * ROW;
+		const inboxTop = HEADER + bucketContent;
+		const inboxContent = parseFloat(all[1].querySelector<HTMLElement>(".atlas-inbox-spacer")!.style.height);
+		// vault (12 notes) + tephra (20) + whoop (20) + four root rows; [alpha] contributes its root row only
+		expect(inboxContent).toBe((4 + 12 + 20 + 20) * ROW);
+		const max = inboxTop + HEADER + inboxContent - VIEWPORT;
+		rig.h.scrollTo(500);
 		rig.h.scrollCalls.length = 0;
-		all[4].querySelector<HTMLElement>(".atlas-section-title")!.click(); // [whoop]
-		expect(rig.h.scrollCalls.map((call) => call.top)).toEqual([stuckScrollTarget(tops[4], HEADER * 4, max)]);
+		all[1].querySelector<HTMLElement>(".atlas-section-title")!.click();
+		expect(rig.h.scrollCalls.map((call) => call.top)).toEqual([stuckScrollTarget(inboxTop, HEADER, max)]);
 	});
 });

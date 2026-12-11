@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Menu } from "obsidian";
 import { tephraStatusLabel } from "../../src/tephra-status-bar";
-import { makeSourcesRig, sectionEl, sectionRows, sectionTitles, type SourcesRig } from "../sources-explorer-fixture";
+import { TEPHRA_OFFLINE_TOOLTIP } from "../../src/menu-item-tooltip";
+import { makeSourcesRig, sectionEl, sectionRows, sectionTitles, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 
 // PR-9 (G13, GP10, E1, F10): the Inbox's sections when Tephra stops, comes back, or has not answered yet. The real
 // explorer, `UnitIndex`, `ViewsManager` and `TephraConnection` over the fixture vault; the daemon is the fake
@@ -142,6 +144,63 @@ describe("GP10: Tephra stops, then comes back", () => {
 		await rig.check();
 		expect(JSON.stringify(rig.settings)).toBe(before);
 		expect(flush).not.toHaveBeenCalled();
+	});
+});
+
+describe("Atlas-28 (E1, G6): the root rows' actions while Tephra is down, and after it is back", () => {
+	const menuOn = (el: HTMLElement): Menu => {
+		let built: Menu | undefined;
+		const show = vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
+			built = this;
+		} as never);
+		el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+		show.mockRestore();
+		return built!;
+	};
+	const plusOn = (name: string | null) => sourceRowEl(rig!.h, name)!.querySelector<HTMLElement>(".atlas-source-add-btn")!;
+	const tooltipOf = (el: HTMLElement): string | null => {
+		document.body.appendChild(el);
+		el.dispatchEvent(new MouseEvent("mouseenter"));
+		const text = document.querySelector(".atlas-tephra-tooltip")?.textContent ?? null;
+		el.dispatchEvent(new MouseEvent("mouseleave"));
+		el.remove();
+		return text;
+	};
+	const sourceMenuState = (name: string | null) => menuOn(sourceRowEl(rig!.h, name)!).items.map((item) => [item.title, item.disabled]);
+
+	it("offline: each non-vault row's Add file and Rename are disabled with the offline tooltip, Remove is not, the vault's Add file is enabled, and its row is the one it was", async () => {
+		rig = await makeSourcesRig();
+		const vaultRow = () => sourceRowEl(rig!.h, null)!.outerHTML;
+		const vaultBefore = vaultRow();
+		const online = sourceMenuState("whoop");
+		expect(online).toEqual([["Add file from whoop…", false], ["Rename", false], ["Remove", false]]);
+
+		rig.daemon.down = true;
+		await rig.check();
+		for (const name of sourceNames) {
+			expect(sourceMenuState(name)).toEqual([[`Add file from ${name}…`, true], ["Rename", true], ["Remove", false]]);
+			expect(plusOn(name).getAttribute("aria-disabled")).toBe("true");
+			expect(tooltipOf(plusOn(name))).toBe(TEPHRA_OFFLINE_TOOLTIP);
+			for (const item of menuOn(sourceRowEl(rig.h, name)!).items.filter((i) => i.disabled)) expect(tooltipOf(item.dom)).toBe(TEPHRA_OFFLINE_TOOLTIP);
+		}
+		expect(sourceMenuState(null)).toEqual([[`Add file from ${rig.app.vault.getName()}…`, false]]);
+		expect(plusOn(null).getAttribute("aria-disabled")).toBe("false");
+		expect(vaultRow()).toBe(vaultBefore);
+		expect(sectionEl(rig.h, null).textContent).not.toContain(OFFLINE);
+
+		rig.daemon.down = false;
+		await rig.check();
+		expect(sourceMenuState("whoop")).toEqual(online); // clean recovery: enabled again, no offline label
+		expect(tooltipOf(plusOn("whoop"))).toBe("Add file from whoop…");
+		expect(vaultRow()).toBe(vaultBefore);
+	});
+
+	it("with the vault the only source row that has no marker, offline: exactly the non-vault rows carry '(Tephra offline)'", async () => {
+		rig = await makeSourcesRig();
+		rig.daemon.down = true;
+		await rig.check();
+		const marked = [...rig.h.panel().querySelectorAll<HTMLElement>(".atlas-row-inbox-source")].filter((el) => el.textContent?.includes(OFFLINE)).map((el) => el.dataset.sourceKey);
+		expect(marked.sort()).toEqual(["source:tephra", "source:whoop"]);
 	});
 });
 

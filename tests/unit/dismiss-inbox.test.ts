@@ -452,9 +452,12 @@ type FakeInboxSectionThis = {
 	plugin: { viewsManager: { setInboxMode: ReturnType<typeof vi.fn> }; app: { vault: App["vault"] } };
 	openAddFileModal: ReturnType<typeof vi.fn>;
 	matchesFilter: ReturnType<typeof vi.fn>;
+	filterText: string;
+	syncFilterFoldSession: ReturnType<typeof vi.fn>;
 	sortMode: string;
 	inboxSelectOrder: string[];
 	inboxRefByKey: Map<string, UnitRef>;
+	sourceSelectOrders: Map<string, string[]>;
 	resolveRef: ReturnType<typeof vi.fn>;
 	renderVirtualizedInboxRows: ReturnType<typeof vi.fn>;
 	makeDropZone: ReturnType<typeof vi.fn>;
@@ -468,9 +471,12 @@ function fakeInboxSectionThis(app: App, infoByPath: Record<string, FakeRowInfo>)
 		plugin: { viewsManager: { setInboxMode: vi.fn() }, app: { vault: app.vault } },
 		openAddFileModal: vi.fn(),
 		matchesFilter: vi.fn(() => true),
+		filterText: "",
+		syncFilterFoldSession: vi.fn(),
 		sortMode: "alphabetical",
 		inboxSelectOrder: [],
 		inboxRefByKey: new Map(),
+		sourceSelectOrders: new Map(),
 		resolveRef: vi.fn(async (ref: UnitRef) => infoByPath[ref.path]),
 		renderVirtualizedInboxRows: vi.fn(),
 		makeDropZone: vi.fn(),
@@ -496,7 +502,7 @@ function callRenderInboxSectionWithDismissed(
 				viewportScrollTop: number
 			) => Promise<void>;
 		}
-	).renderInboxSection.call(fake, container, view, units, dismissedUnits, 0);
+	).renderInboxSection.call(fake, container, view, null, units, dismissedUnits, 0);
 }
 
 describe("renderInboxSection — header contextmenu is additive (G7)", () => {
@@ -553,7 +559,8 @@ describe("renderInboxSection — dismissed rows merge into the ordinary inbox li
 		await callRenderInboxSectionWithDismissed(fake, container, createEmptyView("v1", "Default"), [alpha], []);
 
 		const sorted = fake.renderVirtualizedInboxRows.mock.calls[0][1] as { ref: UnitRef; hidden: boolean }[];
-		expect(sorted).toEqual([{ ref: file("Alpha.md"), hidden: false, info: expect.anything(), unit: alpha }]);
+		// Atlas-28: rows are `InboxListRow`s; with Tephra off the vault's units are unit rows with no source and no indent.
+		expect(sorted).toEqual([{ kind: "unit", ref: file("Alpha.md"), hidden: false, info: expect.anything(), unit: alpha, sectionKey: null, child: false }]);
 	});
 
 	it("the count badge reflects only the real (undismissed) inbox size, unaffected by Show Dismissed revealing extra rows", async () => {

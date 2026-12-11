@@ -90,7 +90,7 @@ export function makeSectionHarness(options: { bucketRows?: number; inboxRows?: n
 	const bodyEl = (): HTMLElement | null => document.querySelector<HTMLElement>(".atlas-explorer-scroll");
 
 	/** Geometry in scroll-body coordinates (content-space), derived from the rendered DOM. With `real` the sections
-	 * stack in document order (bucket, the vault's Inbox, then one per Tephra source), each a header plus its content. */
+	 * stack in document order (bucket, then the one Inbox), each a header plus its content. */
 	const sectionContent = (section: Element): number => {
 		if (section.querySelector(":scope > .atlas-meta-children")?.classList.contains("is-collapsed")) return 0;
 		if (section.classList.contains("atlas-bucket")) return (options.real ? section.querySelectorAll(".atlas-row").length : state.bucketRows) * ROW;
@@ -129,10 +129,8 @@ export function makeSectionHarness(options: { bucketRows?: number; inboxRows?: n
 	 * matching section (same as the earlier fixed bucket/inbox numbers), which is what the swap replaces. */
 	const liveSection = (section: Element): Element | null => {
 		if (section.isConnected) return section;
-		const source = (section as HTMLElement).dataset.source;
 		if (section.classList.contains("atlas-bucket")) return document.querySelector(".atlas-explorer-scroll > .atlas-bucket");
-		if (source !== undefined) return document.querySelector(`.atlas-explorer-scroll > .atlas-inbox-source[data-source="${source}"]`);
-		return document.querySelector(".atlas-explorer-scroll > .atlas-inbox:not(.atlas-inbox-source)");
+		return document.querySelector(".atlas-explorer-scroll > .atlas-inbox");
 	};
 
 	const bodyScrollTop = (): number => {
