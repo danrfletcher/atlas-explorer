@@ -238,7 +238,7 @@ describe("an Atlas Folder row", () => {
 	});
 });
 
-describe("desktop only (E19)", () => {
+describe("touch (E19, G16)", () => {
 	it("a touch pointer entering the row draws no hover chevron", async () => {
 		const r = rig();
 		const { row, chevron } = await draw(r, FILE);
@@ -267,11 +267,11 @@ describe("desktop only (E19)", () => {
 		expect(r.openModuleContents).not.toHaveBeenCalled();
 	});
 
-	it("a touch long-press (contextmenu) on the slot is left to the row, under (hover: none) as well", async () => {
+	it("a touch long-press (contextmenu) on the slot is the right-click route: it opens the popup, under (hover: none) as well (G16)", async () => {
 		media.mockImplementation((query: string) => ({ matches: query.includes("hover: none") }));
 		const r = rig();
 		const { chevron } = await draw(r, FILE);
 		rightClick(chevron);
-		expect(r.openPopup).not.toHaveBeenCalled();
+		expect(r.openPopup).toHaveBeenCalledTimes(1);
 	});
 });

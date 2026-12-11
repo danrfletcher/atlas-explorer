@@ -5,7 +5,7 @@ import { ApiItemState, ClickAction, HierarchyDepth, PLACEHOLDER_ROW_KIND, Status
 import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, childrenOf, isDiskShown, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
 import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
 import { removalConfirmMessage } from "./removal-confirm";
-import { wireHierarchyChevron } from "./hierarchy-chevron";
+import { disposeChevronHoldsIn, disposeDetachedChevronHolds, wireHierarchyChevron } from "./hierarchy-chevron";
 import { depthChoicesFor } from "./hierarchy-depth";
 import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
 import { openNameTypeDialog } from "./name-dialog";
@@ -1691,6 +1691,7 @@ export class AtlasExplorerView extends ItemView {
 
 	async onClose(): Promise<void> {
 		closeHierarchyPopup(); // the popup is on the document, not in this pane
+		disposeChevronHoldsIn(this.containerEl); // a hold still pending must not fire on a closed view
 		for (const unsub of this.unsubscribers) unsub();
 		this.refreshEveryTimers.stopAll();
 		this.inboxLayoutObserver?.disconnect();
@@ -3083,6 +3084,9 @@ export class AtlasExplorerView extends ItemView {
 			this.syncRefreshTimers(view);
 		} finally {
 			staging.remove();
+			// G16 (PR-9): rows swapped out above, or a staging pane thrown away, take their chevron holds (listeners and
+			// any pending timer) with them. A newer render's staging pane is attached and hidden, so it is left alone.
+			disposeDetachedChevronHolds();
 			// PR-1.S1 R6 (PR-1 R4: try moved up to right after `pendingScrollTop` is set, so this also
 			// covers a throw from `renderToolbar` or the view-switch branch, not just `renderBucketSection`/
 			// `renderInboxSection`): if anything in the block above throws (a rejected `resolveRef`, say)

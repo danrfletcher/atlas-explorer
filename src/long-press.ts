@@ -23,6 +23,15 @@ export const LONG_PRESS_SWALLOW_MS = 250;
 /** Elements inside a row that own their own click (remove button, chevron): a hold on one is theirs. */
 const IGNORED_TARGETS = ".atlas-row-action, .atlas-chevron";
 
+/** What `attachLongPress` can be told beyond the callback and timing. */
+export interface LongPressOptions {
+	/** A CSS selector for descendants (or `el` itself) whose press is theirs and starts no hold. Default: the row-body
+	 * set (`IGNORED_TARGETS`: a row action and the chevron). `null`: nothing is ignored. */
+	ignoredTargets?: string | null;
+	/** Only a touch or pen press starts a hold: a mouse press does nothing. Default false. */
+	touchOnly?: boolean;
+}
+
 /** Wires a 500 ms press-and-hold on `el` (mouse, touch or pen; primary button only) and calls
  * `onLongPress` when it completes. The hold is cancelled by: release before the threshold, the pointer
  * moving more than `LONG_PRESS_SLOP_PX` from where it went down, a pointer cancel/leave, a native drag
@@ -34,15 +43,18 @@ const IGNORED_TARGETS = ".atlas-row-action, .atlas-chevron";
  * disarms itself `LONG_PRESS_SWALLOW_MS` after the release (or after the pointer leaves or is cancelled), or at the next press, so a click that never
  * reaches the row leaves nothing armed. A touch or pen hold that has fired also swallows the
  * `contextmenu` the OS raises for the same long press, so the row menu does not open over the modal.
- * A hold that is released early never fires, so its click runs as normal. Returns a function that
+ * A hold that is released early never fires, so its click runs as normal. `options` changes who may start a
+ * hold: the chevron slot wires itself with `ignoredTargets: null` and `touchOnly: true`. Returns a function that
  * removes every listener and clears a pending timer. */
 export function attachLongPress(
 	el: HTMLElement,
 	onLongPress: () => void,
 	timers: LongPressTimers = realTimers,
 	holdMs: number = LONG_PRESS_MS,
-	slopPx: number = LONG_PRESS_SLOP_PX
+	slopPx: number = LONG_PRESS_SLOP_PX,
+	options: LongPressOptions = {}
 ): () => void {
+	const ignored = options.ignoredTargets === undefined ? IGNORED_TARGETS : options.ignoredTargets;
 	let timer: unknown;
 	let startX = 0;
 	let startY = 0;
@@ -66,7 +78,8 @@ export function attachLongPress(
 		cancel();
 		touchLike = (evt as PointerEvent).pointerType === "touch" || (evt as PointerEvent).pointerType === "pen";
 		if (evt.button !== 0) return;
-		if (evt.target instanceof Element && evt.target.closest(IGNORED_TARGETS)) return;
+		if (options.touchOnly && !touchLike) return;
+		if (ignored && evt.target instanceof Element && evt.target.closest(ignored)) return;
 		startX = evt.clientX;
 		startY = evt.clientY;
 		timer = timers.setTimeoutFn(() => {

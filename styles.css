@@ -1464,6 +1464,18 @@ input.atlas-hierarchy-rename.atlas-name-invalid[type="text"]:not(:disabled) {
 	color: var(--text-muted);
 }
 
+/* G16: a chevron slot that opens the hierarchy popup on a touch hold. iOS shows no callout or text-selection loupe during
+ * the hold, and the slot keeps a hit area while it is empty (a row with no hierarchy draws nothing in it). The size
+ * floor matches the row's icon (18px) so the slot is a target the height of the row's text. Scoped to this modifier. */
+.atlas-chevron-hold {
+	-webkit-touch-callout: none;
+	-webkit-user-select: none;
+	user-select: none;
+	touch-action: manipulation;
+	min-width: 14px;
+	min-height: 18px;
+}
+
 /* The type dropdown the new-hierarchy dialog adds under the name. */
 .atlas-name-type-row {
 	display: flex;

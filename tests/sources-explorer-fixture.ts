@@ -212,8 +212,13 @@ export async function makeSourcesRig(
 	await explorer.onOpen();
 
 	const settle = async () => {
-		await tick(); // a queued render is a zero-delay timeout
-		await explorer.awaitRenderSettled();
+		// A queued render is a zero-delay `window.setTimeout`; `tick` is a zero-delay Node timeout. On a loaded machine
+		// the two can fire in either order, so a single tick can return before the render was even started and
+		// `awaitRenderSettled` would find nothing to wait on. A second round picks up a render the first one missed.
+		for (let round = 0; round < 2; round++) {
+			await tick();
+			await explorer.awaitRenderSettled();
+		}
 	};
 	await settle(); // `onOpen` queues its first render
 	return {

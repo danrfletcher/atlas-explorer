@@ -71,9 +71,17 @@ export function closeHierarchyPopup(): void {
 	activeClose?.();
 }
 
+/** The chevron the open popup hangs under, if one is open. */
+let activeAnchor: HTMLElement | null = null;
+
 /** Whether a hierarchy popup is open. */
 export function isHierarchyPopupOpen(): boolean {
 	return activeClose !== null;
+}
+
+/** Whether the open popup hangs under this very chevron (a touch hold on it must not open a second). */
+export function isHierarchyPopupOpenFor(anchor: HTMLElement): boolean {
+	return activeClose !== null && activeAnchor === anchor;
 }
 
 export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
@@ -95,7 +103,10 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 		popup.remove();
 		doc.removeEventListener("mousedown", onMouseDown, true);
 		doc.removeEventListener("keydown", onKeyDown, true);
-		if (activeClose === close) activeClose = null;
+		if (activeClose === close) {
+			activeClose = null;
+			activeAnchor = null;
+		}
 	};
 	const onMouseDown = (evt: MouseEvent): void => {
 		const target = evt.target as Element | null;
@@ -274,6 +285,7 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 
 	render();
 	activeClose = close;
+	activeAnchor = opts.anchor;
 	// Registered a tick late so the right-click that opened the popup cannot close it again.
 	win.setTimeout(() => {
 		if (closed) return;

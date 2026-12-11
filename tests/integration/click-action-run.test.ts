@@ -220,12 +220,21 @@ describe("click-action-run: the Click function path (GP8, GP10)", () => {
 	});
 
 	it("E9: two rapid clicks run the process once", async () => {
-		const runner = newRunner();
-		const source = `(item) => ({ kind: "terminal", argv: [${JSON.stringify(stubPath)}, "once"] })`;
-		await click(source, { id: "x", label: "X" }, {}, runner);
-		fs.unlinkSync(logPath);
-		await click(source, { id: "x", label: "X" }, {}, runner);
-		expect(fs.existsSync(logPath)).toBe(false);
+		// The debounce window is `Date.now()` based and the first click awaits a real node process, which on a slow or
+		// loaded machine can take close to the whole window. Freeze the clock (only `Date`; the process spawn keeps real
+		// timers) so "rapid" means rapid whatever the spawn costs.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const runner = newRunner();
+			const source = `(item) => ({ kind: "terminal", argv: [${JSON.stringify(stubPath)}, "once"] })`;
+			await click(source, { id: "x", label: "X" }, {}, runner);
+			expect(fs.existsSync(logPath)).toBe(true);
+			fs.unlinkSync(logPath);
+			await click(source, { id: "x", label: "X" }, {}, runner);
+			expect(fs.existsSync(logPath)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("evaluating alone never runs anything: a pure result for a valid function", () => {

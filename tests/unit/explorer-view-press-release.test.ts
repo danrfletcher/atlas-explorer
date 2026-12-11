@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeSectionHarness, SectionHarness } from "../explorer-header-fixtures";
+import { LONG_PRESS_MS } from "../../src/long-press";
+import { wireHierarchyChevron } from "../../src/hierarchy-chevron";
 import { bucketRows, drawBucketRows, flush, openExplorer, pointer, PressEnv } from "./explorer-view-press-helpers";
 
 /** Atlas #16 PR-1 (E1, E2, E8, F1): how a held press ends. Each path releases the held render once;
@@ -214,5 +216,85 @@ describe("Atlas #16 — closing the view during a press", () => {
 		await env.ex.onClose();
 		await vi.advanceTimersByTimeAsync(100);
 		expect(env.renderNow).not.toHaveBeenCalled();
+	});
+});
+
+/** G16 (PR-9): a render requested while a touch hold on a chevron slot is under way. Real `onOpen` listeners, the
+ * real `wireHierarchyChevron` on the stub rows' chevrons, fake timers. */
+describe("G16 — a render requested mid-hold waits for the release", () => {
+	let opener: ReturnType<typeof vi.fn>;
+	let disposers: Array<() => void>;
+	let draws = 0;
+
+	/** The bucket stub draws rows whose chevron slot is wired exactly as a unit row's is. */
+	function drawWiredRows(): void {
+		env.ex.renderNodeList = async (_nodes, container) => {
+			const r = container.createDiv({ cls: "atlas-row atlas-row-unit" });
+			r.dataset.selectKey = "row-0";
+			r.createSpan({ text: `draw ${++draws}` }); // a different row each time, so the render is not skipped as unchanged
+			const chevron = r.createDiv({ cls: "atlas-chevron" });
+			disposers.push(wireHierarchyChevron({ chevron, row: r, shows: false, isModule: false, openPopup: (a) => opener(a), openModuleContents: vi.fn() }));
+		};
+	}
+	const chevron = (): HTMLElement => bucketRows()[0].querySelector<HTMLElement>(".atlas-chevron")!;
+
+	beforeEach(async () => {
+		opener = vi.fn();
+		disposers = [];
+		drawWiredRows();
+		await env.ex.render();
+		env.renderNow.mockClear();
+	});
+
+	it("the popup opens once at 500 ms, the render stays held, and the release runs the one render", async () => {
+		const held = chevron();
+		pointer("pointerdown", held, { buttons: 1, pointerType: "touch" });
+		env.ex.refresh();
+		await vi.advanceTimersByTimeAsync(LONG_PRESS_MS - 1);
+		expect(opener).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(opener).toHaveBeenCalledTimes(1);
+		expect(opener).toHaveBeenCalledWith(held);
+		expect(env.renderNow).not.toHaveBeenCalled(); // the chevron is still under the finger
+		expect(chevron()).toBe(held);
+
+		pointer("pointerup", held, { pointerType: "touch" });
+		await flush(env);
+		expect(env.renderNow).toHaveBeenCalledTimes(1);
+		expect(opener).toHaveBeenCalledTimes(1);
+		expect(chevron()).not.toBe(held); // replaced only after the release
+	});
+
+	it("a scroll that cancels the touch releases the held render and opens nothing", async () => {
+		pointer("pointerdown", chevron(), { buttons: 1, pointerType: "touch" });
+		env.ex.refresh();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(env.renderNow).not.toHaveBeenCalled();
+		pointer("pointercancel", chevron(), { pointerType: "touch" });
+		await flush(env);
+		expect(env.renderNow).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(opener).not.toHaveBeenCalled();
+	});
+
+	it("a render that replaced the row disposes its hold: no timer survives on the detached chevron", async () => {
+		const old = chevron();
+		pointer("pointerdown", old, { buttons: 1, pointerType: "touch" });
+		pointer("pointerup", old, { pointerType: "touch" }); // a tap: the hold is cancelled, the render requested next goes through
+		env.ex.refresh();
+		await flush(env);
+		expect(chevron()).not.toBe(old);
+		// The old slot is off the page and was swept: pressing it now starts nothing.
+		const before = vi.getTimerCount();
+		pointer("pointerdown", old, { buttons: 1, pointerType: "touch" });
+		expect(vi.getTimerCount()).toBe(before);
+	});
+
+	it("closing the view mid-hold clears the pending hold, so no popup opens on a closed view", async () => {
+		pointer("pointerdown", chevron(), { buttons: 1, pointerType: "touch" });
+		await vi.advanceTimersByTimeAsync(200);
+		await env.ex.onClose();
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(opener).not.toHaveBeenCalled();
 	});
 });
