@@ -2,13 +2,12 @@ import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, HierarchyDepth, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
-import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, childrenOf, isDiskShown, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, showsHierarchy, sortFieldsOf, sourceFieldsOf, subtreeOf, withShownSort } from "./hierarchies";
+import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, type HierarchyLike, childrenOf, draftSourceFacet, folderSourceOf, isDiskShown, isLegacyRow, isSourceType, itemHolderOf, readOnlyShownHierarchy, shownFieldsOf, newSourceHierarchy, showsHierarchy, sortFieldsOf, sourceFacet, sourceFieldsOf, sourceHierarchiesOf, sourceHierarchyOf, sourceStoreKey, subtreeOf, withShownSort } from "./hierarchies";
 import { isSourceManagedNodeId, readOnlyDropTarget, refuseReadOnlyDrop, wireReadOnlyDropRefusal } from "./read-only-drops";
 import { removalConfirmMessage } from "./removal-confirm";
 import { disposeChevronHoldsIn, disposeDetachedChevronHolds, wireHierarchyChevron } from "./hierarchy-chevron";
 import { depthChoicesFor } from "./hierarchy-depth";
 import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
-import { openNameTypeDialog } from "./name-dialog";
 import { matchesActiveFile } from "./active-highlight";
 import {
 	ApiSourceIdPair,
@@ -64,7 +63,7 @@ import { AddUnderHiddenNoticeSignals, noticeIfAddedRowHidden } from "./add-under
 import { SwapCandidate, SwapPickerModal, SwapSourceBlock, buildSwapCandidates, canSwapForAtlasFolder, canSwapNode } from "./swap";
 import { noticeIfLinksNotUpdated } from "./links-notice";
 import { generateBlockId, getFreeBlockDisplayTextFromContent } from "./display-text";
-import { ApiSourceModal } from "./api-source-modal";
+import { ApiSourceModal, type HierarchyModalResult } from "./api-source-modal";
 import { ViewLoadTrigger, dotStateFor, dotTooltip } from "./api-source-controller";
 import { obsidianRequestImpl } from "./api-request-obsidian";
 import { apiItemMatchesFilter, formatLocalDateFromIso } from "./api-mapping";
@@ -851,10 +850,10 @@ export class ModuleContentsModal extends Modal {
 interface SourceMenuHost {
 	openStatusesModal(view: View, nodeId: string | null): void;
 	openApiSourceModal(view: View, node: ViewNode): void;
-	refreshApiSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
+	refreshApiSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
 	refreshFolderSource(view: View, node: ViewNode): void;
-	refreshCsvSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
-	refreshMarkdownTableSource(view: View, node: ViewNode, trigger?: "manual" | "automatic"): void;
+	refreshCsvSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
+	refreshMarkdownTableSource(view: View, node: ViewNode, trigger?: "manual" | "automatic", holder?: HierarchyLike): void;
 }
 
 /** Runs one removal (PR-3 of "Hierarchies per item") and then clears the device-local source state (headers,
@@ -1028,17 +1027,20 @@ function addSourceAndStatusItems(
 						`Remove the data source from "${node.label ?? unitBasename(node)}"? Its current rows stay in place as plain rows — it just stops refreshing.`,
 						"Remove",
 						() => {
+							// PR-10: read before the removal, which can take the hierarchy off the row.
+							const firstSource = sourceHierarchyOf(node);
+							const headersKey = firstSource ? sourceFacet(node, firstSource).id : node.id;
 							plugin.viewsManager.setApiSource(view.id, node.id, undefined);
 							// R4/G4: the source config itself includes headers (device-local, in
 							// ApiHeadersStore) — Remove drops those too, same as Delete folder already
 							// does, so a bearer token doesn't linger on the device or silently reappear
 							// if a source is added back to this Folder later.
-							plugin.apiHeadersStore.delete(node.id);
+							plugin.apiHeadersStore.delete(headersKey);
 						}
 					).open();
 				})
 		);
-	} else if (sourceFieldsOf(node).folderSource) {
+	} else if (folderSourceOf(node)) {
 		// PR-4 (G10): reuses the exact same menu actions as an API source — "Refresh now" re-runs
 		// the (synchronous, disk-read-only) reconciliation; "Remove data source" just stops it,
 		// since the children it already placed are ordinary real units with nowhere else to go.
@@ -1248,6 +1250,36 @@ function openDiskFolderPopup(vm: ViewsManager, moduleNode: ViewNode, view: View,
 		canDelete: () => false,
 		diskDepth: diskDepthMenu(vm, view, moduleNode, rowPath),
 	});
+}
+
+/** PR-10: every data-source hierarchy that is NOT its row's first one (the row-level walks below and the row
+ * menu see only the first), with its row, so a second API, CSV or Markdown Table hierarchy on one row refreshes
+ * like the first. Legacy rows hold at most one source and never appear here. A Folder hierarchy is not listed:
+ * `folderSourceOf` already finds it wherever it is, and a row has one. */
+function collectExtraSources(nodes: ViewNode[]): { node: ViewNode; holder: HierarchyLike }[] {
+	const out: { node: ViewNode; holder: HierarchyLike }[] = [];
+	for (const node of nodes) {
+		if (!isLegacyRow(node)) {
+			const first = sourceHierarchyOf(node);
+			for (const holder of sourceHierarchiesOf(node)) if (holder !== first) out.push({ node, holder });
+		}
+		out.push(...collectExtraSources(childrenOf(node)));
+	}
+	return out;
+}
+
+/** PR-10: the row as the source controllers should see it: with the given source hierarchy, else the row's first
+ * one, as a row of its own keyed by that hierarchy's device-local key. A row whose first source hierarchy is keyed
+ * by the row's id (every row with one source) is returned as it is. */
+function facetOf(row: ViewNode, holder?: HierarchyLike): ViewNode {
+	const target = holder ?? sourceHierarchyOf(row);
+	return target ? sourceFacet(row, target) : row;
+}
+
+/** PR-10: the device-local key (API headers) of the row's first data-source hierarchy: the row's id unless the
+ * hierarchy is one that joined another on the row. */
+function headersKeyOf(row: ViewNode): string {
+	return facetOf(row).id;
 }
 
 export class AtlasExplorerView extends ItemView {
@@ -1465,6 +1497,9 @@ export class AtlasExplorerView extends ItemView {
 	 * close every still-open one itself, resolving it as "dismissed" (the edge case: "confirmation modal
 	 * dismissed by ... view close counts as unanswered on an automatic refresh"). */
 	private openConfirmDeleteModals: ConfirmDeleteRowsModal[] = [];
+	/** PR-10: the hierarchy modals (+ and Edit...) this view opened. A modal belongs to the app, not the leaf, so
+	 * `onClose` closes any still open. */
+	private openHierarchyModals: ApiSourceModal[] = [];
 	/** Add under… > Folder's label prompt, while it is open. Same reason as above: closing the leaf
 	 * must close it too (resolving the flow as a cancel), or confirming it afterwards would mutate
 	 * and `render()` a view that is gone. */
@@ -1711,6 +1746,7 @@ export class AtlasExplorerView extends ItemView {
 		// wired in refreshApiSource) removes itself from this array — iterate a copy so that in-loop
 		// mutation of the live array never skips an entry.
 		for (const modal of [...this.openConfirmDeleteModals]) modal.close();
+		for (const modal of [...this.openHierarchyModals]) modal.close();
 		// Same iterate-a-copy rule: closing a prompt settles it, which un-registers it from the set.
 		for (const prompt of [...this.openAddUnderPrompts]) prompt.close();
 		// Same rule for the Click action… modals: closing one un-registers it (and closes its command picker).
@@ -1829,6 +1865,9 @@ export class AtlasExplorerView extends ItemView {
 		for (const node of this.collectCsvSourceNodes(view.root)) {
 			if (sourceFieldsOf(node).csvSource?.path === path) this.refreshCsvSource(view, node, "automatic");
 		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.csvSource?.path === path) this.refreshCsvSource(view, node, "automatic", holder);
+		}
 	}
 
 	/** PR-8 (G21): same role as `notifyCsvFileModified` above, for Markdown Table sources — called
@@ -1838,6 +1877,9 @@ export class AtlasExplorerView extends ItemView {
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectMarkdownTableSourceNodes(view.root)) {
 			if (sourceFieldsOf(node).markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic");
+		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.markdownTableSource?.path === path) this.refreshMarkdownTableSource(view, node, "automatic", holder);
 		}
 	}
 
@@ -1861,6 +1903,11 @@ export class AtlasExplorerView extends ItemView {
 		for (const node of this.collectMarkdownTableSourceNodes(view.root)) {
 			this.refreshMarkdownTableSource(view, node, "automatic");
 		}
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (holder.apiSource?.refreshOnViewLoad) this.refreshApiSource(view, node, "automatic", holder);
+			if (holder.csvSource) this.refreshCsvSource(view, node, "automatic", holder);
+			if (holder.markdownTableSource) this.refreshMarkdownTableSource(view, node, "automatic", holder);
+		}
 	}
 
 	/** G11/F10: re-checks every Outside-Vault Folder source in the active view on focus-regain —
@@ -1874,7 +1921,7 @@ export class AtlasExplorerView extends ItemView {
 		this.plugin.outsideFolderWatchers.retry();
 		const view = this.plugin.viewsManager.getActiveView();
 		for (const node of this.collectFolderSourceNodes(view.root)) {
-			if (sourceFieldsOf(node).folderSource?.location === "outside") this.refreshFolderSource(view, node);
+			if (folderSourceOf(node)?.location === "outside") this.refreshFolderSource(view, node);
 		}
 	}
 
@@ -1895,7 +1942,7 @@ export class AtlasExplorerView extends ItemView {
 	private collectFolderSourceNodes(nodes: ViewNode[]): ViewNode[] {
 		const out: ViewNode[] = [];
 		for (const node of nodes) {
-			if (sourceFieldsOf(node).folderSource) out.push(node);
+			if (folderSourceOf(node)) out.push(node);
 			out.push(...this.collectFolderSourceNodes(childrenOf(node)));
 		}
 		return out;
@@ -1932,15 +1979,25 @@ export class AtlasExplorerView extends ItemView {
 		const apiNodes = this.collectApiSourceNodes(view.root)
 			.filter((node) => sourceFieldsOf(node).apiSource?.refreshEveryMinutesEnabled)
 			.map((node) => ({
-				id: node.id,
+				id: headersKeyOf(node),
 				enabled: true,
 				minutes: sourceFieldsOf(node).apiSource?.refreshEveryMinutes ?? MIN_REFRESH_MINUTES,
 				lastFetchedAt: sourceFieldsOf(node).apiCache?.fetchedAt ?? null,
 			}));
+		// PR-10: a second API hierarchy on a row has its own timer, keyed by its device-local key.
+		for (const { node, holder } of collectExtraSources(view.root)) {
+			if (!holder.apiSource?.refreshEveryMinutesEnabled) continue;
+			apiNodes.push({ id: sourceStoreKey(node, holder), enabled: true, minutes: holder.apiSource.refreshEveryMinutes ?? MIN_REFRESH_MINUTES, lastFetchedAt: holder.apiCache?.fetchedAt ?? null });
+		}
 		this.refreshEveryTimers.sync(apiNodes, (nodeId) => {
 			const activeView = this.plugin.viewsManager.getActiveView();
-			const apiTarget = this.collectApiSourceNodes(activeView.root).find((n) => n.id === nodeId);
-			if (apiTarget) this.refreshApiSource(activeView, apiTarget, "automatic");
+			const apiTarget = this.collectApiSourceNodes(activeView.root).find((n) => headersKeyOf(n) === nodeId);
+			if (apiTarget) {
+				this.refreshApiSource(activeView, apiTarget, "automatic");
+				return;
+			}
+			const extra = collectExtraSources(activeView.root).find((e) => sourceStoreKey(e.node, e.holder) === nodeId);
+			if (extra) this.refreshApiSource(activeView, extra.node, "automatic", extra.holder);
 		});
 	}
 
@@ -1948,7 +2005,10 @@ export class AtlasExplorerView extends ItemView {
 	 * every-X-minutes timer, "Refresh now", post-save) — mobile shows cached rows only and can never
 	 * trigger a live request. `trigger` (G5/G6b) distinguishes "Refresh now" (always asks again when a
 	 * delete needs confirming) from the two automatic triggers (ask at most once per Folder). */
-	refreshApiSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
+	refreshApiSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		// PR-10: `holder` is one of the row's several source hierarchies; the controller sees it as a row of its own
+		// (`sourceFacet`), keyed by that hierarchy's device-local key. Without it, the row's one source, as before.
+		const node = facetOf(row, holder);
 		const apiSource = sourceFieldsOf(node).apiSource;
 		if (!apiSource || Platform.isMobile) return;
 		const headers = this.plugin.apiHeadersStore.get(node.id);
@@ -1975,7 +2035,7 @@ export class AtlasExplorerView extends ItemView {
 		// PR-5: Outside-Vault reconciliation needs the device-local path, which `ViewsManager` itself
 		// never holds (same reason `apiHeadersStore` lookups live here, not in `ViewsManager`, for API
 		// sources) — looked up fresh on every call so a since-changed path is always current.
-		const outsidePath = sourceFieldsOf(node).folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
+		const outsidePath = folderSourceOf(node)?.location === "outside" ? this.plugin.folderSourcePathStore.get(node.id) : undefined;
 		withRenderCause("folder-source-refresh", () => this.plugin.viewsManager.refreshFolderSource(view.id, node.id, outsidePath));
 	}
 
@@ -1983,7 +2043,8 @@ export class AtlasExplorerView extends ItemView {
 	 * for the HTTP fetch, so (unlike `refreshApiSource`) this deliberately has no `Platform.isMobile`
 	 * guard: reading a file already in the vault works offline/on mobile exactly as well as it does on
 	 * desktop, there's no live request to skip. */
-	refreshCsvSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
+	refreshCsvSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		const node = facetOf(row, holder);
 		const csvSource = sourceFieldsOf(node).csvSource;
 		if (!csvSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): a refresh that found nothing comparably different neither writes
@@ -2011,7 +2072,8 @@ export class AtlasExplorerView extends ItemView {
 
 	/** PR-8 (G17-G20/G22-G24): the Markdown Table equivalent of `refreshCsvSource` — same no-mobile-
 	 * guard reasoning (a vault file read, not a live request). */
-	refreshMarkdownTableSource(view: View, node: ViewNode, trigger: "manual" | "automatic" = "manual"): void {
+	refreshMarkdownTableSource(view: View, row: ViewNode, trigger: "manual" | "automatic" = "manual", holder?: HierarchyLike): void {
+		const node = facetOf(row, holder);
 		const markdownTableSource = sourceFieldsOf(node).markdownTableSource;
 		if (!markdownTableSource) return;
 		// PR-1 R4 fix -> PR-2 (S3): same no-op guard as `refreshCsvSource` above.
@@ -2036,7 +2098,8 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	openApiSourceModal(view: View, node: ViewNode): void {
-		const headers = this.plugin.apiHeadersStore.get(node.id);
+		const headersKey = headersKeyOf(node);
+		const headers = this.plugin.apiHeadersStore.get(headersKey);
 		const outsidePath = this.plugin.folderSourcePathStore.get(node.id);
 		new ApiSourceModal(
 			this.plugin.app,
@@ -2050,7 +2113,7 @@ export class AtlasExplorerView extends ItemView {
 					// this view's own store to clean up, same as every other switch-away-from-API path).
 					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
 					this.plugin.viewsManager.setFolderSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
+					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
 					// G6/acceptance: Inside<->Outside toggling (or clearing the field outright) clears
 					// the previously stored path rather than leaving a stale device-local entry behind.
 					if (result.source.location === "outside" && result.outsidePath) {
@@ -2069,9 +2132,9 @@ export class AtlasExplorerView extends ItemView {
 					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
 					// PR-4 R3 fix: same idea for a Folder source's own device-local entry, now that
 					// setCsvSource also clears folderSource.
-					const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
+					const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
 					this.plugin.viewsManager.setCsvSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
+					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
 					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
 					this.refreshCsvSource(view, node, "manual");
 					return;
@@ -2080,22 +2143,22 @@ export class AtlasExplorerView extends ItemView {
 					// PR-8: same device-local-headers cleanup as the CSV branch above, for switching away
 					// from API into Markdown Table.
 					const hadApiSource = sourceFieldsOf(node).apiSource !== undefined;
-					const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
+					const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
 					this.plugin.viewsManager.setMarkdownTableSource(view.id, node.id, result.source);
-					if (hadApiSource) this.plugin.apiHeadersStore.delete(node.id);
+					if (hadApiSource) this.plugin.apiHeadersStore.delete(headersKey);
 					if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
 					this.refreshMarkdownTableSource(view, node, "manual");
 					return;
 				}
 				// PR-4 R3 fix: switching into "api" from an Outside-Vault Folder source likewise drops
 				// that source's now-orphaned device-local path entry.
-				const hadOutsideFolderSource = sourceFieldsOf(node).folderSource?.location === "outside";
-				this.plugin.apiHeadersStore.set(node.id, result.headers);
+				const hadOutsideFolderSource = folderSourceOf(node)?.location === "outside";
+				this.plugin.apiHeadersStore.set(headersKey, result.headers);
 				this.plugin.viewsManager.setApiSource(view.id, node.id, result.source);
 				if (hadOutsideFolderSource) this.plugin.folderSourcePathStore.delete(node.id);
 				this.refreshApiSource(view, node, "manual");
 			},
-			sourceFieldsOf(node).folderSource ?? null,
+			folderSourceOf(node) ?? null,
 			outsidePath,
 			sourceFieldsOf(node).csvSource ?? null,
 			sourceFieldsOf(node).markdownTableSource ?? null
@@ -2700,7 +2763,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideManagedAndUnresolved(view: View, node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.plugin.viewsManager.getNode(view.id, node.folderSourceOwnerId);
-		if (!owner || sourceFieldsOf(owner).folderSource?.location !== "outside") return false;
+		if (!owner || folderSourceOf(owner)?.location !== "outside") return false;
 		// PR-5 (R10 fix): one stat per owner per render pass, not one per managed child row. Lazily
 		// created here too — a caller that reaches this method without going through a real `render()`
 		// (e.g. a test driving `renderNodeList` directly against a bare fake `this`) still gets a
@@ -4159,7 +4222,7 @@ export class AtlasExplorerView extends ItemView {
 				setTooltip(dot, text);
 			});
 		}
-		if (sourceFieldsOf(node).folderSource?.location === "outside") {
+		if (folderSourceOf(node)?.location === "outside") {
 			// PR-5 (G6/G11): recomputed fresh on every render (same "no cached connection state
 			// anywhere" design as the modal's own dot) — load and focus-regain both already trigger a
 			// render via `queueRender`, so this alone satisfies the recheck-on-load/focus-regain
@@ -5221,7 +5284,7 @@ export class AtlasExplorerView extends ItemView {
 	private isOutsideSourceFolder(view: View, parentId: string | null): boolean {
 		if (parentId === null) return false;
 		const found = this.findNodeAnywhere(view.root, parentId);
-		return !!found && sourceFieldsOf(found.node).folderSource?.location === "outside";
+		return !!found && folderSourceOf(found.node)?.location === "outside";
 	}
 
 	/** PR-4 (G22): true when any node in `payload` (a live drag) is currently a child of
@@ -6487,22 +6550,9 @@ export class AtlasExplorerView extends ItemView {
 			anchor,
 			getEntries: () => vm.getHierarchyEntries(view.id, node.id),
 			onSwitch: (id) => vm.switchHierarchy(view.id, node.id, id),
-			onCreate: async () => {
-				const picked = await openNameTypeDialog(this.plugin.app, {
-					title: "New hierarchy",
-					initialValue: "",
-					typeChoices: [{ value: "meta", label: "Meta" }],
-					validate: (name) => vm.validateHierarchyName(view.id, node.id, name),
-				});
-				if (!picked) return false;
-				const created = vm.createHierarchy(view.id, node.id, picked.name, "meta");
-				if (!created.ok) {
-					new Notice(created.message);
-					return false;
-				}
-				void this.plugin.flushSave();
-				return true;
-			},
+			onCreate: () => this.openHierarchyModal(view, node, "create"),
+			canEdit: (entry) => isSourceType(entry.type),
+			onEdit: (id) => this.openHierarchyModal(view, node, "edit", id),
 			validateRename: (id, name) => vm.validateHierarchyName(view.id, node.id, name, id),
 			onRename: (id, name) => {
 				if (vm.renameHierarchy(view.id, node.id, id, name).ok) void this.plugin.flushSave();
@@ -6536,6 +6586,123 @@ export class AtlasExplorerView extends ItemView {
 				new ConfirmModal(this.plugin.app, `Delete the hierarchy '${entryName(id)}'? ${parts.join(", and ")}.`, "Delete", run).open();
 			},
 		});
+	}
+
+	/** PR-10: the modal behind the popup's + and its Edit... entry. It resolves `true` when a hierarchy was made or
+	 * saved (the popup comes back), `false` when the modal was cancelled or closed. Only plugin data changes: a
+	 * hierarchy is a name, a type and a config, and nothing here writes to a note, a folder or the vault. */
+	private openHierarchyModal(view: View, node: ViewNode, mode: "create" | "edit", hierarchyId?: string): Promise<boolean> {
+		const vm = this.plugin.viewsManager;
+		const existing = hierarchyId !== undefined ? vm.getSourceHierarchy(view.id, node.id, hierarchyId) : undefined;
+		if (mode === "edit" && !existing) return Promise.resolve(false);
+		return new Promise((resolve) => {
+			let saved = false;
+			const row = existing?.node ?? node;
+			const holder = existing?.holder;
+			const headersKey = holder ? sourceStoreKey(row, holder) : row.id;
+			const modal: ApiSourceModal = new ApiSourceModal(
+				this.plugin.app,
+				holder?.apiSource ?? null,
+				holder?.apiSource ? this.plugin.apiHeadersStore.get(headersKey) : [],
+				() => {},
+				holder?.folderSource ?? null,
+				holder?.folderSource?.location === "outside" ? this.plugin.folderSourcePathStore.get(row.id) ?? "" : "",
+				holder?.csvSource ?? null,
+				holder?.markdownTableSource ?? null,
+				{
+					mode,
+					name: holder?.name ?? "",
+					validateName: (name) => {
+						const check = vm.validateHierarchyName(view.id, node.id, name, hierarchyId);
+						return check.valid ? null : check.message;
+					},
+					submit: async (result, isOpen) => {
+						const answer = mode === "create" ? await this.createHierarchyFromModal(view, node, result, isOpen) : await this.saveHierarchyFromModal(view, node, hierarchyId ?? "", result);
+						if (answer === null) saved = true;
+						return answer;
+					},
+					onClosed: () => {
+						this.openHierarchyModals = this.openHierarchyModals.filter((m) => m !== modal);
+						resolve(saved);
+					},
+				}
+			);
+			this.openHierarchyModals.push(modal);
+			modal.open();
+		});
+	}
+
+	/** Create: Meta is made at once; a sourced type is fetched into a draft first and only added to the row when that
+	 * worked, so a failed fetch, a closed modal or a refused name leaves nothing behind (no hierarchy, no headers, no path). */
+	private async createHierarchyFromModal(view: View, node: ViewNode, result: HierarchyModalResult, isOpen: () => boolean): Promise<string | null> {
+		const vm = this.plugin.viewsManager;
+		if (result.type === "meta") {
+			const created = vm.createHierarchy(view.id, node.id, result.name, "meta");
+			if (!created.ok) return created.message;
+			void this.plugin.flushSave();
+			return null;
+		}
+		const draft = newSourceHierarchy(result.name, result.type);
+		const facet = draftSourceFacet(`draft-${draft.id}`, draft);
+		if (result.type === "api") {
+			draft.apiSource = result.source;
+			if (Platform.isMobile) return "Fetching isn't available on mobile.";
+			await this.plugin.apiSourceController.refresh(facet, result.source, result.headers, () => {}, { requestImpl: obsidianRequestImpl, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else if (result.type === "csv") {
+			draft.csvSource = result.source;
+			await this.plugin.csvSourceController.refresh(facet, result.source, () => {}, { vault: this.plugin.app.vault, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else if (result.type === "markdown-table") {
+			draft.markdownTableSource = result.source;
+			await this.plugin.markdownTableSourceController.refresh(facet, result.source, () => {}, { vault: this.plugin.app.vault, trigger: "manual", confirmDelete: () => Promise.resolve("dismissed") });
+		} else {
+			draft.folderSource = result.source;
+		}
+		// The modal was closed while the fetch or the file read ran: make nothing.
+		if (!isOpen()) return null;
+		if (result.type !== "folder" && draft.apiCache?.ok !== true) {
+			const reason = draft.apiCache?.error ?? "Nothing could be read from this source";
+			new Notice(`Atlas: ${reason}`);
+			return reason;
+		}
+		const created = vm.createSourcedHierarchy(view.id, node.id, draft);
+		if (!created.ok) return created.message;
+		if (result.type === "api") this.plugin.apiHeadersStore.set(created.key, result.headers);
+		if (result.type === "folder" && result.source.location === "outside" && result.outsidePath) this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
+		void this.plugin.flushSave();
+		if (result.type === "folder") this.refreshFolderSource(view, node);
+		return null;
+	}
+
+	/** Edit: the name (by the rename rule), then the config of this hierarchy alone, then a refresh by its Fill mode.
+	 * The type is fixed. No other hierarchy of the row is read or written. */
+	private async saveHierarchyFromModal(view: View, node: ViewNode, hierarchyId: string, result: HierarchyModalResult): Promise<string | null> {
+		const vm = this.plugin.viewsManager;
+		const found = vm.getSourceHierarchy(view.id, node.id, hierarchyId);
+		if (!found) return "This hierarchy no longer exists";
+		if (result.type === "meta" || result.type !== found.holder.type) return "The type of a hierarchy can't be changed";
+		if (found.holder.name !== result.name) {
+			const renamed = vm.renameHierarchy(view.id, node.id, hierarchyId, result.name);
+			if (!renamed.ok) return renamed.message;
+		}
+		const key = sourceStoreKey(found.node, found.holder);
+		if (result.type === "api") {
+			this.plugin.apiHeadersStore.set(key, result.headers);
+			vm.setApiSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshApiSource(view, found.node, "manual", found.holder);
+		} else if (result.type === "csv") {
+			vm.setCsvSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshCsvSource(view, found.node, "manual", found.holder);
+		} else if (result.type === "markdown-table") {
+			vm.setMarkdownTableSource(view.id, node.id, result.source, hierarchyId);
+			this.refreshMarkdownTableSource(view, found.node, "manual", found.holder);
+		} else {
+			vm.setFolderSource(view.id, node.id, result.source, hierarchyId);
+			if (result.source.location === "outside" && result.outsidePath) this.plugin.folderSourcePathStore.set(node.id, result.outsidePath);
+			else this.plugin.folderSourcePathStore.delete(node.id);
+			this.refreshFolderSource(view, found.node);
+		}
+		void this.plugin.flushSave();
+		return null;
 	}
 
 	private openModuleContentsModal(folderPath: string): void {

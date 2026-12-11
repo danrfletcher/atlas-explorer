@@ -158,7 +158,7 @@ describe("G11/F10 — no-background-timer rule (indicator-adjacent spot check; f
 
 	it("the indicator-rendering code in explorer-view.ts's renderNode has no timer/poll construct", () => {
 		const src = read("src/explorer-view.ts");
-		const start = src.indexOf('if (sourceFieldsOf(node).folderSource?.location === "outside") {');
+		const start = src.indexOf('if (folderSourceOf(node)?.location === "outside") {');
 		expect(start).toBeGreaterThanOrEqual(0);
 		const end = src.indexOf("\n\t\t\t}", start);
 		expect(end).toBeGreaterThan(start);

@@ -1038,6 +1038,20 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 	visibility: hidden;
 }
 
+/* The hierarchy modal (PR-10): the refusal line under its name field; the line stays reserved so the modal doesn't jump. */
+.atlas-hierarchy-modal-message {
+	margin: 0 0 8px;
+	color: var(--color-red);
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	min-height: 1.4em;
+	overflow-wrap: anywhere;
+}
+
+.atlas-hierarchy-modal-message.atlas-hidden {
+	visibility: hidden;
+}
+
 .atlas-name-buttons {
 	display: flex;
 	justify-content: flex-end;

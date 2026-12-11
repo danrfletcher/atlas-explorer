@@ -9,6 +9,7 @@ import { StatusesManager } from "../../src/statuses";
 import type { AtlasSettings } from "../../src/settings";
 import { UnitIndex } from "../../src/unit-index";
 import { ViewsManager } from "../../src/views";
+import { isStoreKeyOfNode } from "../../src/hierarchies";
 import { View, ViewNode } from "../../src/types";
 
 /**
@@ -114,7 +115,13 @@ async function startArrangeServer(
 	plugin.mcpServer = null;
 	plugin.expandedModuleFolders = new Set<string>();
 	plugin.settings = { ...DEFAULT_SETTINGS, mcpServerEnabled: true };
-	plugin.apiHeadersStore = new Map<string, unknown>();
+	// PR-10: `forgetDeviceLocalSourceState` drops a row's entry and its hierarchies' (`<id>#<hierarchyId>`) through `deleteAllOf`.
+	class HeadersStandIn extends Map<string, unknown> {
+		deleteAllOf(nodeId: string): void {
+			for (const key of [...this.keys()]) if (isStoreKeyOfNode(key, nodeId)) this.delete(key);
+		}
+	}
+	plugin.apiHeadersStore = new HeadersStandIn();
 	plugin.folderSourcePathStore = new Map<string, string>();
 	// R4 review (GP3): add_node validates against the plugin's real UnitIndex and promotes a
 	// module-internal file through it, exactly as production does — a stub `{ getUnits: () => [] }`

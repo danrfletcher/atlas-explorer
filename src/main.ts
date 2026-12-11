@@ -1231,7 +1231,7 @@ export default class AtlasPlugin extends Plugin {
 	 * Outside-Vault path (`FolderSourcePathStore`). Both are keyed by node id and never synced. One
 	 * place, so no caller that deletes a sourced node can forget one of the two. */
 	forgetDeviceLocalSourceState(nodeId: string): void {
-		this.apiHeadersStore.delete(nodeId);
+		this.apiHeadersStore.deleteAllOf(nodeId);
 		this.folderSourcePathStore.delete(nodeId);
 	}
 

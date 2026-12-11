@@ -6,7 +6,8 @@ import type { HierarchyDepth } from "./types";
 /**
  * The hierarchy popup (PR-2 of "Hierarchies per item"): opened by right-clicking an item's chevron. It lists the
  * item's hierarchies, Disk first on a module, then in creation order, and a + button. Picking an entry shows that
- * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click; Disk's right-click has
+ * hierarchy and closes the popup. A non-Disk entry has Rename and Delete in its own right-click, and a data-source
+ * one (API, Folder, Markdown Table, CSV) Edit... as well (PR-10), never Meta or Disk; Disk's right-click has
  * no Rename, Delete or Edit: it offers the depth choices (PR-7: One level and All levels on a module's Disk; Off,
  * One level, All levels and Reset on a folder row's), then Show hidden / Hide hidden (PR-6) on a module.
  *
@@ -34,6 +35,11 @@ export interface HierarchyPopupOptions {
 	onRename: (id: string, name: string) => void;
 	/** Delete was chosen on an entry's menu. Only offered for a hierarchy `canDelete` allows. */
 	onDelete: (id: string) => void;
+	/** PR-10: whether an entry has Edit... (a data-source hierarchy has it; Meta and Disk never do). Absent: none does. */
+	canEdit?: (entry: HierarchyEntry) => boolean;
+	/** PR-10: Edit... was chosen. The popup closes while the modal is open; resolve `true` when it was saved and the
+	 * popup comes back. */
+	onEdit?: (id: string) => Promise<boolean>;
 	/** Whether an entry has Delete (only a Meta hierarchy does in this PR; a sourced one's wording is a later PR's). */
 	canDelete: (entry: HierarchyEntry) => boolean;
 	/** The Disk entry's Show hidden / Hide hidden item, after the depth choices. Absent: no such item. */
@@ -250,6 +256,21 @@ export function openHierarchyPopup(opts: HierarchyPopupOptions): void {
 					return;
 				}
 				const menu = new Menu();
+				if (opts.canEdit?.(entry) && opts.onEdit) {
+					const onEdit = opts.onEdit;
+					menu.addItem((item) =>
+						item
+							.setTitle("Edit...")
+							.setIcon("settings")
+							.onClick(() => {
+								editing?.cancel();
+								close();
+								void onEdit(entry.id).then((edited) => {
+									if (edited) openHierarchyPopup({ ...opts, position: anchorRect });
+								});
+							})
+					);
+				}
 				menu.addItem((item) => item.setTitle("Rename").setIcon("pencil").onClick(() => startRename(entry, row, label)));
 				if (opts.canDelete(entry)) {
 					menu.addItem((item) =>

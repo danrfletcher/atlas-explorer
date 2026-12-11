@@ -211,9 +211,9 @@ describe("F10: the default name and the type stay 'Meta'", () => {
 		expect(vm.addMetaFolder(view.id, null, "Group")!.type).toBe("meta");
 	});
 
-	it("the + dialog offers the single type Meta (labelled Meta)", () => {
-		const text = readFileSync("src/explorer-view.ts", "utf8");
-		expect(text).toMatch(/typeChoices: \[\{ value: "meta", label: "Meta" \}\]/);
+	it("the + modal's first type is Meta (labelled Meta) and its default name stays Meta", () => {
+		const text = readFileSync("src/api-source-modal.ts", "utf8");
+		expect(text).toContain('dropdown.addOption("meta", "Meta")');
 		expect(META_HIERARCHY_NAME).toBe("Meta");
 	});
 });

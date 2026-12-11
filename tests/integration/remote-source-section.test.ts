@@ -154,6 +154,30 @@ describe("E6: a remote source added or removed with tephractl", () => {
 	});
 });
 
+describe("the rig's check() waits for a check it did not start", () => {
+	it("a check asked for while another runs is queued behind it; check() returns only after both and the render they queue", async () => {
+		rig = await makeSourcesRig({ sources: [], units: {} });
+		const r = rig;
+		let releaseFirst!: () => void;
+		let releaseSecond!: () => void;
+		r.daemon.gate = new Promise<void>((resolve) => (releaseFirst = resolve));
+		void r.connection.check(); // in flight, held at the gate (as the push channel opening's check can be)
+		r.connection.requestCheck(); // a push now: queued to run the moment the first ends
+		setTimeout(() => {
+			r.daemon.gate = new Promise<void>((resolve) => (releaseSecond = resolve)); // holds the queued check
+			releaseFirst(); // the first is answered with no sources: the same as before, so nothing renders
+		}, 20);
+		setTimeout(() => {
+			r.daemon.sources = [row("source-list-row-github-not-pushed")];
+			r.daemon.units = { "github-atlas": [entry("unit-list-entry-remote", { id: "@github-atlas:README.md", name: "README.md", rel_path: "README.md" })] };
+			releaseSecond(); // well after the ticks a check() that only joined the first one would wait
+		}, 60);
+		await r.check();
+		expect(r.connection.isChecking()).toBe(false);
+		expect(sectionTitles(r.h)).toContain("[github-atlas]");
+	});
+});
+
 describe("G16: with the toggle off none of it exists", () => {
 	/** Everything that makes the explorer ask Tephra for something, as the user and Tephra would drive it: a source now
 	 * has unpushed changes, a check, a `graph:changed` push, a requested check (focus), a Tephra refresh and a render. */

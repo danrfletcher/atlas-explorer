@@ -13,7 +13,7 @@ import { resolveOutsidePath } from "./folder-source-outside";
 import { StatusDefinition, StatusesManager } from "./statuses";
 import { ApiItemState, UnitRef, View, ViewNode } from "./types";
 import { ViewsManager } from "./views";
-import { childrenOf, shownFieldsOf, sourceFieldsOf } from "./hierarchies";
+import { childrenOf, folderSourceOf, shownFieldsOf } from "./hierarchies";
 
 /**
  * PR-2.F1: the read and status-write MCP tools built on top of PR-1.S1's HTTP/JSON-RPC scaffold —
@@ -108,7 +108,7 @@ function buildRowVisibility(ctx: McpStatusToolsContext, view: View): McpRowVisib
 		isUnresolvedOutside: (node) => {
 			if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 			const owner = viewsManager.getNode(view.id, node.folderSourceOwnerId);
-			if (!owner || sourceFieldsOf(owner).folderSource?.location !== "outside") return false;
+			if (!owner || folderSourceOf(owner)?.location !== "outside") return false;
 			return !resolveOutsidePath(ctx.getFolderSourcePath(owner.id));
 		},
 	};

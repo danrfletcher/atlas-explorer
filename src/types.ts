@@ -344,6 +344,11 @@ export interface Hierarchy extends SourceFields, SortFields {
 	name: string;
 	type: HierarchyType;
 	children: ViewNode[];
+	/** PR-10: true on a data-source hierarchy made with the + modal. Its device-local state (API headers) is keyed by
+	 * the row's id and this hierarchy's id, so two sourced hierarchies on one row never share a token and the key does
+	 * not change when another hierarchy leaves the row. Absent on a hierarchy that came from the one-time migration or
+	 * from the row menu's Data source…: those keep the row's id as their key, as before. Not a secret. */
+	deviceKeyed?: true;
 }
 
 /** PR-1 (G15), shared with PR-3.F1's `remove_node` MCP tool: true when a node holds a live data

@@ -5,7 +5,7 @@ import { closeHierarchyPopup } from "../../src/hierarchy-popup";
 import { ViewsManager } from "../../src/views";
 import { childrenOf } from "../../src/hierarchies";
 import type { UnitRef, View, ViewNode } from "../../src/types";
-import { button, inputEl, key, messageEl, modals, type } from "../helpers";
+import { modals } from "../helpers";
 
 /** PR-2 (G1, G2, G4, G5; GP2, GP4, GP5): the real `openHierarchyPopupFor` (popup + name dialog + confirm modal +
  * `ViewsManager`) end to end, with real clicks and typing. Only the right-click `Menu` is recorded. */
@@ -45,6 +45,10 @@ beforeEach(() => {
 			setShowHiddenInModule: (viewId: string, path: string, on: boolean) => void (on ? shownHidden.add(`${viewId}|${path}`) : shownHidden.delete(`${viewId}|${path}`)),
 		},
 		queueRender: vi.fn(),
+		openHierarchyModals: [],
+		openHierarchyModal: proto.openHierarchyModal,
+		createHierarchyFromModal: proto.createHierarchyFromModal,
+		saveHierarchyFromModal: proto.saveHierarchyFromModal,
 	};
 	menus = [];
 	vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
@@ -112,42 +116,62 @@ describe("GP2: rename Meta to Example 1", () => {
 	});
 });
 
-describe("GP4/GP5: + opens one modal with a name and a Meta-only type", () => {
+describe("GP4/GP5: + opens one modal with a name and a type", () => {
+	const nameBox = () => document.querySelector<HTMLInputElement>("input.atlas-hierarchy-modal-name")!;
+	const typeBox = () => document.querySelector<HTMLSelectElement>(".modal select")!;
+	const modalButton = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".modal .setting-item-control button")).find((b) => b.textContent === label)!;
+	const modalMessage = () => document.querySelector<HTMLElement>(".atlas-hierarchy-modal-message")!;
+	const typeName = (value: string) => {
+		nameBox().value = value;
+		nameBox().dispatchEvent(new Event("input", { bubbles: true }));
+	};
+
 	async function clickPlus(): Promise<void> {
 		await openPopup();
 		document.querySelector<HTMLElement>(".atlas-hierarchy-add")!.click();
 		await vi.advanceTimersByTimeAsync(1);
 	}
 
-	it("the modal has the name box and a type dropdown whose only choice is Meta", async () => {
+	it("the modal has the name box and a type dropdown that starts on Meta and lists Meta, API, Folder, Markdown table, CSV", async () => {
 		await clickPlus();
 		expect(modals()).toHaveLength(1);
-		const select = document.querySelector<HTMLSelectElement>("select.atlas-name-type")!;
-		expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([["meta", "Meta"]]);
-		expect(inputEl()).toBeTruthy();
+		expect(Array.from(typeBox().options).map((o) => [o.value, o.textContent])).toEqual([
+			["meta", "Meta"],
+			["api", "API"],
+			["folder", "Folder"],
+			["markdown-table", "Markdown table"],
+			["csv", "CSV"],
+		]);
+		expect(typeBox().value).toBe("meta");
+		expect(nameBox()).toBeTruthy();
+		expect(modals()[0].querySelectorAll("input")).toHaveLength(1); // Meta shows the name only
 		expect(document.querySelectorAll(".atlas-hierarchy-popup")).toHaveLength(0); // the popup waits behind the modal
 	});
 
-	it("a taken name shows the red message and disables Create; an empty one does too (case-insensitive)", async () => {
+	it("a taken name is refused with the message when Create is pressed, and the modal stays open with what was typed (case-insensitive)", async () => {
 		await clickPlus();
-		type("meta");
-		expect(messageEl().textContent).toContain("already has a hierarchy");
-		expect(messageEl().classList.contains("atlas-hidden")).toBe(false);
-		expect(button("Create").disabled).toBe(true);
-		type("");
-		expect(messageEl().textContent).toBe("Enter a name");
-		expect(button("Create").disabled).toBe(true);
-		type("disk");
-		expect(messageEl().textContent).toContain("reserved");
-		expect(button("Create").disabled).toBe(true);
-		type("Example 2");
-		expect(button("Create").disabled).toBe(false);
+		typeName("meta");
+		modalButton("Create").click();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(modalMessage().textContent).toContain("already has a hierarchy");
+		expect(modalMessage().classList.contains("atlas-hidden")).toBe(false);
+		expect(modals()).toHaveLength(1);
+		expect(nameBox().value).toBe("meta");
+		typeName("");
+		modalButton("Create").click();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(modalMessage().textContent).toBe("Enter a name");
+		typeName("disk");
+		modalButton("Create").click();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(modalMessage().textContent).toContain("reserved");
+		expect(vm.getHierarchyEntries(view.id, node.id).map((e) => e.name)).toEqual(["Disk", "Meta"]);
 	});
 
 	it("Create makes a blank hierarchy and the popup comes back listing it; picking it shows an empty row", async () => {
 		await clickPlus();
-		type("Example 2");
-		key("Enter");
+		typeName("Example 2");
+		modalButton("Create").click();
 		await vi.advanceTimersByTimeAsync(5);
 		expect(modals()).toHaveLength(0);
 		expect(labels()).toEqual(["Disk", "Meta", "Example 2"]);
@@ -162,8 +186,8 @@ describe("GP4/GP5: + opens one modal with a name and a Meta-only type", () => {
 
 	it("Escape in the modal creates nothing and leaves the popup closed", async () => {
 		await clickPlus();
-		type("Example 2");
-		key("Escape");
+		typeName("Example 2");
+		modals()[0].querySelector<HTMLElement>(".modal-close-button")!.click();
 		await vi.advanceTimersByTimeAsync(5);
 		expect(vm.getHierarchyEntries(view.id, node.id).map((e) => e.name)).toEqual(["Disk", "Meta"]);
 		expect(document.querySelectorAll(".atlas-hierarchy-popup")).toHaveLength(0);

@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { App } from "obsidian";
+import { App } from "obsidian";
+
+vi.mock("../../src/api-request-obsidian", () => ({ obsidianRequestImpl: vi.fn() }));
+
+import { obsidianRequestImpl } from "../../src/api-request-obsidian";
+import { closeHierarchyPopup } from "../../src/hierarchy-popup";
+import { ApiHeadersStore } from "../../src/api-headers-store";
+import { FolderSourcePathStore } from "../../src/folder-source-path-store";
+import { ApiSourceController } from "../../src/api-source-controller";
+import { CsvSourceController } from "../../src/csv-source-controller";
+import { MarkdownTableSourceController } from "../../src/markdown-table-source-controller";
+import { modals } from "../helpers";
 import AtlasPlugin from "../../src/main";
 import { DEFAULT_SETTINGS } from "../../src/settings";
 import type { AtlasSettings } from "../../src/settings";
@@ -212,5 +223,221 @@ describe("fence F2 (hierarchies): removal, Duplicate and Sort make no vault writ
 		expect(fx.app.vault.calls.length).toBe(calls);
 		expect(files()).toEqual(before);
 		expect(fx.app.vault.contents.size).toBe(0);
+	});
+});
+
+/** Hierarchies per item (PR-10, F2): Create (every type) and Edit... Save only change Atlas's own data. The real
+ * `openHierarchyModal` path (the modal with the Data source settings, the real API / CSV / Markdown Table controllers,
+ * `ViewsManager` and the device-local stores) is driven with real typing and clicks over the same in-memory vault,
+ * guarded as above: no `create`, `createFolder`, `modify`, `delete`, `rename`, `fileManager.renameFile`, and none of
+ * the unimplemented writes. Reads (a CSV, a note's table, a folder) are allowed, and the files and their content
+ * stay as they were. HTTP is mocked at `api-request-obsidian`: no network. */
+describe("fence F2 (hierarchies): Create (each type) and Edit... Save make no vault write", () => {
+	type Proto = Record<string, (...args: unknown[]) => unknown>;
+	const proto = AtlasExplorerView.prototype as unknown as Proto;
+	const requestMock = vi.mocked(obsidianRequestImpl);
+	const SAMPLE_API = JSON.stringify([
+		{ id: "1", name: "Docker" },
+		{ id: "2", name: "git" },
+	]);
+	const BOATS_CSV = "id,name\nb1,Skiff\nb2,Dory\nb3,Canoe\n";
+	const CREW_MD = "# Crew\n\n| id | name |\n| --- | --- |\n| c1 | Ada |\n| c2 | Bo |\n";
+
+	let app: InstanceType<typeof App>;
+	let vm: ViewsManager;
+	let view: ReturnType<ViewsManager["getViews"]>[number];
+	let fake: Record<string, unknown>;
+	let g: ReturnType<typeof guard>;
+	let row0: ViewNode;
+	let filesBefore: string[];
+	let contentsBefore: [string, string][];
+
+	const files = (): string[] => app.vault.getFiles().map((f) => f.path).sort();
+	const contents = (): [string, string][] => [...app.vault.contents.entries()].sort(([a], [b]) => a.localeCompare(b));
+	const settle = () => vi.advanceTimersByTimeAsync(5);
+	const nameBox = () => document.querySelector<HTMLInputElement>("input.atlas-hierarchy-modal-name")!;
+	const typeBox = () => document.querySelector<HTMLSelectElement>(".modal select")!;
+	const modalButton = (label: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".modal button")).find((b) => b.textContent === label)!;
+	const settingRow = (name: string): HTMLElement => {
+		const found = Array.from(document.querySelectorAll<HTMLElement>(".modal .setting-item")).find((el) => el.querySelector(".setting-item-name")?.textContent === name);
+		if (!found) throw new Error(`no setting row "${name}"`);
+		return found;
+	};
+	function typeInto(el: HTMLInputElement, value: string): void {
+		el.value = value;
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+	}
+	function pickType(value: string): void {
+		typeBox().value = value;
+		typeBox().dispatchEvent(new Event("change", { bubbles: true }));
+	}
+	function drop(zoneIndex: number, field: string): void {
+		const zone = document.querySelectorAll<HTMLElement>(".modal .atlas-api-drop-zone")[zoneIndex];
+		const evt = new Event("drop", { bubbles: true, cancelable: true });
+		Object.defineProperty(evt, "dataTransfer", { value: { getData: () => field } });
+		zone.dispatchEvent(evt);
+	}
+	async function mapIdAndName(): Promise<void> {
+		await settle();
+		drop(0, "id");
+		drop(1, "name");
+	}
+	const node = (): ViewNode => vm.getNode(view.id, row0.id)!;
+	const hierarchyNamed = (name: string) => (node().hierarchies ?? []).find((h) => h.name === name);
+
+	async function openModal(mode: "create" | "edit", hierarchyId?: string): Promise<void> {
+		(proto.openHierarchyModal as unknown as (...a: unknown[]) => unknown).call(fake, view, node(), mode, hierarchyId);
+		await vi.advanceTimersByTimeAsync(1);
+	}
+
+	/** One way to fill each type's settings as a user would, then Create. */
+	const creators: Record<string, (name: string) => Promise<void>> = {
+		meta: async () => {},
+		csv: async () => {
+			pickType("csv");
+			typeInto(settingRow("CSV file").querySelector("input")!, "Notes/boats.csv");
+			modalButton("Load sample").click();
+			await mapIdAndName();
+		},
+		api: async () => {
+			pickType("api");
+			typeInto(settingRow("URL").querySelector("input")!, "https://example.test/apps");
+			modalButton("Fetch sample").click();
+			await mapIdAndName();
+		},
+		"markdown-table": async () => {
+			pickType("markdown-table");
+			typeInto(settingRow("Markdown file").querySelector("input")!, "Notes/crew.md");
+			modalButton("Load sample").click();
+			await mapIdAndName();
+		},
+		"folder (inside)": async () => {
+			pickType("folder");
+			typeInto(settingRow("Folder").querySelector("input")!, "Projects");
+		},
+		"folder (outside)": async () => {
+			pickType("folder");
+			const select = settingRow("Location").querySelector("select")!;
+			select.value = "outside";
+			select.dispatchEvent(new Event("change", { bubbles: true }));
+			const pathInput = Array.from(document.querySelectorAll<HTMLInputElement>(".modal input")).find((i) => (i.placeholder ?? "").includes("/"))!;
+			typeInto(pathInput, "/Users/someone/private-folder");
+		},
+	};
+
+	async function create(label: string, name: string): Promise<void> {
+		await openModal("create");
+		typeInto(nameBox(), name);
+		await creators[label](name);
+		modalButton("Create").click();
+		await settle();
+	}
+
+	const expectNoWrite = (): void => {
+		expect(g.mutatingCalls()).toEqual([]);
+		expect(g.fired()).toEqual([]);
+		expect(files()).toEqual(filesBefore);
+		expect(contents()).toEqual(contentsBefore);
+	};
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		app = new App();
+		for (const folder of ["Notes", "Projects"]) app.vault.seedFolder(folder);
+		app.vault.seedFile("Projects/Alpha.md");
+		app.vault.seedFile("Notes/Boat ideas.md");
+		for (const [path, text] of [
+			["Notes/boats.csv", BOATS_CSV],
+			["Notes/crew.md", CREW_MD],
+		]) {
+			app.vault.seedFile(path);
+			app.vault.contents.set(path, text);
+		}
+		g = guard({ app } as unknown as Fixture);
+		vm = new ViewsManager(app as unknown as App, [], "", () => {});
+		view = vm.getViews()[0];
+		row0 = vm.placeUnit(view.id, { kind: "file", path: "Notes/Boat ideas.md" }, null)!;
+		filesBefore = files();
+		contentsBefore = contents();
+		const plugin = {
+			app,
+			viewsManager: vm,
+			flushSave: vi.fn(async () => {}),
+			apiHeadersStore: new ApiHeadersStore(app as never),
+			folderSourcePathStore: new FolderSourcePathStore(app as never),
+			apiSourceController: new ApiSourceController(),
+			csvSourceController: new CsvSourceController(),
+			markdownTableSourceController: new MarkdownTableSourceController(),
+			forgetDeviceLocalSourceState: vi.fn(),
+			isShowHiddenInModule: () => false,
+			setShowHiddenInModule: vi.fn(),
+		};
+		fake = { plugin, queueRender: vi.fn(), openHierarchyModals: [], openConfirmDeleteModals: [] };
+		for (const name of ["openHierarchyModal", "createHierarchyFromModal", "saveHierarchyFromModal", "refreshApiSource", "refreshCsvSource", "refreshMarkdownTableSource", "refreshFolderSource"]) {
+			fake[name] = proto[name];
+		}
+		requestMock.mockReset();
+		requestMock.mockImplementation(async () => ({ status: 200, text: SAMPLE_API }));
+	});
+
+	afterEach(async () => {
+		closeHierarchyPopup();
+		for (const close of Array.from(document.querySelectorAll<HTMLElement>(".modal-close-button"))) close.click();
+		await vi.advanceTimersByTimeAsync(5);
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+		document.body.replaceChildren();
+	});
+
+	it.each(Object.keys({ meta: 1, csv: 1, api: 1, "markdown-table": 1, "folder (inside)": 1, "folder (outside)": 1 }))("Create: a %s hierarchy is added to the row's data and nothing is written to the vault", async (label) => {
+		await create(label, "Fenced");
+		expect(modals()).toHaveLength(0); // it was accepted
+		expect(hierarchyNamed("Fenced")).toBeTruthy(); // so the test did drive a real Create
+		expectNoWrite();
+	});
+
+	it("Create refused (a taken name, a failed fetch) writes nothing either", async () => {
+		await create("meta", "Taken");
+		await create("meta", "taken"); // case-only clash: refused, the modal stays open
+		expect(modals()).toHaveLength(1);
+		modalButton("Cancel").click();
+		await settle();
+		await openModal("create");
+		typeInto(nameBox(), "Apps");
+		await creators.api("Apps");
+		requestMock.mockImplementation(async () => ({ status: 500, text: "boom" })); // the sample worked; Create's own fetch fails
+		modalButton("Create").click();
+		await settle();
+		expect(hierarchyNamed("Apps")).toBeUndefined();
+		expectNoWrite();
+	});
+
+	it.each(["csv", "api", "markdown-table", "folder (inside)", "folder (outside)"])("Edit... Save: renaming a %s hierarchy and changing its Fill mode refreshes it and writes nothing to the vault", async (label) => {
+		await create(label, "Before");
+		const id = hierarchyNamed("Before")!.id;
+		await openModal("edit", id);
+		expect(nameBox().value).toBe("Before"); // the edit modal, pre-filled
+		typeInto(nameBox(), "After");
+		const fill = Array.from(document.querySelectorAll<HTMLElement>(".modal .setting-item")).find((el) => el.querySelector(".setting-item-name")?.textContent === "Fill mode")?.querySelector("select");
+		if (fill) {
+			fill.value = "append";
+			fill.dispatchEvent(new Event("change", { bubbles: true }));
+		}
+		modalButton("Save").click();
+		await settle();
+		expect(modals()).toHaveLength(0);
+		expect(hierarchyNamed("After")?.id).toBe(id); // the rename went through
+		expectNoWrite();
+	});
+
+	it("Edit... Cancel writes nothing and changes nothing", async () => {
+		await create("csv", "Boats");
+		const before = JSON.stringify(vm.getViews());
+		await openModal("edit", hierarchyNamed("Boats")!.id);
+		typeInto(nameBox(), "Renamed but cancelled");
+		modalButton("Cancel").click();
+		await settle();
+		expect(JSON.stringify(vm.getViews())).toBe(before);
+		expectNoWrite();
 	});
 });

@@ -1,6 +1,6 @@
 import { Menu } from "obsidian";
 import { View, ViewNode } from "./types";
-import { readOnlyShownHierarchy, sourceFieldsOf } from "./hierarchies";
+import { folderSourceOf, readOnlyShownHierarchy } from "./hierarchies";
 
 /** PR-2.F1 (G7): what "Add under…" can create, in menu order. Distinct from create-and-nest's/
  * create-from-meta's `CreateKind` (block/file/module only): Add under also offers Folder — a
@@ -43,7 +43,7 @@ export interface AddUnderRowState {
 function isOutsideManagedUnit(deps: CanAddUnderDeps, viewId: string, node: ViewNode): boolean {
 	if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 	const owner = deps.getNode(viewId, node.folderSourceOwnerId);
-	return owner !== null && owner !== undefined && sourceFieldsOf(owner).folderSource?.location === "outside";
+	return owner !== null && owner !== undefined && folderSourceOf(owner)?.location === "outside";
 }
 
 /** The one eligibility rule for "Add under…" (G6/G7/E8). Both `showUnitMenu` and

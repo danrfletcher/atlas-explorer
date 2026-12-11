@@ -1,3 +1,4 @@
+import { isStoreKeyOfNode } from "./hierarchies";
 import { ApiHeader } from "./types";
 
 const STORAGE_KEY = "atlas-api-headers";
@@ -27,6 +28,16 @@ export class ApiHeadersStore {
 	set(nodeId: string, headers: ApiHeader[]): void {
 		const all = this.readAll();
 		all[nodeId] = headers;
+		this.host.saveLocalStorage(STORAGE_KEY, all);
+	}
+
+	/** PR-10: drops the row's own entry and every entry of its hierarchies (`<nodeId>#<hierarchyId>`): what a removal
+	 * of the row must do so no token outlives it. */
+	deleteAllOf(nodeId: string): void {
+		const all = this.readAll();
+		const keys = Object.keys(all).filter((key) => isStoreKeyOfNode(key, nodeId));
+		if (keys.length === 0) return;
+		for (const key of keys) delete all[key];
 		this.host.saveLocalStorage(STORAGE_KEY, all);
 	}
 

@@ -637,7 +637,13 @@ function forEachHierarchyPair(original: ViewNode, clone: ViewNode, visit: (origi
  * duplicated subtree too, not just the duplicated node itself. */
 export function collectApiSourceNodeIdPairs(original: ViewNode, clone: ViewNode): ApiSourceIdPair[] {
 	const pairs: ApiSourceIdPair[] = [];
-	if (hier.hierarchyListOf(original).some((h) => h.apiSource)) pairs.push({ originalId: original.id, cloneId: clone.id });
+	// PR-10: one pair per API hierarchy, keyed the way each one's headers are stored (`sourceStoreKey`), since a
+	// duplicate's hierarchies get new ids and a second API hierarchy on the row has a key of its own.
+	const originals = hier.hierarchyListOf(original).filter((h) => (h as Partial<Hierarchy>).type !== "disk");
+	const clones = hier.hierarchyListOf(clone).filter((h) => (h as Partial<Hierarchy>).type !== "disk");
+	originals.forEach((h, i) => {
+		if (h.apiSource && clones[i]) pairs.push({ originalId: hier.sourceStoreKey(original, h), cloneId: hier.sourceStoreKey(clone, clones[i]) });
+	});
 	forEachHierarchyPair(original, clone, (o, c) => pairs.push(...collectApiSourceNodeIdPairs(o, c)));
 	return pairs;
 }
@@ -806,7 +812,7 @@ export class ViewsManager {
 		if (view) {
 			const walk = (nodes: ViewNode[]): void => {
 				for (const node of nodes) {
-					const folderSource = hier.sourceFieldsOf(node).folderSource;
+					const folderSource = hier.folderSourceOf(node);
 					if (folderSource) owners.set(node.id, folderSource);
 					for (const list of hier.allChildLists(node)) walk(list);
 				}
@@ -897,7 +903,7 @@ export class ViewsManager {
 	private isOutsideOwned(root: ViewNode[], node: ViewNode): boolean {
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return false;
 		const owner = this.findNode(root, node.folderSourceOwnerId);
-		return !!owner && hier.sourceFieldsOf(owner.node).folderSource?.location === "outside";
+		return !!owner && hier.folderSourceOf(owner.node)?.location === "outside";
 	}
 
 	private findUnitNode(nodes: ViewNode[], ref: UnitRef, root: ViewNode[] = nodes): FoundNode | null {
@@ -1144,7 +1150,7 @@ export class ViewsManager {
 	 * this method, clears `folderSourceManaged`/`folderSourceOwnerId`/`folderSourceHiddenAtSave` from
 	 * every row the removed owner manages anywhere in the view, not just these direct children. */
 	private promotableChildren(node: ViewNode, rows: ViewNode[]): ViewNode[] {
-		const dropsManagedChildren = hier.sourceFieldsOf(node).folderSource?.location === "outside";
+		const dropsManagedChildren = hier.folderSourceOf(node)?.location === "outside";
 		return rows.filter((child) => !(dropsManagedChildren && child.folderSourceManaged && child.folderSourceOwnerId === node.id));
 	}
 
@@ -1160,7 +1166,7 @@ export class ViewsManager {
 	 * never carried a Folder source at all (an ordinary meta folder or unit), since nothing else in the
 	 * view can have `folderSourceOwnerId === node.id` in that case. */
 	private releaseManagedChildren(view: View, node: ViewNode): void {
-		if (hier.sourceFieldsOf(node).folderSource?.location === "outside") return;
+		if (hier.folderSourceOf(node)?.location === "outside") return;
 		const release = (nodes: ViewNode[]): void => {
 			for (const n of nodes) {
 				if (n.folderSourceManaged && n.folderSourceOwnerId === node.id) {
@@ -1334,7 +1340,7 @@ export class ViewsManager {
 		// a fresh row on the next refresh, so nothing is remembered.
 		if (this.managedRowFilterState(view.id, node) === "filteredOut") return;
 		const owner = this.findNode(view.root, node.folderSourceOwnerId);
-		const source = owner ? hier.sourceFieldsOf(owner.node).folderSource : undefined;
+		const source = owner ? hier.folderSourceOf(owner.node) : undefined;
 		if (!source) return;
 		const key = unitRefKey(node.ref);
 		if (!source.removedRefs) source.removedRefs = [key];
@@ -1393,7 +1399,7 @@ export class ViewsManager {
 			const owners = new Map<string, FolderSourceConfig>();
 			const index = (nodes: ViewNode[]): void => {
 				for (const node of nodes) {
-					const folderSource = hier.sourceFieldsOf(node).folderSource;
+					const folderSource = hier.folderSourceOf(node);
 					if (folderSource?.location === "inside") owners.set(node.id, folderSource);
 					for (const list of hier.allChildLists(node)) index(list);
 				}
@@ -1597,13 +1603,21 @@ export class ViewsManager {
 		if (path === "" || path === "/" || path === ".") return false;
 		if (!node.folderSourceManaged || !node.folderSourceOwnerId) return true;
 		const owner = this.findNode(view.root, node.folderSourceOwnerId)?.node;
-		return (owner ? hier.sourceFieldsOf(owner) : undefined)?.folderSource?.location !== "outside";
+		return (owner ? hier.folderSourceOf(owner) : undefined)?.location !== "outside";
 	}
 
 	/** The row for `nodeId` and whether it currently shows an offered Disk hierarchy, for the explorer's render. */
 	showsDisk(viewId: string, node: ViewNode): boolean {
 		const view = this.getView(viewId);
 		return !!view && hier.isDiskShown(node) && this.isDiskOffered(view, node);
+	}
+
+	/** PR-10: a stored data-source hierarchy of a row, with the row (for Edit..., which pre-fills the modal and
+	 * refreshes after a save). `undefined` for Meta, Disk or a hierarchy that is gone. */
+	getSourceHierarchy(viewId: string, nodeId: string, hierarchyId: string): { node: ViewNode; holder: Hierarchy } | undefined {
+		const host = this.hierarchyHost(viewId, nodeId);
+		const holder = host ? (hier.storedHierarchyOf(host.node, hierarchyId) as Hierarchy | undefined) : undefined;
+		return host && holder && hier.isSourceType(holder.type) ? { node: host.node, holder } : undefined;
 	}
 
 	/** The shared hierarchy-name rule for this row's current hierarchies. `selfId` is the hierarchy being renamed. */
@@ -1631,6 +1645,30 @@ export class ViewsManager {
 		if (!created) return { ok: false, message: "Hierarchies can't be added until the data backup succeeds" };
 		this.save();
 		return { ok: true, id: created.id };
+	}
+
+	/** PR-10: adds a data-source hierarchy to a row from a finished draft: its name, type, config and the rows
+	 * already fetched into it. The new hierarchy is shown, so its rows appear. Nothing is stored unless it all
+	 * passes: the same name rule as Meta (case-insensitive, "Disk" refused on a module), a row that can hold a
+	 * source, and at most one Folder hierarchy per row (its managed rows are tied to the row's id). Plugin data
+	 * only: no file or folder is read, made, moved or deleted here. `key` is the hierarchy's device-local key
+	 * (see `sourceStoreKey`), for the caller's headers and path stores. */
+	createSourcedHierarchy(viewId: string, nodeId: string, draft: Hierarchy): { ok: true; id: string; key: string } | { ok: false; message: string } {
+		const host = this.hierarchyHost(viewId, nodeId);
+		if (!host || !canHoldSource(host.node) || !hier.isSourceType(draft.type)) return { ok: false, message: "This item is no longer in the view" };
+		const name = draft.name.trim();
+		const check = this.validateHierarchyName(viewId, nodeId, name);
+		if (!check.valid) return { ok: false, message: check.message };
+		const folder = draft.folderSource;
+		if (draft.type === "folder" && folder?.location === "inside" && (folder.path.trim().replace(/^\/+/, "").replace(/\/+$/, "") === "" || folder.path.trim() === ".")) {
+			return { ok: false, message: "Pick a folder inside the vault. The vault root can't be a Folder source" };
+		}
+		if (draft.type === "folder" && hier.folderSourceHierarchyOf(host.node)) return { ok: false, message: "This item already has a Folder hierarchy. Edit that one, or use another type" };
+		draft.name = name;
+		const created = hier.addSourcedHierarchy(host.node, draft);
+		if (!created) return { ok: false, message: "Hierarchies can't be added until the data backup succeeds" };
+		this.save();
+		return { ok: true, id: created.id, key: hier.sourceStoreKey(host.node, created) };
 	}
 
 	/** Renames a stored hierarchy (never Disk), with the same rule as create; a change of case alone is allowed. */
@@ -1994,11 +2032,13 @@ export class ViewsManager {
 	 * Folder the user switches from "Folder" to "API" kept reconciling its old folderSource children
 	 * alongside the new API placeholder rows, and the modal's own `initial ? "api" : ...` precedence in
 	 * its constructor would misread the stale `apiSource` as still current on next open. */
-	setApiSource(viewId: string, nodeId: string, source: ApiSourceConfig | undefined): void {
+	setApiSource(viewId: string, nodeId: string, source: ApiSourceConfig | undefined, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const fields = source ? hier.ensureSourceFields(found.node, "api") : hier.sourceFieldsOf(found.node);
+		const target = this.sourceTarget(found.node, "api", source !== undefined, hierarchyId);
+		if (!target) return;
+		const fields = target.fields;
 		const hadOtherSource = fields.csvSource !== undefined || fields.markdownTableSource !== undefined;
 		fields.apiSource = source;
 		if (source) {
@@ -2010,7 +2050,7 @@ export class ViewsManager {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source) hier.releaseSourceHierarchy(found.node);
+		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
 	}
 
@@ -2020,11 +2060,13 @@ export class ViewsManager {
 	 *
 	 * R1 fix: mirrors `setApiSource`'s clearing of the other source types — see its doc comment.
 	 * PR-4 R3 fix: also mirrors its clearing of `folderSource` — see `setApiSource`'s doc comment. */
-	setCsvSource(viewId: string, nodeId: string, source: CsvSourceConfig | undefined): void {
+	setCsvSource(viewId: string, nodeId: string, source: CsvSourceConfig | undefined, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const fields = source ? hier.ensureSourceFields(found.node, "csv") : hier.sourceFieldsOf(found.node);
+		const target = this.sourceTarget(found.node, "csv", source !== undefined, hierarchyId);
+		if (!target) return;
+		const fields = target.fields;
 		const hadOtherSource = fields.apiSource !== undefined || fields.markdownTableSource !== undefined;
 		fields.csvSource = source;
 		if (source) {
@@ -2036,7 +2078,7 @@ export class ViewsManager {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source) hier.releaseSourceHierarchy(found.node);
+		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
 	}
 
@@ -2047,11 +2089,13 @@ export class ViewsManager {
 	 *
 	 * R1 fix: mirrors `setApiSource`'s clearing of the other source types — see its doc comment.
 	 * PR-4 R3 fix: also mirrors its clearing of `folderSource` — see `setApiSource`'s doc comment. */
-	setMarkdownTableSource(viewId: string, nodeId: string, source: MarkdownTableSourceConfig | undefined): void {
+	setMarkdownTableSource(viewId: string, nodeId: string, source: MarkdownTableSourceConfig | undefined, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
-		const fields = source ? hier.ensureSourceFields(found.node, "markdown-table") : hier.sourceFieldsOf(found.node);
+		const target = this.sourceTarget(found.node, "markdown-table", source !== undefined, hierarchyId);
+		if (!target) return;
+		const fields = target.fields;
 		const hadOtherSource = fields.apiSource !== undefined || fields.csvSource !== undefined;
 		fields.markdownTableSource = source;
 		if (source) {
@@ -2063,8 +2107,20 @@ export class ViewsManager {
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
 		}
-		if (!source) hier.releaseSourceHierarchy(found.node);
+		if (!source && !target.explicit) hier.releaseSourceHierarchy(found.node);
 		this.save();
+	}
+
+	/** PR-10: where a source setter writes. With `hierarchyId` it is that stored data-source hierarchy and only
+	 * that one (Edit… on the popup entry), and it only ever changes the config of a hierarchy that already holds a
+	 * source of this `kind`: the type is fixed, and a removal is not done here (`explicit` marks the case so the
+	 * caller never releases a hierarchy). Without it, the row's one source hierarchy, made when absent, as the row
+	 * menu's Data source… has always done. `undefined` when the target is refused. */
+	private sourceTarget(node: ViewNode, kind: hier.SourceKind, setting: boolean, hierarchyId: string | undefined): { fields: SourceFields; explicit: boolean } | undefined {
+		if (hierarchyId === undefined) return { fields: setting ? hier.ensureSourceFields(node, kind) : hier.sourceFieldsOf(node), explicit: false };
+		const holder = hier.storedHierarchyOf(node, hierarchyId) as Hierarchy | undefined;
+		if (!holder || !setting || holder.type !== kind) return undefined;
+		return { fields: holder, explicit: true };
 	}
 
 	/** PR-4 (G4/G5/G10): sets a Folder's Folder data source, or removes it (passing `undefined` —
@@ -2078,20 +2134,27 @@ export class ViewsManager {
 	 * the same way setting one of those already clears `folderSource`. Without this, a Folder the user
 	 * switched from "API" to "Folder" kept fetching and rendering its old API placeholder rows next to
 	 * the new real children. */
-	setFolderSource(viewId: string, nodeId: string, source: FolderSourceConfig | undefined): void {
+	setFolderSource(viewId: string, nodeId: string, source: FolderSourceConfig | undefined, hierarchyId?: string): void {
 		const view = this.getView(viewId);
 		const found = view && this.findNode(view.root, nodeId);
 		if (!found || !canHoldSource(found.node)) return;
+		// PR-10: a row has one Folder source (its managed rows are tied to the row's id), so the row menu's Data
+		// source… never turns another source hierarchy into a Folder one beside an existing Folder hierarchy.
+		const existingFolder = hier.folderSourceHierarchyOf(found.node);
+		const writesTo = hierarchyId !== undefined ? hier.storedHierarchyOf(found.node, hierarchyId) : hier.sourceHierarchyOf(found.node);
+		if (source && existingFolder && existingFolder !== writesTo) return;
+		const target = this.sourceTarget(found.node, "folder", source !== undefined, hierarchyId);
+		if (!target) return;
 		// PR-1.F2 (G4): only a change to the rules is a definition that flags rows. An unchanged save, or a
 		// mode change alone, leaves every flag as it was.
-		const rulesBefore = JSON.stringify(hier.sourceFieldsOf(found.node).folderSource?.filters ?? null);
+		const rulesBefore = JSON.stringify(hier.folderSourceOf(found.node)?.filters ?? null);
 		// PR-4 R11 fix: `removedRefs` keys only make sense within the target this source was pointed at
 		// when they were recorded — retargeting to a different folder, or switching Inside/Outside
 		// (an entirely different ref namespace, PR-4 R8), makes the old keys meaningless. Without this,
 		// a user who removed a row from one folder and later repoints the same source elsewhere would
 		// find rows silently missing there too, with no way back short of deleting and recreating the
 		// source.
-		const fields = source ? hier.ensureSourceFields(found.node, "folder") : hier.sourceFieldsOf(found.node);
+		const fields = target.fields;
 		const previous = fields.folderSource;
 		const retargeted = !!previous && !!source && (previous.path !== source.path || previous.location !== source.location);
 		fields.folderSource = retargeted ? { ...source, removedRefs: undefined } : source;
@@ -2101,7 +2164,7 @@ export class ViewsManager {
 			fields.markdownTableSource = undefined;
 			fields.apiCache = undefined;
 			fields.apiAwaitingConfirmation = undefined;
-		} else {
+		} else if (!target.explicit) {
 			hier.releaseSourceHierarchy(found.node);
 		}
 		if (view && rulesBefore !== JSON.stringify(source?.filters ?? null)) this.applyRulesToHiddenAtSave(view, nodeId, source);
@@ -2125,7 +2188,7 @@ export class ViewsManager {
 		if (!found || !canHoldSource(found.node)) return false;
 		// The Folder source lives on the row's one source hierarchy; a refresh reconciles into that hierarchy's
 		// children and never creates another one.
-		const holder = hier.sourceHierarchyOf(found.node);
+		const holder = hier.folderSourceHierarchyOf(found.node);
 		const folderSource = holder?.folderSource;
 		if (!holder || !folderSource) return false;
 		const ownerId = found.node.id;
@@ -2200,7 +2263,7 @@ export class ViewsManager {
 		const ids: string[] = [];
 		const walk = (nodes: ViewNode[]): void => {
 			for (const node of nodes) {
-				const folderSource = hier.sourceFieldsOf(node).folderSource;
+				const folderSource = hier.folderSourceOf(node);
 				if (node.type === "meta" && folderSource?.location === "inside" && folderPaths.has(folderSource.path)) {
 					ids.push(node.id);
 				}
@@ -2217,7 +2280,7 @@ export class ViewsManager {
 	private hasActiveFolderSourceRules(): boolean {
 		const walk = (nodes: ViewNode[]): boolean => {
 			for (const node of nodes) {
-				const folderSource = hier.sourceFieldsOf(node).folderSource;
+				const folderSource = hier.folderSourceOf(node);
 				if (folderSource && folderSource.location === "inside" && activeFolderRules(folderSource).length > 0) return true;
 				if (hier.allChildLists(node).some((list) => walk(list))) return true;
 			}
@@ -2251,7 +2314,7 @@ export class ViewsManager {
 				// inside path is the only one `metadataResolved` gates) — an Outside-vault source with rules
 				// has no `outsidePath` to reconcile against from this listener, so including it bought nothing
 				// but a wasted no-op reconcile.
-				const folderSource = hier.sourceFieldsOf(node).folderSource;
+				const folderSource = hier.folderSourceOf(node);
 				if (node.type === "meta" && folderSource?.location === "inside" && folderSource.filters) filtered.push({ viewId, nodeId: node.id });
 				for (const list of hier.allChildLists(node)) walk(viewId, list);
 			}
@@ -2338,7 +2401,7 @@ export class ViewsManager {
 				for (const node of nodes) {
 					if (node.type === "unit" && node.folderSourceManaged && node.ref) {
 						const owner = node.folderSourceOwnerId ? byId.get(node.folderSourceOwnerId) : undefined;
-						if (!owner || hier.sourceFieldsOf(owner).folderSource?.location !== "outside") refs.push(node.ref);
+						if (!owner || hier.folderSourceOf(owner)?.location !== "outside") refs.push(node.ref);
 					}
 					for (const list of hier.allChildLists(node)) walk(list);
 				}
@@ -2454,7 +2517,7 @@ export class ViewsManager {
 			// owner that exists but no longer carries a folderSource — only rewrite the ref, same as before
 			// this detach rule existed, rather than silently splicing the row out of the tree.
 			if (!owner) return false;
-			const ownerSource = hier.sourceFieldsOf(owner).folderSource;
+			const ownerSource = hier.folderSourceOf(owner);
 			if (!ownerSource) return true;
 			const sourcePath = ownerSource.path;
 			// R2: a renamed parent folder's child can arrive before the folder's own rename event, so the
@@ -2614,7 +2677,7 @@ export class ViewsManager {
 		// Outside-Vault-owned rows are skipped: their refs are root-relative names, never vault paths.
 		const applicable = matches.filter(({ node }) => {
 			const owner = node.folderSourceOwnerId ? byId.get(node.folderSourceOwnerId) : undefined;
-			return (!owner || hier.sourceFieldsOf(owner).folderSource?.location !== "outside") && detaches(owner);
+			return (!owner || hier.folderSourceOf(owner)?.location !== "outside") && detaches(owner);
 		});
 		this.demoteManagedMatches(applicable, byId, nowIso, deleted);
 		return true;
@@ -2677,7 +2740,7 @@ export class ViewsManager {
 		for (const { list, parent, holder, index, node } of ordered) {
 			const owner = node.folderSourceOwnerId ? byId.get(node.folderSourceOwnerId) : undefined;
 			const ref = node.ref as UnitRef;
-			const mode = (owner ? hier.sourceFieldsOf(owner).folderSource?.mode : undefined) ?? "merge";
+			const mode = (owner ? hier.folderSourceOf(owner)?.mode : undefined) ?? "merge";
 			// R3 fix: strip the extension off a file's basename (matching what the row displayed while
 			// the file still existed), rather than the raw last path segment — "a.md" showing where "a"
 			// used to be was the bug.
@@ -2701,7 +2764,7 @@ export class ViewsManager {
 			// reasonable fallback there, same as before this fix.
 			// The placeholder is hosted by the hierarchy whose child list the row was sitting in; a row at the view's
 			// own top level has no row to host it, so it goes on its owner's source hierarchy.
-			const host = parent ? holder : owner ? hier.sourceHierarchyOf(owner) : undefined;
+			const host = parent ? holder : owner ? hier.folderSourceHierarchyOf(owner) : undefined;
 			if (placeholder && host) {
 				if (!host.apiItemState) host.apiItemState = {};
 				if (!host.apiItemOrder) host.apiItemOrder = [];
@@ -2718,7 +2781,7 @@ export class ViewsManager {
 		const ids: string[] = [];
 		const walk = (nodes: ViewNode[]): void => {
 			for (const node of nodes) {
-				if (node.type === "meta" && hier.sourceFieldsOf(node).folderSource?.location === "outside") ids.push(node.id);
+				if (node.type === "meta" && hier.folderSourceOf(node)?.location === "outside") ids.push(node.id);
 				for (const list of hier.allChildLists(node)) walk(list);
 			}
 		};

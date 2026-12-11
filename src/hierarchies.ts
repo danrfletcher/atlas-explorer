@@ -64,7 +64,10 @@ function legacyHolder(node: ViewNode): HierarchyLike {
 	return node as unknown as HierarchyLike;
 }
 
-export function isSourceType(type: HierarchyType): type is "folder" | "api" | "markdown-table" | "csv" {
+/** The four data-source types a hierarchy can hold. */
+export type SourceKind = "folder" | "api" | "markdown-table" | "csv";
+
+export function isSourceType(type: HierarchyType): type is SourceKind {
 	return type === "folder" || type === "api" || type === "markdown-table" || type === "csv";
 }
 
@@ -191,6 +194,98 @@ export function sourceHierarchyOf(node: ViewNode): HierarchyLike | undefined {
 
 function hasStaticRows(h: SourceFields): boolean {
 	return Boolean(h.apiItemOrder && h.apiItemOrder.length > 0) || Boolean(h.apiItemState && Object.keys(h.apiItemState).length > 0);
+}
+
+/** Every data-source hierarchy the row stores, shown or not, in stored order (a legacy row is its own one). */
+export function sourceHierarchiesOf(node: ViewNode): HierarchyLike[] {
+	if (isLegacy(node)) return [legacyHolder(node)];
+	return (node.hierarchies ?? []).filter((h) => isSourceType(h.type));
+}
+
+/** The row's Folder-source hierarchy, the one whose `folderSource` is set (a row has at most one: the Folder engine
+ * reconciles managed rows under one owner id). `sourceHierarchyOf` is the FIRST source hierarchy, which on a row that
+ * also holds an API, CSV or Markdown Table hierarchy beside it may be another one. */
+export function folderSourceHierarchyOf(node: ViewNode): HierarchyLike | undefined {
+	return hierarchyListOf(node).find((h) => h.folderSource !== undefined);
+}
+
+/** The row's Folder source config, from whichever of its hierarchies holds one. */
+export function folderSourceOf(node: ViewNode): SourceFields["folderSource"] {
+	return folderSourceHierarchyOf(node)?.folderSource;
+}
+
+/** The device-local key (API headers) of a data-source hierarchy. A hierarchy made with the + modal is `deviceKeyed`
+ * and has its own key (the row's id plus its own), so two sourced hierarchies on one row never share a token and
+ * the key survives another hierarchy leaving the row. Any other (a migrated one, or one the row menu's Data source…
+ * made) keeps the row's id, which is what its headers were stored under before hierarchies. Never synced. */
+export function sourceStoreKey(node: ViewNode, holder: HierarchyLike): string {
+	if (isLegacy(node)) return node.id;
+	return (holder as Partial<Hierarchy>).deviceKeyed === true ? `${node.id}${STORE_KEY_SEPARATOR}${(holder as Hierarchy).id}` : node.id;
+}
+
+/** What separates a row's id from a hierarchy's id in a device-local store key. */
+export const STORE_KEY_SEPARATOR = "#";
+
+/** True when `key` is the row's own device-local key or one of its hierarchies'. */
+export function isStoreKeyOfNode(key: string, nodeId: string): boolean {
+	return key === nodeId || key.startsWith(`${nodeId}${STORE_KEY_SEPARATOR}`);
+}
+
+/** A row that reads as holding only `holder`'s source, for the source controllers (API, CSV, Markdown Table), which
+ * work through `sourceFieldsOf(node)` and key their in-flight refreshes by `node.id`. It is the row itself when
+ * `holder` is the row's first data-source hierarchy and keys by the row's id (every row with one source, as before),
+ * else a copy whose one hierarchy is `holder` and whose id is the holder's device-local key. Whatever the controller
+ * writes lands on `holder` itself, since the copy shares it. */
+export function sourceFacet(node: ViewNode, holder: HierarchyLike): ViewNode {
+	if (isLegacy(node)) return node;
+	const key = sourceStoreKey(node, holder);
+	if (key === node.id && holder === sourceHierarchyOf(node)) return node;
+	return { ...node, id: key, hierarchies: [holder as Hierarchy] };
+}
+
+/** A made-up row that holds only `draft`, so a source can be fetched into a hierarchy that is not on a row yet.
+ * Nothing about it is stored; `key` only has to be unique while the fetch runs. */
+export function draftSourceFacet(key: string, draft: Hierarchy): ViewNode {
+	return { id: key, type: "meta", hierarchies: [draft] } as ViewNode;
+}
+
+/** The fields the row's connection dot and tooltip read: those of the shown hierarchy when it is a live API, CSV or
+ * Markdown Table source, else of the row's first such source, else `sourceFieldsOf`'s. */
+export function connectionFieldsOf(node: ViewNode): SourceFields {
+	const live = (h: SourceFields): boolean => h.apiSource !== undefined || h.csvSource !== undefined || h.markdownTableSource !== undefined;
+	const shown = shownHierarchyOf(node);
+	if (shown && live(shown)) return shown;
+	return hierarchyListOf(node).find(live) ?? sourceFieldsOf(node);
+}
+
+/** The source fields of the hierarchy that holds the row `itemId` (a placeholder row lives on the hierarchy that
+ * shows it), else `sourceFieldsOf`'s: a click, an override or a command on an API row reads the source of ITS
+ * hierarchy, never another one's on the same item. */
+export function itemSourceFieldsOf(node: ViewNode, itemId: string): SourceFields {
+	return itemHolderOf(node, itemId) ?? sourceFieldsOf(node);
+}
+
+/** Adds `draft` (a data-source hierarchy with its config, and its fetched rows) to the row, shown, and marks it
+ * `deviceKeyed` when the row already holds another data-source hierarchy. `undefined` for a legacy row (it is its own one hierarchy). The caller has already checked the
+ * name. A row with no hierarchy yet gets `draft` as its first and takes the row's sort. */
+export function addSourcedHierarchy(node: ViewNode, draft: Hierarchy): Hierarchy | undefined {
+	if (isLegacy(node) || !isSourceType(draft.type)) return undefined;
+	// The first data-source hierarchy of a row keeps the row's id as its device-local key, what every row with one
+	// source has always used (so the row menu's entries find its headers). Only one that joins another has its own.
+	if (sourceHierarchiesOf(node).length > 0) draft.deviceKeyed = true;
+	else delete draft.deviceKeyed;
+	if (!node.hierarchies) {
+		node.hierarchies = [];
+		moveSort(node, draft);
+	}
+	node.hierarchies.push(draft);
+	node.shownHierarchyId = draft.id;
+	return draft;
+}
+
+/** A blank data-source hierarchy of `type` named `name`, with a new id and no config. */
+export function newSourceHierarchy(name: string, type: "folder" | "api" | "markdown-table" | "csv"): Hierarchy {
+	return { id: generateHierarchyId(), name, type, children: [] };
 }
 
 /** The data-source fields (config, cache, per-row state) of the row's data-source hierarchy. A fresh
@@ -337,6 +432,7 @@ export function sanitizeHierarchyShape(node: ViewNode): void {
 		if (typeof h.id !== "string" || h.id === "" || ids.has(h.id)) continue;
 		if (typeof h.type !== "string" || !STORED_TYPES.includes(h.type)) continue;
 		if (!Array.isArray(h.children)) h.children = [];
+		if (h.deviceKeyed !== undefined && (h.deviceKeyed !== true || !isSourceType(h.type))) delete h.deviceKeyed;
 		if (typeof h.name !== "string" || h.name === "") h.name = h.type === "meta" ? META_HIERARCHY_NAME : SOURCE_HIERARCHY_NAMES[h.type as keyof typeof SOURCE_HIERARCHY_NAMES];
 		ids.add(h.id);
 		kept.push(h as Hierarchy);
