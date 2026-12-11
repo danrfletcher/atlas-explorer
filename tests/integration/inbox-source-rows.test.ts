@@ -322,6 +322,7 @@ interface PluginLike {
 	setInboxSourceExpanded(key: string, expanded: boolean): void;
 	sourceActions: { removeSource(name: string): void };
 	sourcePromoter: { returnToParent(name: string): Promise<void> };
+	sourcesFolder: { whenIdle(): Promise<void> };
 	tephraController: { getConnection(): { getSnapshot(): { state: string; sources: unknown[] }; check(): Promise<void> } | null };
 }
 interface WiredPlugin {
@@ -413,6 +414,9 @@ async function wirePlugin(options: { expanded: string[]; promoted?: string[]; ke
 			network.down = false;
 			plugin.onunload();
 			connection()?.stop?.();
+			// A Sources/ sync may still be writing into the temp vault; removing it first made that sync fail with ENOENT
+			// and its notice (a global list) landed in the next test's `notices`.
+			await plugin.sourcesFolder.whenIdle();
 			await fake.close();
 			if (savedXdg === undefined) delete process.env.XDG_DATA_HOME;
 			else process.env.XDG_DATA_HOME = savedXdg;

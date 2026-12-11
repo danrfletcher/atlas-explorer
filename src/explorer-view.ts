@@ -23,14 +23,15 @@ import { addKeepDownloadedItem } from "./remote-menu";
 import { InboxSection, groupInboxSections, parseUnitList, sourceUnitsFromEntries } from "./inbox-sections";
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { getPromotedRoots, vaultRootOfSource } from "./source-links";
-import { canReturnToParent, gapTakesDrag, type PromoteMenuState, type PromoteSurface } from "./promote-offer";
-import { addMakeOwnSourceItem, isPromoteExcluded, promoteOffer, sourceRootsOf, tephraOnlineOf } from "./promote-ui";
+import { canReturnToParent, type PromoteMenuState } from "./promote-offer";
+import type { SourceRootInfo } from "./source-roots";
+import { addMakeOwnSourceItem, promoteOffer, sourceRootsOf, tephraOnlineOf } from "./promote-ui";
 import { excludeEntryMatcher } from "./source-excludes";
 import { openSourceBlock, openSourceFile } from "./source-open";
 import { TEPHRA_VAULT_SOURCE_NAME } from "./settings";
 import { isUsableSourceName, type TephraSource } from "./tephra-client";
 import type { TephraConnection } from "./tephra-connection";
-import { TEPHRA_OFFLINE_TOOLTIP, attachMenuItemTooltip } from "./menu-item-tooltip";
+import { SOURCE_MISSING_TOOLTIP, TEPHRA_OFFLINE_TOOLTIP, attachElementTooltip, attachMenuItemTooltip } from "./menu-item-tooltip";
 import { attachLongPress } from "./long-press";
 import { pointOutsideRect } from "./module-contents-drag";
 import { TextPromptModal, ConfirmModal, ConfirmDeleteRowsModal, StatusesModal } from "./modals";
@@ -194,14 +195,14 @@ interface InboxSectionPlan {
 /** One row of the Inbox's single virtualised list: a root source row (Tephra on) or a unit, which sits one level
  * under its source row when it is drawn under one. Every row is `INBOX_ROW_HEIGHT` tall. */
 export type InboxListRow =
-	| { kind: "source"; section: InboxSection; expanded: boolean; count: number }
+	| { kind: "source"; section: InboxSection; expanded: boolean; count: number; icon: string }
 	| { kind: "unit"; ref: UnitRef; info: RowInfo; unit: Unit; hidden: boolean; sectionKey: string | null; child: boolean };
 
 /** The plain data one Inbox row's drawing depends on, as a string: the part of the paint signature that markup
  * cannot show for rows outside the drawn window. */
 export function inboxRowSignature(row: InboxListRow, remoteKey: (section: InboxSection) => string, rowRemoteKey: (info: RowInfo) => string | null, isAdded: (ref: UnitRef) => boolean): unknown[] {
 	if (row.kind === "source") {
-		return ["source", row.section.key, row.section.displayName, row.expanded, row.count, row.section.missing, row.section.offline, remoteKey(row.section)];
+		return ["source", row.section.key, row.section.displayName, row.expanded, row.count, row.icon, row.section.missing, row.section.offline, remoteKey(row.section)];
 	}
 	const { ref, info, hidden } = row;
 	return [
@@ -1274,6 +1275,10 @@ export class AtlasExplorerView extends ItemView {
 	private heldRender: { promise: Promise<void>; settle: () => void } | null = null;
 	/** The current press produced a `contextmenu`: its release waits until the menu has closed. */
 	private contextMenuGesture = false;
+	/** Watches the document body while a right-click's menu is up, so closing the menu by keyboard (Escape, Enter on
+	 * an item) ends the press too. No pointer event follows such a close, and without this a held render (a Tephra
+	 * flip, an index change) waited for the next pointer move. Null when no right-click press is being watched. */
+	private contextMenuWatcher: MutationObserver | null = null;
 	/** Set by `onClose()`; a closed view holds and runs no renders. */
 	private closed = false;
 	/** The last row clicked (in either scope) — where a following shift-click's range starts from.
@@ -1490,6 +1495,7 @@ export class AtlasExplorerView extends ItemView {
 			(evt) => {
 				this.nativeDragActive = false;
 				this.contextMenuGesture = false;
+				this.stopWatchingContextMenu();
 				if (this.isInsideAtlasPane(evt.target)) this.pointerGestureActive = true;
 				else this.endPointerGesture();
 			},
@@ -1508,7 +1514,9 @@ export class AtlasExplorerView extends ItemView {
 		// listener, so the menu isn't there to see yet. Remember it, and `endPointerGestureUnlessMenuOpen`
 		// keeps the hold until the menu has closed.
 		this.registerDomEvent(doc, "contextmenu", () => {
-			if (this.pointerGestureActive) this.contextMenuGesture = true;
+			if (!this.pointerGestureActive) return;
+			this.contextMenuGesture = true;
+			this.watchContextMenuClose();
 		}, true);
 		// A touch that turns into a scroll is cancelled without a `pointerup`. A mouse drag also fires
 		// `pointercancel` (at `dragstart`) and must keep the hold, so only touch ends the press here.
@@ -1594,6 +1602,7 @@ export class AtlasExplorerView extends ItemView {
 		this.closed = true;
 		this.pointerGestureActive = false;
 		this.contextMenuGesture = false;
+		this.stopWatchingContextMenu();
 		this.renderAfterPointerGesture = false;
 		this.heldRenderKind = null;
 		this.heldRender?.settle();
@@ -1612,11 +1621,35 @@ export class AtlasExplorerView extends ItemView {
 		return document.body.querySelector(":scope > .menu") !== null;
 	}
 
+	/** From a right-click's `contextmenu` on: once the menu has been seen open and is then gone, the press is over,
+	 * whichever way it closed. A menu closed with the keyboard sends no pointer event, so the hold would otherwise
+	 * outlive it and every render (Tephra coming back, say) stays held until the pointer moves. */
+	private watchContextMenuClose(): void {
+		this.stopWatchingContextMenu();
+		if (typeof MutationObserver === "undefined") return;
+		let seenOpen = false;
+		const watcher = new MutationObserver(() => {
+			if (this.isContextMenuOpen()) {
+				seenOpen = true;
+			} else if (seenOpen) {
+				this.endPointerGesture();
+			}
+		});
+		watcher.observe(document.body, { childList: true });
+		this.contextMenuWatcher = watcher;
+	}
+
+	private stopWatchingContextMenu(): void {
+		this.contextMenuWatcher?.disconnect();
+		this.contextMenuWatcher = null;
+	}
+
 	/** Ends the current press and, if renders were held for it, queues the one render that covers
 	 * them all (through `queueRender`, so it runs from `setTimeout(0)`, after the click). */
 	private endPointerGesture(): void {
 		this.pointerGestureActive = false;
 		this.contextMenuGesture = false;
+		this.stopWatchingContextMenu();
 		if (!this.renderAfterPointerGesture) return;
 		this.renderAfterPointerGesture = false;
 		const kind = this.heldRenderKind ?? "other";
@@ -2624,9 +2657,6 @@ export class AtlasExplorerView extends ItemView {
 			const inboxEl = scrollBody.createDiv({ cls: "atlas-section atlas-inbox" });
 			await this.renderInboxSection(inboxEl, view, plan, inboxUnits, dismissedUnits, scrollBody, restoreScrollTop, isCurrent);
 			if (!isCurrent()) return;
-			// PR-12 (G6): the one strip that takes a folder drag ("Make its own source"), below the Inbox with Tephra on.
-			// PR-2 replaces it with the folder rows' own menu item.
-			if (plan !== null) this.renderSourceGap(scrollBody, view);
 			// The staged body has been restored by now (`renderVirtualizedInboxRows` runs inside the await above),
 			// so later renders can read the live one from the DOM again.
 			this.pendingScrollTop = null;
@@ -4071,13 +4101,20 @@ export class AtlasExplorerView extends ItemView {
 		this.inboxRefByKey = new Map();
 		this.missingAddedInboxKeys = new Set();
 		this.sourceSelectOrders.clear();
+		const roots = plans === null ? [] : sourceRootsOf(this.plugin); // where each source sits: which are promoted folders
 		groups.forEach(({ section, units }, i) => {
 			const expanded = groupExpanded(section);
-			if (section !== null) rows.push({ kind: "source", section, expanded, count: units.length });
+			let sorted: typeof resolvedGroups[number] = [];
+			if (expanded) {
+				sorted = resolvedGroups[i]
+					.filter((r) => this.matchesFilter(r.info.text))
+					.sort((a, b) => compareInboxRows({ unit: a.unit, text: a.info.text }, { unit: b.unit, text: b.info.text }, alphabetical, lookup));
+			}
+			// G6: the count badge is the source's undismissed items: all of them, or, with a filter on and the rows
+			// resolved to match against (an unfolded source), the ones that match. A revealed dismissed row never counts.
+			const count = expanded ? sorted.filter((r) => !r.hidden).length : units.length;
+			if (section !== null) rows.push({ kind: "source", section, expanded, count, icon: this.sourceRowIcon(section, roots) });
 			if (!expanded) return;
-			const sorted = resolvedGroups[i]
-				.filter((r) => this.matchesFilter(r.info.text))
-				.sort((a, b) => compareInboxRows({ unit: a.unit, text: a.info.text }, { unit: b.unit, text: b.info.text }, alphabetical, lookup));
 			// The vault's units keep the Inbox's own shift-click order; a source's range is its own, never across sources.
 			const sectionKey = section === null || section.kind === "vault" ? null : section.key;
 			const keys = sorted.map((r) => unitRefKey(r.ref));
@@ -4437,19 +4474,44 @@ export class AtlasExplorerView extends ItemView {
 		scrollBody.addEventListener("scroll", scheduleDraw);
 	}
 
-	/** Atlas-28 (G4, G8): a root source row of the Inbox: chevron, name, count, and the same missing / offline /
-	 * remote markers the source's header used to carry. A click, or Enter or Space on it, folds or unfolds one
-	 * layer of its units; the state is the persisted `expandedInboxSources`, read again at each toggle so a quick run
-	 * of clicks alternates deterministically. Its right-click menu is the Inbox header's menu (with the source's
-	 * Rename/Remove/Return-to-parent for a Tephra source). */
+	/** Atlas-28 (G6, E6): the Lucide icon of a source's root row: `vault` for the Obsidian vault, `github` / `cloud`
+	 * for a GitHub / Google Drive source, `folder-symlink` for a promoted folder, `folder` for any other source. A
+	 * remote source is known by what `source.list` last said (kept while Tephra is offline), so it keeps its icon then. */
+	private sourceRowIcon(section: InboxSection, roots: readonly SourceRootInfo[]): string {
+		if (section.kind === "vault" || section.name === null) return "vault";
+		const remote = section.remote ?? this.remote.remoteInfo(section.name);
+		if (remote) return remote.kind === "github" ? "github" : "cloud";
+		return canReturnToParent(section.name, roots) ? "folder-symlink" : "folder";
+	}
+
+	/** Atlas-28 (G6, E1, E2): whether "Add file from <source>…" (the row's hover "+" and its menu item) can be used, and
+	 * the reason it can't. The vault always can. A `(missing)` source has no folder to add from. Any other source needs
+	 * Tephra answering, since its scope is what Tephra lists: offline it is disabled, never queued. */
+	private sourceAddFileState(section: InboxSection): { disabled: false } | { disabled: true; tooltip: string } {
+		if (section.kind === "vault") return { disabled: false };
+		if (section.missing) return { disabled: true, tooltip: SOURCE_MISSING_TOOLTIP };
+		if (section.offline || !tephraOnlineOf(this.plugin)) return { disabled: true, tooltip: TEPHRA_OFFLINE_TOOLTIP };
+		return { disabled: false };
+	}
+
+	/** Atlas-28 (G4, G6, G8): a root source row of the Inbox: chevron, icon, name, count, the missing / offline /
+	 * remote markers the source's header used to carry, and a hover "+". A click, or Enter or Space on it, folds or
+	 * unfolds one layer of its units; the state is the persisted `expandedInboxSources`, read again at each toggle so a
+	 * quick run of clicks alternates deterministically. It is never draggable (F3). Its right-click menu is
+	 * `showInboxSourceMenu`. On a narrow row the name is what gives way (`.atlas-row-inbox-source` in styles.css): the
+	 * count, markers and "+" stay in view. */
 	private renderInboxSourceRow(container: HTMLElement, entry: Extract<InboxListRow, { kind: "source" }>): HTMLElement {
-		const { section, expanded, count } = entry;
+		const { section, expanded, count, icon } = entry;
 		const row = container.createDiv({ cls: "atlas-row atlas-row-inbox-source" });
 		row.dataset.sourceKey = section.key;
+		row.setAttr("draggable", "false");
 		row.setAttr("aria-expanded", expanded ? "true" : "false");
 		row.tabIndex = 0;
 		const chevron = row.createDiv({ cls: "atlas-chevron" });
 		setIcon(chevron, expanded ? "chevron-down" : "chevron-right");
+		const iconEl = row.createDiv({ cls: "atlas-source-icon" });
+		iconEl.dataset.icon = icon; // Obsidian's `setIcon` leaves no readable name on the element; this does
+		setIcon(iconEl, icon);
 		row.createSpan({ cls: "atlas-row-text", text: section.displayName });
 		row.createSpan({ cls: "atlas-badge atlas-count-badge", text: String(count) });
 		if (section.missing) {
@@ -4463,6 +4525,30 @@ export class AtlasExplorerView extends ItemView {
 		}
 		// PR-13 (G14): a GitHub or Drive source's counts and status, from the last `source.list`; none while offline.
 		remoteOf(this.plugin).drawHeader(row, section);
+
+		// The hover "+": Add file from this source. A click on it, enabled or not, is its own: it never folds the row.
+		const addState = this.sourceAddFileState(section);
+		const addBtn = row.createDiv({ cls: "atlas-source-add-btn" });
+		setIcon(addBtn, "plus");
+		addBtn.setAttr("role", "button");
+		addBtn.tabIndex = 0;
+		addBtn.setAttr("aria-disabled", addState.disabled ? "true" : "false");
+		addBtn.toggleClass("is-disabled", addState.disabled);
+		attachElementTooltip(addBtn, addState.disabled ? addState.tooltip : `Add file from ${section.displayName}…`);
+		const addFile = (): void => {
+			if (!addState.disabled) this.openAddFileModal(section.name);
+		};
+		addBtn.addEventListener("click", (evt) => {
+			evt.stopPropagation();
+			addFile();
+		});
+		addBtn.addEventListener("keydown", (evt) => {
+			if (evt.key !== "Enter" && evt.key !== " ") return;
+			evt.preventDefault();
+			evt.stopPropagation(); // not the row's own fold key handler
+			addFile();
+		});
+
 		const toggle = () => {
 			this.plugin.setInboxSourceExpanded(section.foldKey, !this.plugin.isInboxSourceExpanded(section.foldKey));
 			withRenderCause("click", () => void this.render());
@@ -4475,7 +4561,7 @@ export class AtlasExplorerView extends ItemView {
 		});
 		row.addEventListener("contextmenu", (evt) => {
 			evt.preventDefault();
-			this.showInboxHeaderMenu(evt, section.name);
+			this.showInboxSourceMenu(evt, section);
 		});
 		return row;
 	}
@@ -5529,8 +5615,9 @@ export class AtlasExplorerView extends ItemView {
 	/** PR-5 (G7): the inbox section header's own right-click menu — the Show/Hide Dismissed toggle, same
 	 * `Menu`/`showAtMouseEvent` construction as the toolbar view-name menu and the row menus below.
 	 * Toggling flips the instance-level `showDismissed` flag and re-renders; no persisted write, same
-	 * as `inboxCollapsed`. Atlas-22 PR-5 (G5): a Tephra source's header (`sourceName` set) adds Remove below it. */
-	private showInboxHeaderMenu(evt: MouseEvent, sourceName: string | null = null): void {
+	 * as `inboxCollapsed`. Atlas-28 (G6): this is the only menu with it: it is a toggle for the whole Inbox, so a
+	 * source row's menu (`showInboxSourceMenu`) never carries it. */
+	private showInboxHeaderMenu(evt: MouseEvent): void {
 		const menu = new Menu();
 		menu.addItem((item) =>
 			item
@@ -5541,13 +5628,33 @@ export class AtlasExplorerView extends ItemView {
 					void this.render();
 				})
 		);
-		// PR-5 (G5), PR-11 (G4): a Tephra source's header adds Rename and Remove. The vault's header never does, and
-		// with the Tephra toggle off there are no source headers, so nothing here is reachable. Rename is disabled
-		// while Tephra is offline (G13/E1) and says why on hover; it is never queued.
-		if (sourceName !== null && this.tephraSectionsOn()) {
+		menu.showAtMouseEvent(evt);
+	}
+
+	/** Atlas-28 (G6, E1, E6): a source row's right-click menu. First "Add file from <source>…", scoped to that source
+	 * (`openAddFileModal(name)`, the vault's `null`), disabled with a tooltip on a `(missing)` source and, for any
+	 * non-vault source, while Tephra is offline. Then, for a Tephra source only (never the vault, and nothing at all
+	 * once the Tephra toggle is off): Return to parent on a promoted source, which has no `Sources/<name>` link, so it
+	 * gets neither Rename nor Remove; otherwise Rename, Cache downloaded files (a GitHub or Drive source, checkmarked
+	 * from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
+	 * `TEPHRA_OFFLINE_TOOLTIP` and are never queued. */
+	private showInboxSourceMenu(evt: MouseEvent, section: InboxSection): void {
+		if (!this.tephraSectionsOn()) return; // a row drawn while the toggle was on; nothing is reachable from it now
+		const menu = new Menu();
+		const addState = this.sourceAddFileState(section);
+		menu.addItem((item) => {
+			item
+				.setTitle(`Add file from ${section.displayName}…`)
+				.setIcon("file-plus")
+				.setDisabled(addState.disabled)
+				.onClick(() => this.openAddFileModal(section.name));
+			if (addState.disabled) attachMenuItemTooltip(menu, item, addState.tooltip);
+		});
+		const sourceName = section.name;
+		if (sourceName !== null) {
 			menu.addSeparator();
 			const offline = this.plugin.tephraConnection?.getSnapshot().state !== "online";
-			// PR-12 (G6, E10): only a promoted source's header; the vault's and a top-level source's never have it.
+			// PR-12 (G6, E10): only a promoted source's row; the vault's and a top-level source's never have it.
 			const roots = sourceRootsOf(this.plugin);
 			if (canReturnToParent(sourceName, roots)) {
 				menu.addItem((item) => {
@@ -5559,8 +5666,8 @@ export class AtlasExplorerView extends ItemView {
 					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 				});
 			}
-			// A promoted source has no `Sources/<name>` link, so Rename (which swaps that link) and Remove (which
-			// unlinks it) are not offered on it: it goes back to its parent instead.
+			// A promoted source has no `Sources/<name>` link: Rename (which swaps that link) and Remove (which unlinks
+			// it) are not offered on it; it goes back to its parent instead.
 			if (roots.some((root) => root.name === sourceName && root.parent !== null)) {
 				menu.showAtMouseEvent(evt);
 				return;
@@ -5573,8 +5680,8 @@ export class AtlasExplorerView extends ItemView {
 					.onClick(() => void this.plugin.sourceRenamer.rename(sourceName));
 				if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
-			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's header only; the vault's
-			// `notes` section and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
+			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
+			// row and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
 			const remoteInfo = this.remote.remoteInfo(sourceName);
 			if (remoteInfo) {
 				menu.addItem((item) => {
@@ -5598,43 +5705,9 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	// --- PR-12 (G6): Make its own source / Return to parent ------------------------------------------
-
-	/** The one folder a drag could make a source: a single Inbox row or Module Contents item that is a folder
-	 * offered by `canMakeOwnSource`, with Tephra answering. A multi-item drag, a file, a header or a View row: null. */
-	private promotableDrag(): string | null {
-		const payload = this.dragPayload;
-		if (payload === null || (payload.kind !== "inbox" && payload.kind !== "module-item")) return null;
-		const refs = payload.kind === "inbox" ? payload.refs : [payload.ref];
-		const surface: PromoteSurface = payload.kind === "inbox" ? "inbox" : "module-contents";
-		const rows = refs.map((ref) => ({ kind: ref.kind === "folder" ? ("folder" as const) : ("file" as const), path: ref.path, surface }));
-		const row = gapTakesDrag({ rows }, { roots: sourceRootsOf(this.plugin), isExcluded: (p) => isPromoteExcluded(this.plugin, p) }, tephraOnlineOf(this.plugin));
-		if (row === null || promoteOffer(this.plugin, row.path, surface) === null) return null;
-		return row.path;
-	}
-
-	/** The strip below the Inbox that takes a folder drag. It only reacts to a drag `promotableDrag` accepts:
-	 * any other drag, a header, a multi-item drag, never highlights it and does nothing on a drop. */
-	private renderSourceGap(parent: HTMLElement, view: View): void {
-		const gap = parent.createDiv({ cls: "atlas-inbox-gap" });
-		gap.dataset.viewId = view.id;
-		gap.addEventListener("dragover", (evt) => {
-			if (this.promotableDrag() === null) return; // no preventDefault: the drop is refused
-			evt.preventDefault();
-			gap.addClass("atlas-drop-target");
-		});
-		gap.addEventListener("dragleave", () => gap.removeClass("atlas-drop-target"));
-		gap.addEventListener("drop", (evt) => {
-			gap.removeClass("atlas-drop-target");
-			const path = this.promotableDrag();
-			if (path === null) return;
-			evt.preventDefault();
-			evt.stopPropagation();
-			const dragged = this.dragPayload;
-			this.dragPayload = null;
-			if (dragged?.kind === "module-item") this.moduleDragCommitted = true; // the modal closes; the confirm is the next step
-			void this.plugin.sourcePromoter.makeOwnSource(path);
-		});
-	}
+	// Atlas-28 (G9): by right-click only ("Make its own source" on an Inbox folder row and in Module Contents,
+	// `addMakeOwnSourceItem`; "Return to parent" on the promoted source's row, `showInboxSourceMenu`). Dragging a
+	// folder to the gap between sections is gone with the sections.
 
 	/** PR-5 (G3): the Inbox's "+" with the Tephra toggle on. Atlas-28 (G2): sources only: the Inbox's items are
 	 * its root source rows, so there is no "Add file…" here. */

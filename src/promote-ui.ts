@@ -6,9 +6,9 @@ import { computeSourceRoots, type SourceRootInfo } from "./source-roots";
 import { skipsSourcesFolder } from "./sources-path";
 
 /**
- * PR-12 (G6): what the explorer's menus and drop gap read about "may this folder become a source". Free functions
+ * PR-12 (G6): what the explorer's menus read about "may this folder become a source". Free functions
  * of the plugin, not methods of the view, so every menu builder (the Inbox row's, the Module Contents row's, the
- * header's) asks the same code and none needs the view to carry it.
+ * source row's) asks the same code and none needs the view to carry it.
  */
 
 function tephraSectionsOn(plugin: AtlasPlugin): boolean {
@@ -37,7 +37,7 @@ export function isPromoteExcluded(plugin: AtlasPlugin, path: string): boolean {
 	return inside(poolFolder) || (excludedFolders ?? []).some(inside);
 }
 
-/** The one answer the menus and the gap share for "may this folder become a source": `null` when it isn't offered. */
+/** The one answer the menus share for "may this folder become a source": `null` when it isn't offered. */
 export function promoteOffer(plugin: AtlasPlugin, path: string, surface: PromoteSurface): PromoteMenuState | null {
 	if (!tephraSectionsOn(plugin)) return null;
 	if (!(plugin.app.vault.getAbstractFileByPath(path) instanceof TFolder)) return null;

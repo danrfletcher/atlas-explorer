@@ -27,6 +27,7 @@ const VAULT = "Vault";
 function plug(h: SectionHarness, fake: Fake, folded: string[] = []): { folded: Set<string>; writes: Array<[string, boolean]> } {
 	const plugin = (h.explorer as unknown as { plugin: Record<string, unknown> }).plugin;
 	plugin.settings = { tephraEnabled: true };
+	plugin.getVaultBasePath = () => ""; // where a source sits (`sourceRootsOf`) is read for each source row's icon
 	(plugin.app as { vault: Record<string, unknown> }).vault.getName = () => VAULT;
 	const fold = { folded: new Set(folded), writes: [] as Array<[string, boolean]> };
 	plugin.isInboxSourceExpanded = (key: string) => !fold.folded.has(key);

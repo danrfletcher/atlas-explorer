@@ -176,8 +176,8 @@ describe("dismiss and unhide a source row", () => {
 		expect(sectionRows(sectionEl(rig.h, null))).toEqual(["Leg Day", "README", "Weekly Review"]); // another section is untouched
 		expect(rig.unitIndex.isDismissed({ kind: "file", path: "Sources/tephra/Cargo.toml" }, "view", rig.viewsManager.getActiveView().id)).toBe(true);
 
-		// "Show Dismissed" from a source header's own menu.
-		const header = sectionEl(rig.h, "tephra").querySelector<HTMLElement>(".atlas-section-header")!;
+		// "Show Dismissed" from the Inbox header's menu (a source row's menu has none: the toggle is the whole Inbox's).
+		const header = rig.h.inboxHeader();
 		click(menuOf(header), "Show Dismissed");
 		await rig.settle();
 		expect(sectionRows(sectionEl(rig.h, "tephra"))).toContain("Cargo");

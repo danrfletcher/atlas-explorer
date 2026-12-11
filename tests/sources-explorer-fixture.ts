@@ -6,6 +6,7 @@
  * as real `TFile`/`TFolder`s), jsdom's missing layout (the section harness), the Tephra daemon (PR-2's fake server,
  * on an ephemeral port, now also answering `unit.list`) and its push channel (`push()` is what a `graph:changed`
  * frame looks like to the client). Not a `*.test.ts` file, so vitest's include glob skips it. */
+import { RemoteServices } from "../src/remote-services";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +106,9 @@ export async function makeSourcesRig(
 		/** Atlas-28: the fold keys (`notes` or a source name) that start unfolded. Omitted: every source is unfolded, so a
 		 * test that reads a source's rows sees them; pass `[]` to start as a new install does, all folded. */
 		expanded?: string[];
+		/** Atlas-28: wire `plugin.remote` (`RemoteServices`) as `main.ts` does, over the rig's connection: what Keep
+		 * downloaded and Cache downloaded files act through. Its refresh re-checks Tephra, as `main.ts`'s does. */
+		remoteServices?: boolean;
 	} = {}
 ): Promise<SourcesRig> {
 	const vaultPaths = options.vaultPaths ?? sourcesVaultPaths();
@@ -178,6 +182,26 @@ export async function makeSourcesRig(
 		tephraConnection: connection,
 		getVaultBasePath: () => options.promote?.vaultPath ?? "",
 	};
+	if (options.remoteServices) {
+		plugin.remote = new RemoteServices({
+			getConnection: () => connection,
+			dataDir: () => dir,
+			vaultHasFile: (path) => app.vault.getAbstractFileByPath(path) !== null,
+			ensureLinks: async () => {},
+			openVaultFile: async () => false,
+			openUrl: () => {},
+			notify: (message) => {
+				notices.push(message);
+				return () => {};
+			},
+			confirm: async (message) => {
+				confirms.push(message);
+				return true;
+			},
+			sleep: async () => {},
+			refresh: () => connection.requestCheck(),
+		});
+	}
 	let promoter: SourcePromoter | null = null;
 	let unbindRoots: () => void = () => {};
 	let sourceLinks: SourceLinkController | null = null;

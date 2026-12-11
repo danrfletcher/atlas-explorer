@@ -318,11 +318,121 @@
  * unit rows one level under an unfolded one. Both stay `INBOX_ROW_HEIGHT` tall like every virtualised Inbox row. */
 .atlas-row-inbox-source {
 	font-weight: 600;
+	/* (G6) exactly `INBOX_ROW_HEIGHT`, which the rows' `top: i * 28px` assumes; the shared `.atlas-row` rule leaves the
+	 * height to the content (23px), so a source row fixes its own. */
+	height: 28px;
+	box-sizing: border-box;
 }
 
 .atlas-row-inbox-source .atlas-chevron {
 	display: flex;
 	flex-shrink: 0;
+}
+
+/* Atlas-28 (G6): a narrow sidebar gives its width to the source's name, never to what sits right of it, except for a
+ * remote source's own badge and status (below). Scoped to the source row: the shared `.atlas-row-text` rule (R21: no
+ * flex-grow, R22: `min-width: 0`) stays as it is for every other row kind. The name fills what is left and
+ * ellipsizes; the icon, count, "(missing)" / "(Tephra offline)" and the hover "+" keep their size, so none of them is
+ * clipped off the 28px row. */
+.atlas-row-inbox-source .atlas-row-text {
+	flex: 1;
+	min-width: 0;
+}
+
+/* A remote row (`ExplorerRemote.drawHeader` sets `data-remote-kind` on it) has the badge and status line to shrink,
+ * so its name can keep a small floor: a name of 0px is no name at all. A row with no remote text needs no floor. */
+.atlas-row-inbox-source[data-remote-kind] .atlas-row-text {
+	min-width: min(3em, 13%);
+}
+
+.atlas-row-inbox-source .atlas-source-icon,
+.atlas-row-inbox-source .atlas-count-badge,
+.atlas-row-inbox-source .atlas-section-missing,
+.atlas-row-inbox-source .atlas-section-offline,
+.atlas-row-inbox-source .atlas-source-add-btn {
+	flex-shrink: 0;
+}
+
+/* A remote source's badge and status line are the one thing that can be too wide for a narrow row all by themselves
+ * ("2 changes not pushed" and "syncing" beside a count and a "+" don't fit 220px). They ellipsize instead of being
+ * pushed off the row, and they shrink together (the same shrink factor: each gives up width in proportion to its own).
+ * Each keeps a floor of its own (below), so neither is ever 0px: at least its first character and an ellipsis stay,
+ * and its full text is in the hover tooltip (`ExplorerRemote.drawHeader`). */
+.atlas-row-inbox-source .atlas-remote-badge,
+.atlas-row-inbox-source .atlas-section-remote-status {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	flex-shrink: 1;
+}
+
+/* The badge's floor: its first character and an ellipsis (`1.6em` of its own font, `12%` of the row where that is
+ * less, so a very narrow sidebar still keeps the "+" on the row). `.atlas-badge` has a 4px side padding on top of
+ * it, as the box is a content box. */
+.atlas-row-inbox-source .atlas-remote-badge {
+	min-width: min(1.6em, 12%);
+}
+
+/* Google Drive can have two badges ("pending upload" and "needs attention") and a status line besides, which cannot
+ * all hold their first character on 184px beside a count and a "+": the second badge and the status line then keep
+ * a sliver (never 0px, the full text is in their tooltips) so the first badge keeps its first character. */
+.atlas-row-inbox-source .atlas-remote-badge ~ .atlas-remote-badge {
+	min-width: min(0.25em, 2%);
+}
+
+.atlas-row-inbox-source .atlas-remote-badge ~ .atlas-remote-badge ~ .atlas-section-remote-status {
+	min-width: min(2em, 7%);
+}
+
+.atlas-row-inbox-source .atlas-source-icon {
+	display: flex;
+	color: var(--text-muted);
+}
+
+/* A long status line ("indexing 1,200 of 54,000…") ellipsizes at its own cap rather than taking the name's whole share,
+ * and a narrow row never squeezes it below `3em` (about "syncing"; `11%` of the row where that is less, so a very
+ * narrow sidebar still keeps the "+" on the row), so a status and its tooltip stay on screen at 220px. The "+" is
+ * still the last thing in the row. */
+.atlas-row-inbox-source .atlas-section-remote-status {
+	min-width: min(3em, 11%);
+	max-width: 10em;
+}
+
+/* The hover "+": always in the row (so it never changes the row's layout), seen on hover and keyboard focus. Its click
+ * is its own (`stopPropagation`), so it never folds the row. A disabled one stays visible, dimmed, with the reason on
+ * hover. A touch screen has no hover, so it is shown there. */
+.atlas-row-inbox-source .atlas-source-add-btn {
+	display: flex;
+	align-items: center;
+	cursor: pointer;
+	color: var(--text-faint);
+	opacity: 0;
+}
+
+.atlas-row-inbox-source:hover .atlas-source-add-btn,
+.atlas-row-inbox-source:focus-within .atlas-source-add-btn {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.atlas-row-inbox-source .atlas-source-add-btn {
+		opacity: 1;
+	}
+}
+
+.atlas-row-inbox-source .atlas-source-add-btn:hover {
+	color: var(--text-normal);
+}
+
+.atlas-row-inbox-source .atlas-source-add-btn.is-disabled {
+	cursor: not-allowed;
+	color: var(--text-faint);
+	opacity: 0;
+}
+
+.atlas-row-inbox-source:hover .atlas-source-add-btn.is-disabled,
+.atlas-row-inbox-source:focus-within .atlas-source-add-btn.is-disabled {
+	opacity: 0.5;
 }
 
 .atlas-row.atlas-row-inbox-child {
@@ -1267,21 +1377,6 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 .atlas-tephra-backlinks-empty {
 	color: var(--text-faint);
 	font-size: var(--font-ui-small);
-}
-
-/* PR-12 (G6): the strip between Inbox sections that takes a folder drag ("Make its own source"). Thin and
- * invisible until a promotable folder is dragged over it; scoped to its own class, never `.atlas-row-text`. */
-.atlas-inbox-gap {
-	height: 10px;
-	margin: 0 8px;
-	border-radius: 4px;
-	border: 1px dashed transparent;
-}
-
-.atlas-inbox-gap.atlas-drop-target {
-	height: 22px;
-	border-color: var(--interactive-accent);
-	background-color: var(--background-modifier-hover);
 }
 
 /* PR-13 (G14, G15): remote sources (GitHub, Google Drive). Every rule is scoped to a class of its own; the shared
