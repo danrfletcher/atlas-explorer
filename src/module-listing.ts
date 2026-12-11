@@ -109,7 +109,7 @@ export interface DiskRows {
 	more: number;
 }
 
-export function listDiskRows(vault: Vault, modulePath: string, rules: DiskListingRules, opts: DiskRowsOptions): DiskRows {
+export function listDiskRows(vault: Pick<Vault, "getAbstractFileByPath">, modulePath: string, rules: DiskListingRules, opts: DiskRowsOptions): DiskRows {
 	const folder = vault.getAbstractFileByPath(modulePath);
 	if (!(folder instanceof TFolder)) return { rows: [], hiddenOut: 0, more: 0 };
 	const listing = listModuleEntries(folder, {

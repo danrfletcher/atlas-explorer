@@ -36,7 +36,7 @@ const ILLEGAL_CHARS = new Set(["/", "\\", ":", "*", "?", '"', "<", ">"]);
 const LINK_CHARS = new Set(["#", "^", "[", "]", "|"]);
 const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
-function fold(name: string): string {
+export function fold(name: string): string {
 	return name.normalize("NFC").toLowerCase();
 }
 

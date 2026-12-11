@@ -74,10 +74,13 @@ function generateNodeId(): string {
 /** What a removal took out of the view (PR-3 of "Hierarchies per item"). `removedNodeIds` lists the removed row
  * and every row that left the tree with it (source rows, and the rows of hierarchies that went to the inbox), so
  * a caller clears device-local state (`forgetDeviceLocalSourceState`) for each; `liftedIds` the rows that now
- * sit in its old slot. */
+ * sit in its old slot. `sentToInbox` (PR-13) lists each unit that went back to the inbox with the name of the Meta
+ * hierarchy it sat in (a unit still placed elsewhere in the view stays placed and is not listed; an Atlas Folder
+ * is arrangement only and has no ref, so it is lost and not listed). */
 export interface RemovalResult {
 	removedNodeIds: string[];
 	liftedIds: string[];
+	sentToInbox: { hierarchy: string; ref: UnitRef; label?: string }[];
 }
 
 /** What a removal of one or more rows would do, for its confirmation. Nothing is changed to compute it. */
@@ -1041,13 +1044,14 @@ export class ViewsManager {
 	 * removing it shifts every later slot left by one, so the index is adjusted by one to
 	 * compensate. The inbox drop never hits that case (an inbox unit isn't placed in this view),
 	 * but a "Place in" onto the unit's own parent could. */
-	placeUnit(viewId: string, ref: UnitRef, parentId: string | null, position?: number): ViewNode | null {
+	placeUnit(viewId: string, ref: UnitRef, parentId: string | null, position?: number, hierarchyId?: string): ViewNode | null {
 		const view = this.getView(viewId);
 		if (!view) return null;
 		const existing = this.findUnitNode(view.root, ref);
 		if (existing && parentId && this.isSameOrDescendant(existing.node, parentId)) return null;
 		const parent = parentId ? this.findNode(view.root, parentId) : null;
-		const targetChildren = parent ? hier.mutableChildren(parent.node) : view.root;
+		const targetChildren = this.writeListOf(view, parent, hierarchyId);
+		if (!targetChildren) return null;
 		let node: ViewNode;
 		const sameParent = !!existing && existing.siblings === targetChildren;
 		const insert = (n: ViewNode): void => {
@@ -1218,7 +1222,38 @@ export class ViewsManager {
 		found.siblings.splice(found.index, 1, ...lifted);
 		this.releaseManagedChildren(view, node);
 		for (const row of dropped) if (hier.hasAnyFolderSource(row)) this.releaseManagedChildren(view, row);
-		return { removedNodeIds: [node.id, ...dropped.map((row) => row.id)], liftedIds: lifted.map((row) => row.id) };
+		return { removedNodeIds: [node.id, ...dropped.map((row) => row.id)], liftedIds: lifted.map((row) => row.id), sentToInbox: this.inboxReport(view, plan.toInbox) };
+	}
+
+	/** PR-13: the units the removal just sent to the inbox, one entry per unit and hierarchy, in order. Run after
+	 * the rows left the tree, so a unit still placed elsewhere in the view (`placed`, keyed on the unit's ref as
+	 * `isPlaced` is) stays placed and is not reported, matching what the inbox then shows. */
+	private inboxReport(view: View, groups: hier.RemovalPlan["toInbox"]): RemovalResult["sentToInbox"] {
+		if (groups.length === 0) return [];
+		const placed = new Set<string>();
+		hier.walkTree(view.root, (row) => {
+			if (row.type === "unit" && row.ref) placed.add(unitRefKey(row.ref));
+		});
+		const out: RemovalResult["sentToInbox"] = [];
+		const seen = new Set<string>();
+		for (const group of groups) {
+			for (const row of hier.subtreeOf(group.rows)) {
+				if (row.type !== "unit" || !row.ref) continue;
+				const key = `${group.name}\u0000${unitRefKey(row.ref)}`;
+				if (placed.has(unitRefKey(row.ref)) || seen.has(key)) continue;
+				seen.add(key);
+				out.push({ hierarchy: group.name, ref: row.ref, ...(row.label !== undefined ? { label: row.label } : {}) });
+			}
+		}
+		return out;
+	}
+
+	/** PR-13: whether the row is a row of a data source (a Folder source's managed row, or any row sitting in a
+	 * sourced hierarchy's list), which the UI never drags: the MCP `move_node` refuses it the same way. */
+	isSourceRow(viewId: string, nodeId: string): boolean {
+		const view = this.getView(viewId);
+		const found = view ? this.findNode(view.root, nodeId) : null;
+		return !!view && !!found && (found.node.folderSourceManaged === true || this.sourcedListOwner(view, found.siblings) !== undefined);
 	}
 
 	/** The row whose sourced hierarchy holds `siblings`, or `undefined` when `siblings` is not a sourced list (the
@@ -1479,12 +1514,14 @@ export class ViewsManager {
 
 	/** PR-1 (G10): a new Folder is "placed" into its parent (or the view root) the moment it's
 	 * created, so it's stamped the same as any other new node. */
-	addMetaFolder(viewId: string, parentId: string | null, label: string): ViewNode | null {
+	addMetaFolder(viewId: string, parentId: string | null, label: string, hierarchyId?: string): ViewNode | null {
 		const view = this.getView(viewId);
 		if (!view) return null;
 		const node: ViewNode = { id: generateNodeId(), type: "meta", label: label.trim() || "New folder", placedAt: Date.now() };
 		const parent = parentId ? this.findNode(view.root, parentId) : null;
-		(parent ? hier.mutableChildren(parent.node) : view.root).push(node);
+		const target = this.writeListOf(view, parent, hierarchyId);
+		if (!target) return null;
+		target.push(node);
 		this.save();
 		return node;
 	}
@@ -1512,6 +1549,16 @@ export class ViewsManager {
 		const result = this.removeByRule(view, found);
 		this.save();
 		return result;
+	}
+
+	/** PR-13 (G12): the list a write into `parent` (or the view root, when `parent` is null) lands in. With no
+	 * `hierarchyId` that is the list the row shows, created as its Meta hierarchy when it has none, as a drop does.
+	 * With one it is that stored Meta hierarchy, shown or not, and the shown hierarchy never changes; `null` when the
+	 * row has no such Meta hierarchy (the caller has already checked the name, so this only guards a stale id). */
+	private writeListOf(view: View, parent: FoundNode | null, hierarchyId?: string): ViewNode[] | null {
+		if (!parent) return view.root;
+		if (hierarchyId === undefined) return hier.mutableChildren(parent.node);
+		return hier.metaChildrenOf(parent.node, hierarchyId) ?? null;
 	}
 
 	/** PR 13: deep-clones a node (unit or meta) — including its whole meta-nested subtree, if it
@@ -1604,7 +1651,7 @@ export class ViewsManager {
 	 * handoff notes call out by name). E1: when the adjusted index resolves back to the node's own
 	 * old slot (dropping on its own edge, or on the edge that already leaves it where it is), this
 	 * is a no-op — the node is spliced back into the exact slot it just vacated, with no save. */
-	moveNode(viewId: string, nodeId: string, newParentId: string | null, index: number): boolean {
+	moveNode(viewId: string, nodeId: string, newParentId: string | null, index: number, hierarchyId?: string): boolean {
 		const view = this.getView(viewId);
 		if (!view) return false;
 		const found = this.findNode(view.root, nodeId);
@@ -1614,7 +1661,8 @@ export class ViewsManager {
 		const newParent = newParentId ? this.findNode(view.root, newParentId) : null;
 		if (newParentId && !newParent) return false;
 
-		const targetChildren = newParent ? hier.mutableChildren(newParent.node) : view.root;
+		const targetChildren = this.writeListOf(view, newParent, hierarchyId);
+		if (!targetChildren) return false;
 		const sameParent = targetChildren === found.siblings;
 		const oldIndex = found.index;
 		let targetIndex = index;

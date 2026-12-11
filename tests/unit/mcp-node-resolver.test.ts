@@ -12,6 +12,8 @@ import {
 	pseudoNodeForTarget,
 	resolveMcpAddress,
 } from "../../src/mcp-node-resolver";
+import { diskRowAddress, parseDiskRowAddress } from "../../src/mcp-hierarchy-listing";
+import { DISK_HIERARCHY_ID } from "../../src/hierarchies";
 
 /**
  * PR-2.F1: `resolveMcpAddress`/`extractMcpAddress` are the one shared addressing rule every status
@@ -329,5 +331,116 @@ describe("R3 fix — resolveMcpAddress/visibleChildRows apply the same row-visib
 		const view = makeView([node]);
 		const target = resolveMcpAddress(view, view.name, { nodeId: "n1" });
 		expect(target.kind).toBe("node");
+	});
+});
+
+describe("PR-13 (G12) — addressing across the hierarchies of one item", () => {
+	const hierarchy = (id: string, name: string, children: ViewNode[]) => ({ id, name, type: "meta" as const, children });
+	const diskRows = (rows: { id: string; path: string; isFolder: boolean }[]): McpRowVisibility => ({
+		isHidden: () => false,
+		isUnresolvedOutside: () => false,
+		diskRowsOf: () => rows,
+	});
+
+	/** A module that holds Disk, a shown Meta and a second Meta that is not shown, each with one placed file. */
+	function module(): { view: View; mod: ViewNode } {
+		const mod: ViewNode = {
+			...unitNode("mod", { kind: "folder", path: "Proj" }),
+			hierarchies: [
+				hierarchy("h-meta", "Meta", [unitNode("in-meta", { kind: "file", path: "Proj/a.md" })]),
+				hierarchy("h-ex2", "Example 2", [unitNode("in-ex2", { kind: "file", path: "loose.md" })]),
+			],
+			shownHierarchyId: "h-meta",
+		};
+		return { view: makeView([mod]), mod };
+	}
+
+	it("a row of a hierarchy that is not shown resolves by id and by path, naming its hierarchy", () => {
+		const { view } = module();
+		const byId = resolveMcpAddress(view, view.name, { nodeId: "in-ex2" });
+		expect(byId.kind).toBe("node");
+		expect(byId.hierarchy).toBe("Example 2");
+		expect(resolveMcpAddress(view, view.name, { path: "loose.md" }).id).toBe("in-ex2");
+		// Its ancestors are the module and the view, so the module's own status settings govern it.
+		expect(byId.ancestors[0].id).toBe("mod");
+	});
+
+	it("a path matching a Disk row and a Meta row of the same file is ambiguous, and the refusal lists each id with its hierarchy", () => {
+		const { view, mod } = module();
+		const diskId = diskRowAddress(mod.id, DISK_HIERARCHY_ID, "Proj/a.md");
+		const visibility = diskRows([{ id: diskId, path: "Proj/a.md", isFolder: false }]);
+		let error: Error | undefined;
+		try {
+			resolveMcpAddress(view, view.name, { path: "Proj/a.md" }, visibility);
+		} catch (err) {
+			error = err as Error;
+		}
+		expect(error).toBeInstanceOf(McpAmbiguousPathError);
+		expect(error!.message).toContain('nodeId "in-meta"');
+		expect(error!.message).toContain(`nodeId "${diskId}"`);
+		expect(error!.message).toContain('in hierarchy "Meta"');
+		expect(error!.message).toContain('in hierarchy "Disk"');
+		// Either id on its own is unambiguous.
+		expect(resolveMcpAddress(view, view.name, { nodeId: diskId }, visibility).kind).toBe("disk-row");
+		expect(resolveMcpAddress(view, view.name, { nodeId: "in-meta" }, visibility).kind).toBe("node");
+	});
+
+	it("a Disk row with no placed twin resolves by path to a disk-row target owned by the module", () => {
+		const { view, mod } = module();
+		const diskId = diskRowAddress(mod.id, DISK_HIERARCHY_ID, "Proj/b.md");
+		const target = resolveMcpAddress(view, view.name, { path: "Proj/b.md" }, diskRows([{ id: diskId, path: "Proj/b.md", isFolder: false }]));
+		expect(target).toMatchObject({ kind: "disk-row", id: diskId, hierarchyId: DISK_HIERARCHY_ID, path: "Proj/b.md", isFolder: false, hierarchy: "Disk" });
+		if (target.kind === "disk-row") expect(target.owner).toBe(mod);
+	});
+
+	it("only a module has a Disk: a folder-less unit never asks for its Disk rows", () => {
+		const file = unitNode("f", { kind: "file", path: "Proj/x.md" });
+		const view = makeView([file]);
+		let asked = 0;
+		const visibility: McpRowVisibility = { isHidden: () => false, isUnresolvedOutside: () => false, diskRowsOf: () => (asked++, []) };
+		expect(() => resolveMcpAddress(view, view.name, { nodeId: "nope" }, visibility)).toThrow(McpNodeNotFoundError);
+		expect(asked).toBe(0);
+	});
+
+	describe("the composite Disk-row id, built like apiItemAddress", () => {
+		it("round-trips owner, hierarchy and path, whatever characters they hold", () => {
+			const id = diskRowAddress("own:er", "h::1", "Boats & 船/Sub #1/a b.md");
+			expect(id.split("::")).toHaveLength(3);
+			expect(parseDiskRowAddress(id)).toEqual({ ownerId: "own:er", hierarchyId: "h::1", path: "Boats & 船/Sub #1/a b.md" });
+		});
+
+		it("is unique by owner, by hierarchy and by path", () => {
+			const ids = new Set([
+				diskRowAddress("a", DISK_HIERARCHY_ID, "P/x.md"),
+				diskRowAddress("b", DISK_HIERARCHY_ID, "P/x.md"),
+				diskRowAddress("a", "h-src", "P/x.md"),
+				diskRowAddress("a", DISK_HIERARCHY_ID, "P/y.md"),
+			]);
+			expect(ids.size).toBe(4);
+		});
+
+		it("two modules listing the same path give two distinct ids, so a bare path between them is ambiguous", () => {
+			const one: ViewNode = unitNode("m1", { kind: "folder", path: "A" });
+			const two: ViewNode = unitNode("m2", { kind: "folder", path: "B" });
+			const view = makeView([one, two]);
+			const visibility: McpRowVisibility = {
+				isHidden: () => false,
+				isUnresolvedOutside: () => false,
+				diskRowsOf: (owner) => [{ id: diskRowAddress(owner.id, DISK_HIERARCHY_ID, "Shared/x.md"), path: "Shared/x.md", isFolder: false }],
+			};
+			expect(() => resolveMcpAddress(view, view.name, { path: "Shared/x.md" }, visibility)).toThrow(McpAmbiguousPathError);
+			expect(resolveMcpAddress(view, view.name, { nodeId: diskRowAddress("m2", DISK_HIERARCHY_ID, "Shared/x.md") }, visibility)).toMatchObject({ kind: "disk-row", owner: two });
+		});
+
+		it("is neither an API item address (two parts) nor a node id: parseDiskRowAddress refuses both", () => {
+			expect(parseDiskRowAddress(apiItemAddress("owner", "row-1"))).toBeNull();
+			expect(parseDiskRowAddress("plain-node-id")).toBeNull();
+			expect(parseDiskRowAddress("a::b::%E0%A4%A")).toBeNull();
+		});
+
+		it("an unknown Disk-row id is not found, naming the view", () => {
+			const { view } = module();
+			expect(() => resolveMcpAddress(view, view.name, { nodeId: diskRowAddress("mod", DISK_HIERARCHY_ID, "Proj/missing.md") }, diskRows([]))).toThrow(/view "Job Hunt"/);
+		});
 	});
 });

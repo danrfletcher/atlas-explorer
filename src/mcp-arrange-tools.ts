@@ -1,11 +1,13 @@
 import type { MetadataCache, TAbstractFile, Vault } from "obsidian";
 import { TFile, TFolder } from "obsidian";
 import { McpTool } from "./mcp-protocol";
-import { resolveViewForWrite, vaultIdentity, viewIdentity } from "./mcp-status-tools";
+import { hierarchyEntriesFor, resolveViewForWrite, vaultIdentity, viewIdentity } from "./mcp-status-tools";
+import { McpHierarchyError, McpReadOnlyHierarchyError, hierarchyNamesText, hierarchyTypeLabel, optionalHierarchyArg, selectHierarchyEntry } from "./mcp-node-resolver";
+import { parseDiskRowAddress } from "./mcp-hierarchy-listing";
 import { UnitIndex } from "./unit-index";
 import { UnitRef, View, ViewNode, nodeHoldsLiveDataSource, unitRefsEqual, unitToRef } from "./types";
 import { ViewsManager } from "./views";
-import { childrenOf as shownChildrenOf, subtreeOf } from "./hierarchies";
+import { DISK_HIERARCHY_ID, childrenOf as shownChildrenOf, metaChildrenOf, subtreeOf } from "./hierarchies";
 
 /**
  * PR-3.F1: the five arranging MCP tools — `add_node`, `move_node`, `remove_node`, `create_folder`,
@@ -121,6 +123,7 @@ function optionalKindHint(args: Record<string, unknown>, toolName: string): "fil
 function requireParentExists(viewsManager: ViewsManager, view: { id: string; name: string }, parentNodeId: string | null, toolName: string, argName: string): void {
 	if (parentNodeId === null) return;
 	if (!viewsManager.getNode(view.id, parentNodeId)) {
+		refuseMirrorRowId(parentNodeId, toolName, `the "${argName}" argument`);
 		throw new McpArrangeNodeNotFoundError(`${toolName}: no node with id "${parentNodeId}" (the "${argName}" argument) was found in view "${view.name}".`);
 	}
 	if (viewsManager.isOutsideManagedNode(view.id, parentNodeId)) {
@@ -128,6 +131,55 @@ function requireParentExists(viewsManager: ViewsManager, view: { id: string; nam
 			`${toolName}: node "${parentNodeId}" (the "${argName}" argument) is an Outside-Vault-managed row in view "${view.name}" — the UI never nests anything onto one of these, and neither can ${toolName}.`
 		);
 	}
+}
+
+/** PR-13 (G12): a Disk row (or a data-source placeholder row) has no `ViewNode`, so its id never resolves as a node; it is
+ * named for what it is rather than reported as unknown, because nothing can be placed into, or moved out of, one. */
+function refuseMirrorRowId(id: string, toolName: string, what: string): void {
+	const mirror = parseDiskRowAddress(id);
+	if (mirror) {
+		if (mirror.hierarchyId === DISK_HIERARCHY_ID) {
+			throw new McpReadOnlyHierarchyError(`${toolName}: "${id}" (${what}) is a row of a Disk hierarchy, which mirrors the folder on disk — Disk rows are read-only and are never moved, nor placed into.`);
+		}
+		// A row a Folder hierarchy lists under one of its sub-folder rows mirrors the folder just as a Disk row does.
+		throw new McpReadOnlyHierarchyError(`${toolName}: "${id}" (${what}) is a row a Folder hierarchy lists from a folder, which mirrors the folder on disk — such rows are read-only and are never moved, nor placed into.`);
+	}
+	if (id.split("::").length === 2) {
+		throw new McpReadOnlyHierarchyError(`${toolName}: "${id}" (${what}) is a row of a data-source hierarchy (API, CSV or Markdown Table), which is filled by its source — its rows are read-only and are never moved, nor placed into.`);
+	}
+}
+
+/** PR-13 (G12): which Meta hierarchy of the parent a write lands in, or `undefined` for the view root and for "the row's
+ * own list" (its shown Meta hierarchy, created lazily when it has none, as a drop onto it does).
+ *
+ *  - `hierarchy` names one of the item's hierarchies (case-insensitive): a Meta one is returned by id, whether or not
+ *    it is the one shown; Disk and the four data-source types are refused, naming the hierarchy and its type.
+ *  - Omitted, an item with two or more hierarchies (a module with Disk and Meta counts as two) fails listing the names;
+ *    one with exactly one needs no argument; one with none (a block with nothing under it) gets Meta lazily.
+ *  - Omitted on a module whose only hierarchy is Disk, Meta is created and used, unless Disk is the one shown, in which
+ *    case the call is refused naming Disk (the drop onto that row is refused too).
+ * Nothing is created here, and a name that does not exist never creates a hierarchy (F7). */
+function resolveWriteHierarchy(viewsManager: ViewsManager, view: { id: string; name: string }, parentId: string | null, hierarchyArg: string | undefined, toolName: string, argName: string): string | undefined {
+	if (parentId === null) {
+		if (hierarchyArg !== undefined) {
+			throw new McpHierarchyError(`${toolName}: "hierarchy" needs a "${argName}" — the view root has no hierarchies.`);
+		}
+		return undefined;
+	}
+	const parent = viewsManager.getNode(view.id, parentId);
+	const fullView = viewsManager.getView(view.id);
+	if (!parent || !fullView) return undefined;
+	const entries = hierarchyEntriesFor(viewsManager, fullView, parent);
+	const entry = selectHierarchyEntry(entries, hierarchyArg, toolName, `node "${parentId}" in view "${view.name}"`);
+	if (!entry) return undefined;
+	if (entry.type === "meta") return entry.id === "" ? undefined : entry.id;
+	if (entry.type === "disk" && hierarchyArg === undefined && !entry.shown) return undefined;
+	const metaNames = entries.filter((candidate) => candidate.type === "meta").map((candidate) => candidate.name);
+	const why = entry.type === "disk" ? "mirrors the folder on disk" : "is filled by its data source";
+	throw new McpReadOnlyHierarchyError(
+		`${toolName}: the "${entry.name}" hierarchy (${hierarchyTypeLabel(entry.type)}) of node "${parentId}" in view "${view.name}" ${why}, so nothing can be placed into it. ` +
+			(metaNames.length > 0 ? `Name a Meta hierarchy with "hierarchy" instead (${hierarchyNamesText(entries.filter((candidate) => candidate.type === "meta"))}).` : `Add a Meta hierarchy to the item in Atlas first; this tool never creates one.`)
+	);
 }
 
 function splitBlockPath(path: string): { base: string; subpath: string } | null {
@@ -256,13 +308,24 @@ function ensurePlaceableUnit(ctx: McpArrangeToolsContext, file: TAbstractFile, r
 /** The live children array a node currently sits in — `view.root` for the view root, or the live
  * `ViewNode.children` array of whichever node `parentId` names. Used only to read back a node's
  * *actual* post-move position (R7 review), never to mutate. */
-function childrenOf(viewsManager: ViewsManager, view: View, parentId: string | null): ViewNode[] {
+function childrenOf(viewsManager: ViewsManager, view: View, parentId: string | null, hierarchyId?: string): ViewNode[] {
 	if (parentId === null) return view.root;
 	const parent = viewsManager.getNode(view.id, parentId);
-	return parent ? shownChildrenOf(parent) : view.root;
+	if (!parent) return view.root;
+	// PR-13: the list the move wrote into, which is a named Meta hierarchy's whether or not it is the shown one.
+	return (hierarchyId !== undefined ? metaChildrenOf(parent, hierarchyId) : undefined) ?? shownChildrenOf(parent);
 }
 
 const PARENT_NODE_ID_SCHEMA = { type: ["string", "null"] } as const;
+
+/** PR-13 (G12): the `hierarchy` property the three tools that write into a child list accept. */
+const HIERARCHY_SCHEMA = { type: "string" } as const;
+
+const HIERARCHY_DESCRIPTION =
+	' "hierarchy" (optional, a name matched case-insensitively) says which hierarchy of the parent the write goes into: it is required when the parent has more than one ' +
+	"(a module with Disk and Meta has two; the error lists the names), may name a Meta hierarchy whether or not it is the one shown (the shown one never changes), and is refused " +
+	"for Disk and for a data-source hierarchy (API, Folder, Markdown Table, CSV), which nothing can be placed into. A name that does not exist fails; it never creates a hierarchy. " +
+	"With no hierarchy on a module that has Disk but no Meta, Meta is created and used, as a drop onto it does.";
 
 /** G4/GP1/GP3/E9: places an existing vault unit (file, block or module/folder) under a parent node
  * (or the view root) in a named view. Never creates anything — a path absent from the vault, or a
@@ -285,7 +348,8 @@ export function createAddNodeTool(ctx: McpArrangeToolsContext): McpTool {
 		description:
 			'Places an existing vault unit (file, block or module/folder) under a parent node (or the view root when "parentNodeId" is omitted/null) in a named view. ' +
 			'"path" must already exist in the vault as an actual Atlas unit (or be eligible for automatic promotion, like a module-internal file) — create it with the Obsidian CLI ' +
-			'first; add_node never creates, renames or moves a real file. "kind" ("file"/"folder"/"block") is an optional hint that is checked against the path\'s actual kind, never trusted blindly.',
+			'first; add_node never creates, renames or moves a real file. "kind" ("file"/"folder"/"block") is an optional hint that is checked against the path\'s actual kind, never trusted blindly.' +
+			HIERARCHY_DESCRIPTION,
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -293,6 +357,7 @@ export function createAddNodeTool(ctx: McpArrangeToolsContext): McpTool {
 				path: { type: "string" },
 				kind: { type: "string", enum: ["file", "folder", "block"] },
 				parentNodeId: PARENT_NODE_ID_SCHEMA,
+				hierarchy: HIERARCHY_SCHEMA,
 			},
 			required: ["view", "path"],
 			additionalProperties: false,
@@ -303,7 +368,9 @@ export function createAddNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			const path = requireString(args, "path", "add_node");
 			const kindHint = optionalKindHint(args, "add_node");
 			const parentNodeId = optionalNodeId(args, "parentNodeId", "add_node");
+			const hierarchyArg = optionalHierarchyArg(args, "add_node");
 			requireParentExists(viewsManager, view, parentNodeId, "add_node", "parentNodeId");
+			const hierarchyId = resolveWriteHierarchy(viewsManager, view, parentNodeId, hierarchyArg, "add_node", "parentNodeId");
 
 			const ref = resolveVaultPathToRef(ctx.getVault(), path, kindHint);
 			const file = ctx.getVault().getAbstractFileByPath(ref.path);
@@ -313,7 +380,7 @@ export function createAddNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			}
 			const needsPromotion = ensurePlaceableUnit(ctx, file, ref);
 
-			const node = viewsManager.placeUnit(view.id, ref, parentNodeId);
+			const node = viewsManager.placeUnit(view.id, ref, parentNodeId, undefined, hierarchyId);
 			if (!node) {
 				throw new Error(
 					`add_node: "${path}" is already placed in view "${view.name}" at or above "${parentNodeId}" — placing it there would nest it inside itself.`
@@ -343,7 +410,8 @@ export function createMoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 		description:
 			'Reparents or reorders an existing node (unit or meta/Atlas-only folder) within one view. "newParentId" (optional, null/omitted = view root) and "index" ' +
 			'(optional, omitted = append at the end) match ViewsManager.moveNode\'s own semantics, including its out-of-range index clamp. Refuses moving a node into itself ' +
-			"or its own descendant, and refuses an Outside-Vault-managed row as either the node or its new parent. Never touches the filesystem.",
+			"or its own descendant, and refuses an Outside-Vault-managed row as either the node or its new parent, and a data-source or Disk row as the node. Never touches the filesystem." +
+			HIERARCHY_DESCRIPTION.replace("of the parent the write goes into", "of the new parent the node goes into, at \"index\""),
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -351,6 +419,7 @@ export function createMoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 				nodeId: { type: "string" },
 				newParentId: PARENT_NODE_ID_SCHEMA,
 				index: { type: "number" },
+				hierarchy: HIERARCHY_SCHEMA,
 			},
 			required: ["view", "nodeId"],
 			additionalProperties: false,
@@ -361,8 +430,10 @@ export function createMoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			const nodeId = requireString(args, "nodeId", "move_node");
 			const newParentId = optionalNodeId(args, "newParentId", "move_node");
 			const index = optionalIndex(args, "move_node");
+			const hierarchyArg = optionalHierarchyArg(args, "move_node");
 
 			if (!viewsManager.getNode(view.id, nodeId)) {
+				refuseMirrorRowId(nodeId, "move_node", 'the "nodeId" argument');
 				throw new McpArrangeNodeNotFoundError(`move_node: no node with id "${nodeId}" was found in view "${view.name}".`);
 			}
 			if (viewsManager.isOutsideManagedNode(view.id, nodeId)) {
@@ -370,15 +441,21 @@ export function createMoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 					`move_node: node "${nodeId}" in view "${view.name}" is an Outside-Vault-managed row — the UI never drags one of these, and neither can move_node.`
 				);
 			}
+			if (viewsManager.isSourceRow(view.id, nodeId)) {
+				throw new McpReadOnlyHierarchyError(
+					`move_node: node "${nodeId}" in view "${view.name}" is a row of a data-source hierarchy, which is filled by its source — the UI never drags one of these, and neither can move_node.`
+				);
+			}
 			requireParentExists(viewsManager, view, newParentId, "move_node", "newParentId");
+			const hierarchyId = resolveWriteHierarchy(viewsManager, view, newParentId, hierarchyArg, "move_node", "newParentId");
 
-			const moved = viewsManager.moveNode(view.id, nodeId, newParentId, index);
+			const moved = viewsManager.moveNode(view.id, nodeId, newParentId, index, hierarchyId);
 			if (!moved) {
 				throw new Error(`move_node: node "${nodeId}" cannot be moved into itself or its own descendant.`);
 			}
 
 			const node = viewsManager.getNode(view.id, nodeId)!;
-			const actualIndex = childrenOf(viewsManager, view, newParentId).indexOf(node);
+			const actualIndex = childrenOf(viewsManager, view, newParentId, hierarchyId).indexOf(node);
 			return {
 				vault: vaultIdentity(ctx),
 				view: viewIdentity(view),
@@ -425,6 +502,7 @@ export function createRemoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 
 			const node = viewsManager.getNode(view.id, nodeId);
 			if (!node) {
+				refuseMirrorRowId(nodeId, "remove_node", 'the "nodeId" argument');
 				throw new McpArrangeNodeNotFoundError(`remove_node: no node with id "${nodeId}" was found in view "${view.name}".`);
 			}
 			const sourceRemoved = nodeHoldsLiveDataSource(node);
@@ -435,7 +513,8 @@ export function createRemoveNodeTool(ctx: McpArrangeToolsContext): McpTool {
 			for (const id of result?.removedNodeIds ?? []) if (sourcedIds.has(id)) ctx.forgetDeviceLocalSourceState(id);
 
 			const liftedChildIds = result?.liftedIds ?? [];
-			return { vault: vaultIdentity(ctx), view: viewIdentity(view), removedNodeId: nodeId, liftedChildIds, sourceRemoved };
+			const sentToInbox = (result?.sentToInbox ?? []).map(({ hierarchy, ref, label }) => ({ hierarchy, ref, label: label ?? null }));
+			return { vault: vaultIdentity(ctx), view: viewIdentity(view), removedNodeId: nodeId, liftedChildIds, sourceRemoved, sentToInbox };
 		},
 	};
 }
@@ -452,10 +531,11 @@ export function createCreateFolderTool(ctx: McpArrangeToolsContext): McpTool {
 		name: "create_folder",
 		description:
 			'Creates an Atlas-only meta folder (not a real folder on disk) under a named parent node (or the view root when "parentNodeId" is omitted/null), and returns its ' +
-			"new node id. The label must be non-empty after trimming. Refuses an Outside-Vault-managed row as the parent.",
+			"new node id. The label must be non-empty after trimming. Refuses an Outside-Vault-managed row as the parent." +
+			HIERARCHY_DESCRIPTION.replace("of the parent the write goes into", "of the parent the folder is created in"),
 		inputSchema: {
 			type: "object",
-			properties: { view: { type: "string" }, label: { type: "string" }, parentNodeId: PARENT_NODE_ID_SCHEMA },
+			properties: { view: { type: "string" }, label: { type: "string" }, parentNodeId: PARENT_NODE_ID_SCHEMA, hierarchy: HIERARCHY_SCHEMA },
 			required: ["view", "label"],
 			additionalProperties: false,
 		},
@@ -464,9 +544,11 @@ export function createCreateFolderTool(ctx: McpArrangeToolsContext): McpTool {
 			const view = resolveViewForWrite(viewsManager, args.view, "create_folder");
 			const label = requireNonBlankString(args, "label", "create_folder");
 			const parentNodeId = optionalNodeId(args, "parentNodeId", "create_folder");
+			const hierarchyArg = optionalHierarchyArg(args, "create_folder");
 			requireParentExists(viewsManager, view, parentNodeId, "create_folder", "parentNodeId");
+			const hierarchyId = resolveWriteHierarchy(viewsManager, view, parentNodeId, hierarchyArg, "create_folder", "parentNodeId");
 
-			const node = viewsManager.addMetaFolder(view.id, parentNodeId, label);
+			const node = viewsManager.addMetaFolder(view.id, parentNodeId, label, hierarchyId);
 			if (!node) {
 				throw new Error(`create_folder: view "${view.name}" could not be found when creating the folder — please report this.`);
 			}

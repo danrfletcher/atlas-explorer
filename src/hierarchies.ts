@@ -159,6 +159,15 @@ export function mutableChildren(node: ViewNode): ViewNode[] {
 	return ensureMetaHierarchy(node).children;
 }
 
+/** PR-13 (G12): the live child list of the row's stored Meta hierarchy `hierarchyId`, shown or not, for a write that
+ * names its hierarchy (the MCP arranging tools). It never changes which hierarchy the row shows. `undefined` when
+ * the row has no such hierarchy or it is not a Meta one (a sourced hierarchy takes no hand placement; Disk is never
+ * stored), so a caller cannot write into the wrong list by mistake. */
+export function metaChildrenOf(node: ViewNode, hierarchyId: string): ViewNode[] | undefined {
+	const h = node.hierarchies?.find((candidate) => candidate.id === hierarchyId);
+	return h && h.type === "meta" ? h.children : undefined;
+}
+
 /** Replaces the shown hierarchy's children (see `mutableChildren` for where that is). */
 export function setChildren(node: ViewNode, children: ViewNode[]): void {
 	const shown = shownHierarchyOf(node);

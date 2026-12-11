@@ -182,8 +182,9 @@ describe("GP3 — add_node end to end against a real ViewsManager and fixture va
 		// Read-only PR-2.F1 tool, used only to assert the result (not re-tested here).
 		const listResult = await call<{ nodes: { id: string }[] }>(port, token, "list_nodes");
 		if (listResult.error) throw new Error(`list_nodes failed: ${JSON.stringify(listResult.error)}`);
-		const topLevel = listResult.result!.nodes.find((n) => n.id === "recruiting-folder") as unknown as { children: { id: string }[] } | undefined;
-		expect(topLevel?.children?.map((c) => c.id)).toEqual([newNodeId]);
+		const topLevel = listResult.result!.nodes.find((n) => n.id === "recruiting-folder") as unknown as { hierarchies: { name: string; children: { id: string }[] }[] } | undefined;
+		expect(topLevel?.hierarchies.map((h) => h.name)).toEqual(["Meta"]);
+		expect(topLevel?.hierarchies[0].children.map((c) => c.id)).toEqual([newNodeId]);
 
 		// R6(b) review: the in-memory tree, confirmed as before —
 		expect((plugin.viewsManager as ViewsManager).getNode(view.id, "recruiting-folder")?.children.map((c) => c.id)).toEqual([newNodeId]);

@@ -278,7 +278,7 @@ describe("add_node — R1 review: refuses a cycle instead of losing the subtree"
 		(ctx.getVault() as Vault).seedFile("a.md");
 		const tool = createAddNodeTool(ctx);
 
-		expect(() => tool.handler({ view: "Job Hunt", path: "A", parentNodeId: "a" })).toThrow(/already placed/);
+		expect(() => tool.handler({ view: "Job Hunt", path: "A", parentNodeId: "a", hierarchy: "Meta" })).toThrow(/already placed/);
 		expect(view.root).toEqual([a]);
 		expect(a.children.map((c) => c.id)).toEqual(["child"]);
 	});
@@ -913,6 +913,20 @@ describe("schema validation — table-driven across every arranging tool", () =>
 		{ name: "rename_folder missing label", make: (ctx) => () => createRenameFolderTool(ctx).handler({ view: "Job Hunt", nodeId: "meta-1" }), message: /"label"/ },
 		{ name: "rename_folder unknown view", make: (ctx) => () => createRenameFolderTool(ctx).handler({ view: "Ghost View", nodeId: "meta-1", label: "X" }), message: /No view named or with id/ },
 		{ name: "rename_folder wrong-type label", make: (ctx) => () => createRenameFolderTool(ctx).handler({ view: "Job Hunt", nodeId: "meta-1", label: 42 }), message: /"label"/ },
+		// PR-13 (G12): the `hierarchy` argument, on the three arranging tools that take it.
+		{ name: "add_node hierarchy of the wrong type (number)", make: (ctx) => () => createAddNodeTool(ctx).handler({ view: "Job Hunt", path: "b.md", parentNodeId: "meta-1", hierarchy: 7 }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "add_node hierarchy null", make: (ctx) => () => createAddNodeTool(ctx).handler({ view: "Job Hunt", path: "b.md", parentNodeId: "meta-1", hierarchy: null }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "add_node hierarchy empty string", make: (ctx) => () => createAddNodeTool(ctx).handler({ view: "Job Hunt", path: "b.md", parentNodeId: "meta-1", hierarchy: "" }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "add_node hierarchy without a parentNodeId", make: (ctx) => () => createAddNodeTool(ctx).handler({ view: "Job Hunt", path: "b.md", hierarchy: "Meta" }), message: /"hierarchy" needs a "parentNodeId"/ },
+		{ name: "add_node unknown hierarchy name", make: (ctx) => () => createAddNodeTool(ctx).handler({ view: "Job Hunt", path: "b.md", parentNodeId: "meta-1", hierarchy: "Nope" }), message: /no hierarchy named "Nope"/ },
+		{ name: "move_node hierarchy of the wrong type (number)", make: (ctx) => () => createMoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "unit-1", newParentId: "meta-1", hierarchy: 7 }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "move_node hierarchy null", make: (ctx) => () => createMoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "unit-1", newParentId: "meta-1", hierarchy: null }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "move_node hierarchy empty string", make: (ctx) => () => createMoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "unit-1", newParentId: "meta-1", hierarchy: "" }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "move_node hierarchy without a newParentId", make: (ctx) => () => createMoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "unit-1", newParentId: null, hierarchy: "Meta" }), message: /"hierarchy" needs a "newParentId"/ },
+		{ name: "create_folder hierarchy of the wrong type (number)", make: (ctx) => () => createCreateFolderTool(ctx).handler({ view: "Job Hunt", label: "X", parentNodeId: "meta-1", hierarchy: 7 }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "create_folder hierarchy null", make: (ctx) => () => createCreateFolderTool(ctx).handler({ view: "Job Hunt", label: "X", parentNodeId: "meta-1", hierarchy: null }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "create_folder hierarchy empty string", make: (ctx) => () => createCreateFolderTool(ctx).handler({ view: "Job Hunt", label: "X", parentNodeId: "meta-1", hierarchy: "" }), message: /"hierarchy" must be a non-empty string/ },
+		{ name: "create_folder hierarchy without a parentNodeId", make: (ctx) => () => createCreateFolderTool(ctx).handler({ view: "Job Hunt", label: "X", hierarchy: "Meta" }), message: /"hierarchy" needs a "parentNodeId"/ },
 	];
 
 	for (const { name, make, message } of cases) {
@@ -1024,5 +1038,100 @@ describe("remove_node — PR-3: the shared removal rule across hierarchies", () 
 		expect(forgottenNodeIds).toEqual([]);
 		createRemoveNodeTool(ctx).handler({ view: "Job Hunt", nodeId: "inner" });
 		expect(forgottenNodeIds).toEqual(["inner"]);
+	});
+});
+
+describe("PR-13 (G12) — which tools advertise `hierarchy` in their schema", () => {
+	it("add_node, move_node and create_folder take it (a string); remove_node and rename_folder address a row by id and do not", () => {
+		const { ctx } = setup([]);
+		for (const tool of [createAddNodeTool(ctx), createMoveNodeTool(ctx), createCreateFolderTool(ctx)]) {
+			expect((tool.inputSchema as { properties: Record<string, { type: string }> }).properties.hierarchy).toMatchObject({ type: "string" });
+			expect((tool.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false);
+		}
+		for (const tool of [createRemoveNodeTool(ctx), createRenameFolderTool(ctx)]) {
+			expect((tool.inputSchema as { properties: Record<string, unknown> }).properties).not.toHaveProperty("hierarchy");
+			expect((tool.inputSchema as { additionalProperties: boolean }).additionalProperties).toBe(false);
+		}
+	});
+});
+
+describe("remove_node — PR-13 (G12): the removal report, per shown hierarchy", () => {
+	const API = { type: "api", url: "https://api.example.com/items", method: "GET", mapping: { idField: "id", labelField: "name" }, mode: "merge", refreshOnViewLoad: false };
+	const CSV = { type: "csv", path: "data/leads.csv", mapping: { idField: "id", labelField: "name" }, mode: "merge" };
+
+	function item(shown: string | undefined, extra: Record<string, unknown> = {}, holders = true): ViewNode {
+		return {
+			id: "row",
+			type: "unit",
+			ref: { kind: "folder", path: "Proj" },
+			shownHierarchyId: shown,
+			hierarchies: [
+				{ id: "h-meta", name: "Meta", type: "meta", children: [unitNode("m1", { kind: "file", path: "m1.md" })] },
+				{ id: "h-ex", name: "Example 2", type: "meta", children: [unitNode("e1", { kind: "file", path: "e1.md" })] },
+				...(holders ? [{ id: "h-api", name: "API", type: "api", children: [], apiSource: API, deviceKeyed: true }] : []),
+			],
+			...extra,
+		} as unknown as ViewNode;
+	}
+	const remove = (root: ViewNode[]) => {
+		const s = setup(root);
+		const result = createRemoveNodeTool(s.ctx).handler({ view: "Job Hunt", nodeId: "row" }) as { liftedChildIds: string[]; sentToInbox: { hierarchy: string; ref: UnitRef; label: string | null }[]; sourceRemoved: boolean };
+		return { ...s, result };
+	};
+
+	it("shown Meta: its items lift in order and the other Meta's go to the inbox, reported under that hierarchy's name", () => {
+		const { result, view } = remove([item("h-meta")]);
+		expect(result.liftedChildIds).toEqual(["m1"]);
+		expect(view.root.map((n) => n.id)).toEqual(["m1"]);
+		expect(result.sentToInbox).toEqual([{ hierarchy: "Example 2", ref: { kind: "file", path: "e1.md" }, label: null }]);
+	});
+
+	it("another Meta shown: that one lifts and the formerly shown Meta's items are the ones sent to the inbox", () => {
+		const { result, view } = remove([item("h-ex")]);
+		expect(result.liftedChildIds).toEqual(["e1"]);
+		expect(view.root.map((n) => n.id)).toEqual(["e1"]);
+		expect(result.sentToInbox.map((e) => [e.hierarchy, e.ref])).toEqual([["Meta", { kind: "file", path: "m1.md" }]]);
+	});
+
+	it("a sourced hierarchy shown: nothing lifts, every Meta's items go to the inbox, and its device-local state is cleared", () => {
+		const { result, view, forgottenNodeIds } = remove([item("h-api")]);
+		expect(result.liftedChildIds).toEqual([]);
+		expect(view.root).toEqual([]);
+		expect(result.sentToInbox.map((e) => [e.hierarchy, e.ref.path])).toEqual([["Meta", "m1.md"], ["Example 2", "e1.md"]]);
+		expect(result.sourceRemoved).toBe(true);
+		expect(forgottenNodeIds).toEqual(["row"]);
+	});
+
+	it("Disk shown on a module: nothing lifts (Disk rows are dropped, never placed) and every Meta item goes to the inbox", () => {
+		const { result, view } = remove([item("disk", {}, false)]);
+		expect(result.liftedChildIds).toEqual([]);
+		expect(view.root).toEqual([]);
+		expect(result.sentToInbox.map((e) => [e.hierarchy, e.ref.path])).toEqual([["Meta", "m1.md"], ["Example 2", "e1.md"]]);
+		expect(result.sourceRemoved).toBe(false);
+	});
+
+	it("forgetDeviceLocalSourceState is called once for a node whose sourced hierarchy is not the shown one, even a CSV one", () => {
+		const csv = item("h-meta", { hierarchies: undefined });
+		(csv as unknown as { hierarchies: unknown[] }).hierarchies = [
+			{ id: "h-meta", name: "Meta", type: "meta", children: [unitNode("m1", { kind: "file", path: "m1.md" })] },
+			{ id: "h-csv", name: "CSV", type: "csv", children: [], csvSource: CSV },
+		];
+		const { result, forgottenNodeIds } = remove([csv]);
+		expect(result.sourceRemoved).toBe(true);
+		expect(forgottenNodeIds).toEqual(["row"]);
+	});
+
+	it("a node holding only Meta hierarchies never calls it and reports sourceRemoved: false", () => {
+		const { result, forgottenNodeIds } = remove([item("h-meta", {}, false)]);
+		expect(result.sourceRemoved).toBe(false);
+		expect(forgottenNodeIds).toEqual([]);
+	});
+
+	it("a block placed in a hierarchy that is sent to the inbox keeps its ref (kind, path, subpath) in the report", () => {
+		const block = unitNode("b1", { kind: "block", path: "n.md", subpath: "^abc" });
+		const row = item("h-meta", {}, false);
+		(row as unknown as { hierarchies: { children: ViewNode[] }[] }).hierarchies[1].children = [block];
+		const { result } = remove([row]);
+		expect(result.sentToInbox).toEqual([{ hierarchy: "Example 2", ref: { kind: "block", path: "n.md", subpath: "^abc" }, label: null }]);
 	});
 });

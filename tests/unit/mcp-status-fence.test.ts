@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { App } from "obsidian";
 import { App as MockApp } from "../mocks/obsidian";
@@ -42,6 +42,38 @@ describe("F2 static check — the new MCP status-tool files touch no disk-write 
 
 	it("src/mcp-node-resolver.ts has no disk-write call anywhere", () => {
 		expect(read("src/mcp-node-resolver.ts")).not.toMatch(DISK_WRITE_CALL);
+	});
+});
+
+/** PR-13 (F7): MCP cannot create, rename or delete a hierarchy, or set a depth. The `ViewsManager` methods PR-1, PR-2 and
+ * PR-7 added for those, and the helpers under them, never appear in any `src/mcp-*.ts`. */
+const HIERARCHY_MUTATORS = [
+	"createHierarchy",
+	"createSourcedHierarchy",
+	"renameHierarchy",
+	"deleteHierarchy",
+	"switchHierarchy",
+	"setDiskDepth",
+	"setFolderDepth",
+	"addMetaHierarchy",
+	"renameStoredHierarchy",
+	"ensureMetaHierarchy",
+];
+
+describe("F7 static check — no MCP source file calls a hierarchy create, rename, delete or set-depth method", () => {
+	const mcpFiles = readdirSync(join(root, "src")).filter((name) => /^mcp-.*\.ts$/.test(name));
+
+	it("covers every MCP source file, the listing and the resolver included", () => {
+		expect(mcpFiles).toEqual(expect.arrayContaining(["mcp-status-tools.ts", "mcp-arrange-tools.ts", "mcp-node-resolver.ts", "mcp-hierarchy-listing.ts"]));
+	});
+
+	it.each(mcpFiles)("%s names none of them", (name) => {
+		const source = read(`src/${name}`).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+		for (const method of HIERARCHY_MUTATORS) expect(source, `${name} must not use ${method}`).not.toMatch(new RegExp(`\\b${method}\\b`));
+	});
+
+	it("the static pattern would catch one: it matches a call made on a ViewsManager", () => {
+		expect("viewsManager.createHierarchy(view.id, id, name, 'meta')").toMatch(new RegExp(`\\b${HIERARCHY_MUTATORS[0]}\\b`));
 	});
 });
 

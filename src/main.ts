@@ -632,6 +632,16 @@ export default class AtlasPlugin extends Plugin {
 			getVaultName: () => this.app.vault.getName(),
 			getVaultPath: () => this.getVaultBasePath(),
 			getFolderSourcePath: (nodeId: string) => this.folderSourcePathStore.get(nodeId),
+			// PR-13 (G12): what a Disk listing reads, the same three rules and Show hidden the explorer's Disk uses.
+			getDiskEnv: () => ({
+				vault: this.app.vault,
+				rules: {
+					isHidden: (path: string) => this.isModuleItemHidden(path),
+					isPromotedRoot: (path: string) => getPromotedRoots().some((root) => root.vaultPath === path),
+					isExcluded: (path: string) => this.unitIndex.isExcludedPath(path),
+				},
+				showHidden: (viewId: string, modulePath: string) => this.isShowHiddenInModule(viewId, modulePath),
+			}),
 		};
 		tools.set("list_views", createListViewsTool(statusToolsContext));
 		tools.set("list_nodes", createListNodesTool(statusToolsContext));

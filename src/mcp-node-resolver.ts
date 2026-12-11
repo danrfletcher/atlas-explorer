@@ -1,5 +1,7 @@
-import { ApiItemState, UnitRef, View, ViewNode } from "./types";
-import { childrenOf, shownFieldsOf } from "./hierarchies";
+import { ApiItemState, HierarchyType, UnitRef, View, ViewNode } from "./types";
+import { DISK_HIERARCHY_ID, DISK_HIERARCHY_NAME, META_HIERARCHY_NAME, SOURCE_HIERARCHY_NAMES, childrenOf, diskRowStateOf, hierarchyListOf, isModuleNode, isSourceType, type HierarchyEntry } from "./hierarchies";
+import { diskRowAddress } from "./mcp-hierarchy-listing";
+import { fold } from "./name-rules";
 
 /**
  * PR-2.F1: the one piece of addressing logic every status tool shares (G7's own phrasing: "this
@@ -39,8 +41,10 @@ export type McpAncestorChain = (View | ViewNode)[];
 /** What `resolveMcpAddress` found: either a real `ViewNode`, or a synthetic placeholder row living
  * in some node's `apiItemState` (never a real `ViewNode` of its own). */
 export type McpResolvedTarget =
-	| { kind: "node"; id: string; node: ViewNode; ancestors: McpAncestorChain }
-	| { kind: "api-item"; id: string; owner: ViewNode; item: ApiItemState; ancestors: McpAncestorChain };
+	| { kind: "node"; id: string; node: ViewNode; ancestors: McpAncestorChain; hierarchy?: string }
+	| { kind: "api-item"; id: string; owner: ViewNode; item: ApiItemState; ancestors: McpAncestorChain; hierarchy?: string }
+	/** PR-13: a row of a module's Disk (a mirror of a file or folder: no `ViewNode`, state kept on `owner`). */
+	| { kind: "disk-row"; id: string; owner: ViewNode; hierarchyId: string; path: string; isFolder: boolean; ancestors: McpAncestorChain; hierarchy: string };
 
 /** R1 fix: the owner-qualified address a placeholder row is found and returned by — see this
  * file's own doc comment for why a bare `ApiItemState.id` isn't safe to address by alone.
@@ -64,7 +68,9 @@ export function pseudoNodeForApiItem(item: ApiItemState): ViewNode {
 /** The `ViewNode`-shaped object whose `explicitStatusId`/kind governance machinery should actually
  * resolve against, for either kind of resolved target. */
 export function pseudoNodeForTarget(target: McpResolvedTarget): ViewNode {
-	return target.kind === "node" ? target.node : pseudoNodeForApiItem(target.item);
+	if (target.kind === "node") return target.node;
+	if (target.kind === "api-item") return pseudoNodeForApiItem(target.item);
+	return { id: target.id, type: "unit", explicitStatusId: diskRowStateOf(target.owner, target.path, target.hierarchyId)?.explicitStatusId };
 }
 
 /** R3 fix: the two render-time visibility checks `ExplorerView.visibleFolderSourceRows` applies
@@ -79,6 +85,13 @@ export interface McpRowVisibility {
 	/** True for an Outside-Vault-managed row whose source doesn't currently resolve on this device —
 	 * mirrors `ExplorerView.isOutsideManagedAndUnresolved`. */
 	isUnresolvedOutside(node: ViewNode): boolean;
+	/** PR-13: the rows the module `owner`'s Disk lists (flattened, by the depth rule, hide list and 500-row cap), for
+	 * addressing a Disk row by id and by path. Absent: no Disk row is addressable (a bare unit-test fixture). */
+	diskRowsOf?(owner: ViewNode, ancestors: McpAncestorChain): { id: string; path: string; isFolder: boolean }[];
+	/** PR-13 (R1): the rows a user-made Folder hierarchy derives under `node`, one of its sub-folder rows (flattened, by the
+	 * hierarchy's depth rule, hide rules and 500-row cap), each with the hierarchy it belongs to and the row that holds
+	 * that hierarchy, for addressing by id. Absent: none is addressable. */
+	folderRowsOf?(node: ViewNode, ancestors: McpAncestorChain): { id: string; path: string; isFolder: boolean; hierarchyId: string; hierarchy: string; host: ViewNode }[];
 }
 
 /** The default used whenever no `McpRowVisibility` is supplied: every row is visible, matching
@@ -127,31 +140,55 @@ export function visibleChildRows(nodes: ViewNode[], ancestors: McpAncestorChain,
  * that owns it. */
 function walkView(view: View, visibility: McpRowVisibility): McpResolvedTarget[] {
 	const out: McpResolvedTarget[] = [];
-	const visit = (nodes: ViewNode[], ancestors: McpAncestorChain): void => {
+	const visit = (nodes: ViewNode[], ancestors: McpAncestorChain, hierarchy: string | undefined): void => {
 		for (const { node, ancestors: rowAncestors } of visibleChildRows(nodes, ancestors, visibility)) {
-			out.push({ kind: "node", id: node.id, node, ancestors: rowAncestors });
+			out.push({ kind: "node", id: node.id, node, ancestors: rowAncestors, ...(hierarchy !== undefined ? { hierarchy } : {}) });
 			const childAncestors: McpAncestorChain = [node, ...rowAncestors];
-			const fields = shownFieldsOf(node);
-			if (fields.apiItemOrder) {
-				for (const itemId of fields.apiItemOrder) {
-					const item = fields.apiItemState?.[itemId];
-					if (!item) continue; // E7 fence: a stale order entry is skipped, never surfaced as a target
-					out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors });
-				}
-			} else if (fields.apiItemState) {
-				// Defensive fallback for a hand-built fixture/corrupt state with no `apiItemOrder` at
-				// all — every real write path keeps the two in sync, but this still makes every stored
-				// row addressable rather than silently invisible to these tools.
-				for (const itemId of Object.keys(fields.apiItemState)) {
-					const item = fields.apiItemState[itemId];
-					out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors });
+			// PR-13 (G12): every hierarchy of the row is addressable, shown or not: its placed rows, its placeholder rows
+			// (each right behind the row that owns it, as before) and, for a module, the rows its Disk lists.
+			for (const holder of hierarchyListOf(node)) {
+				const holderName = hierarchyNameOf(holder);
+				if (holder.apiItemOrder) {
+					for (const itemId of holder.apiItemOrder) {
+						const item = holder.apiItemState?.[itemId];
+						if (!item) continue; // E7 fence: a stale order entry is skipped, never surfaced as a target
+						out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors, hierarchy: holderName });
+					}
+				} else if (holder.apiItemState) {
+					// Defensive fallback for a hand-built fixture/corrupt state with no `apiItemOrder` at
+					// all — every real write path keeps the two in sync, but this still makes every stored
+					// row addressable rather than silently invisible to these tools.
+					for (const itemId of Object.keys(holder.apiItemState)) {
+						const item = holder.apiItemState[itemId];
+						out.push({ kind: "api-item", id: apiItemAddress(node.id, item.id), owner: node, item, ancestors: childAncestors, hierarchy: holderName });
+					}
 				}
 			}
-			visit(childrenOf(node), childAncestors);
+			if (isModuleNode(node) && visibility.diskRowsOf) {
+				for (const row of visibility.diskRowsOf(node, childAncestors)) {
+					out.push({ kind: "disk-row", id: row.id, owner: node, hierarchyId: DISK_HIERARCHY_ID, path: row.path, isFolder: row.isFolder, ancestors: childAncestors, hierarchy: DISK_HIERARCHY_NAME });
+				}
+			}
+			// R1: the rows a Folder hierarchy derives under a sub-folder row are that row's own list; the row holding the
+			// hierarchy keeps their state, so it is their owner.
+			if (node.folderSourceManaged && visibility.folderRowsOf) {
+				for (const row of visibility.folderRowsOf(node, rowAncestors)) {
+					out.push({ kind: "disk-row", id: row.id, owner: row.host, hierarchyId: row.hierarchyId, path: row.path, isFolder: row.isFolder, ancestors: childAncestors, hierarchy: row.hierarchy });
+				}
+			}
+			for (const holder of hierarchyListOf(node)) visit(holder.children, childAncestors, hierarchyNameOf(holder));
 		}
 	};
-	visit(view.root, [view]);
+	visit(view.root, [view], undefined);
 	return out;
+}
+
+/** The name a hierarchy goes by in a reply: its own, else its type's fixed one, else (a row still in the old shape)
+ * Meta. */
+function hierarchyNameOf(holder: { name?: string; type?: HierarchyType; children: ViewNode[] }): string {
+	if (typeof holder.name === "string" && holder.name.length > 0) return holder.name;
+	if (holder.type && isSourceType(holder.type)) return SOURCE_HIERARCHY_NAMES[holder.type];
+	return META_HIERARCHY_NAME;
 }
 
 /** `ref`'s own "vault path" string for addressing purposes: a file/folder's path verbatim, or a
@@ -170,8 +207,11 @@ export function describeMcpTarget(target: McpResolvedTarget): string {
 		const ancestor = target.ancestors[i];
 		trail.push("root" in ancestor ? ancestor.name : ancestor.label ?? ancestor.ref?.path ?? ancestor.id);
 	}
-	trail.push(target.kind === "node" ? target.node.label ?? target.node.ref?.path ?? target.node.id : target.item.label ?? target.item.id);
-	return trail.join(" > ");
+	if (target.kind === "node") trail.push(target.node.label ?? target.node.ref?.path ?? target.node.id);
+	else if (target.kind === "api-item") trail.push(target.item.label ?? target.item.id);
+	else trail.push(target.path);
+	// PR-13: the hierarchy the row sits in, so two rows of one file (a Disk row and a Meta row) can be told apart.
+	return target.hierarchy !== undefined ? `${trail.join(" > ")}, in hierarchy "${target.hierarchy}"` : trail.join(" > ");
 }
 
 /** E3: a node id that doesn't exist anywhere in `view`. */
@@ -225,7 +265,11 @@ export function resolveMcpAddress(view: View, viewName: string, address: { nodeI
 		return matches[0];
 	}
 	const path = address.path as string;
-	const matches = walkView(view, visibility).filter((t) => t.kind === "node" && t.node.type === "unit" && t.node.ref && vaultPathOf(t.node.ref) === path);
+	// PR-13 (G12): a path resolves in every hierarchy of an item, shown or not, so a file that is both a Disk row and a
+	// Meta row is ambiguous and the refusal names each match with its hierarchy.
+	const matches = walkView(view, visibility).filter(
+		(t) => (t.kind === "node" && t.node.type === "unit" && t.node.ref && vaultPathOf(t.node.ref) === path) || (t.kind === "disk-row" && t.path === path)
+	);
 	if (matches.length === 0) throw new McpNodeNotFoundError(`No node at path "${path}" was found in view "${viewName}".`);
 	if (matches.length > 1) throw new McpAmbiguousPathError(path, viewName, matches);
 	return matches[0];
@@ -240,4 +284,55 @@ export function extractMcpAddress(args: Record<string, unknown>): { nodeId?: str
 	if (nodeId !== undefined && path !== undefined) throw new Error('Provide either "nodeId" or "path", not both.');
 	if (nodeId === undefined && path === undefined) throw new Error('Either "nodeId" or "path" must be provided to address a node.');
 	return { nodeId, path };
+}
+
+export { diskRowAddress };
+
+/** PR-13 (G12): a `hierarchy` argument that was given but is not a usable name (a number, `null`, an empty or blank
+ * string) fails like every other wrongly-typed argument, never as a lookup error. `undefined` when it was omitted. */
+export function optionalHierarchyArg(args: Record<string, unknown>, toolName: string): string | undefined {
+	if (!Object.prototype.hasOwnProperty.call(args, "hierarchy") || args.hierarchy === undefined) return undefined;
+	const value = args.hierarchy;
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw new Error(`${toolName}: "hierarchy" must be a non-empty string naming one of the item's hierarchies when given.`);
+	}
+	return value;
+}
+
+/** A hierarchy named wrongly, or left out when the item has more than one. The message lists the names so the next call
+ * can be fixed without reading anything else. */
+export class McpHierarchyError extends Error {}
+
+/** A write aimed at Disk or a data-source hierarchy: the message names the hierarchy and its type. */
+export class McpReadOnlyHierarchyError extends Error {}
+
+const TYPE_LABELS: Record<HierarchyType, string> = { meta: "Meta", disk: "Disk", folder: "Folder", api: "API", "markdown-table": "Markdown Table", csv: "CSV" };
+
+/** What a type is called in a message ("Disk", "Folder", "API", "Markdown Table", "CSV", "Meta"). */
+export function hierarchyTypeLabel(type: HierarchyType): string {
+	return TYPE_LABELS[type];
+}
+
+/** The names of an item's hierarchies in popup order, for an error message. */
+export function hierarchyNamesText(entries: readonly HierarchyEntry[]): string {
+	return entries.length === 0 ? "(none)" : entries.map((entry) => entry.name).join(", ");
+}
+
+/** The entry of `entries` (popup order, see `hierarchyEntriesOf`) that `wanted` names, matched case-insensitively and
+ * Unicode-normalised the way hierarchy names are made unique. `undefined` when `wanted` is omitted and `entries` holds
+ * zero or one entry; with two or more, or with a name that matches none, throws `McpHierarchyError` listing the names.
+ * Never creates anything: a name that does not exist is a failure, not a create (F7). */
+export function selectHierarchyEntry(entries: readonly HierarchyEntry[], wanted: string | undefined, toolName: string, subject: string): HierarchyEntry | undefined {
+	if (wanted === undefined) {
+		if (entries.length > 1) {
+			throw new McpHierarchyError(`${toolName}: ${subject} has ${entries.length} hierarchies, so the "hierarchy" argument is required. Its hierarchies: ${hierarchyNamesText(entries)}.`);
+		}
+		return entries[0];
+	}
+	const key = fold(wanted.trim());
+	const found = entries.find((entry) => fold(entry.name.trim()) === key);
+	if (!found) {
+		throw new McpHierarchyError(`${toolName}: ${subject} has no hierarchy named "${wanted}". Its hierarchies: ${hierarchyNamesText(entries)}.`);
+	}
+	return found;
 }

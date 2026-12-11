@@ -400,11 +400,13 @@ describe("list_views / list_nodes / list_status_sets — G7 and the empty-array 
 		const { ctx } = setup([parent]);
 		const tool = createListNodesTool(ctx);
 
-		const result = tool.handler({}) as { nodes: { id: string; children: { id: string; resolvedStatus: unknown }[] }[] };
+		const result = tool.handler({}) as { nodes: { id: string; hierarchies: { name: string; type: string; shown: boolean; children: { id: string; resolvedStatus: unknown }[] }[] }[] };
 		expect(result.nodes).toHaveLength(1);
 		expect(result.nodes[0].id).toBe("parent");
-		expect(childrenOf(result.nodes[0])[0].id).toBe("child");
-		expect(childrenOf(result.nodes[0])[0].resolvedStatus).toEqual({ id: "s-prospect", label: "Prospect", color: "#111111" });
+		// PR-13 (G12): the children sit in the row's hierarchies; a row in the old shape is one implicit Meta hierarchy.
+		expect(result.nodes[0].hierarchies.map((h) => [h.name, h.type, h.shown])).toEqual([["Meta", "meta", true]]);
+		expect(result.nodes[0].hierarchies[0].children[0].id).toBe("child");
+		expect(result.nodes[0].hierarchies[0].children[0].resolvedStatus).toEqual({ id: "s-prospect", label: "Prospect", color: "#111111" });
 	});
 
 	it("list_nodes with parentNodeId narrows to that node's own children", () => {
