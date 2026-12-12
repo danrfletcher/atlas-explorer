@@ -2,6 +2,7 @@ import type { Menu } from "obsidian";
 import type { KeepDownloaded } from "./remote-keep";
 import { TEPHRA_OFFLINE_TOOLTIP, attachMenuItemTooltip } from "./menu-item-tooltip";
 import { offersKeepDownloaded } from "./remote-badges";
+import type { PromoteMenuState } from "./promote-offer";
 import type { RemoteEntry, RemoteKind } from "./remote-model";
 
 export interface RemoteRowMenuContext {
@@ -32,4 +33,23 @@ export function addKeepDownloadedItem(menu: Menu, ctx: RemoteRowMenuContext): bo
 		if (!ctx.online) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 	});
 	return true;
+}
+
+/**
+ * PR-3 (F4): the "Make its own source" menu item, the same one in every menu that offers it (an Inbox row, Module
+ * Contents, a folder row of `RemoteContentsModal`). `state` is `promoteOffer`'s answer for an offered folder: while
+ * Tephra isn't answering the item is shown but disabled with the "Tephra offline" tooltip, and a click on it does
+ * nothing (nothing is queued).
+ */
+export function addMakeOwnSourceMenuItem(menu: Menu, state: PromoteMenuState, run: () => void): void {
+	menu.addItem((item) => {
+		item
+			.setTitle("Make its own source")
+			.setIcon("folder-symlink")
+			.setDisabled(state.disabled)
+			.onClick(() => {
+				if (!state.disabled) run();
+			});
+		if (state.disabled) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+	});
 }

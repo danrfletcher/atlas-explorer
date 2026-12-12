@@ -33,7 +33,7 @@ import { InboxSection, groupInboxSections, parseUnitList, sourceUnitsFromEntries
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { getPromotedRoots, vaultRootOfSource } from "./source-links";
 import { canReturnToParent, type PromoteMenuState } from "./promote-offer";
-import type { SourceRootInfo } from "./source-roots";
+import { isPromotedRootPath, type SourceRootInfo } from "./source-roots";
 import { addMakeOwnSourceItem, promoteOffer, sourceRootsOf, tephraOnlineOf } from "./promote-ui";
 import { excludeEntryMatcher } from "./source-excludes";
 import { openSourceBlock, openSourceFile } from "./source-open";
@@ -6525,6 +6525,13 @@ export class AtlasExplorerView extends ItemView {
 	private openRemoteContents(target: { source: string; kind: RemoteKind; relPath: string }): void {
 		const services = this.remote.services();
 		if (services === null) return;
+		// A folder of this source as a vault path (`Sources/<name>/<rel>`, or where a promoted source sits): what the
+		// promote offer and `source.promote` are keyed by. Read live: the source list changes while the modal is open.
+		const vaultPathOf = (relPath: string): string | null => {
+			const root = sourceRootsOf(this.plugin).find((candidate) => candidate.name === target.source && candidate.remote !== undefined);
+			if (root === undefined) return null;
+			return relPath === "" ? root.vaultPath : `${root.vaultPath}/${relPath}`;
+		};
 		const modal: RemoteContentsModal = new RemoteContentsModal(this.plugin.app, {
 			source: target.source,
 			kind: target.kind,
@@ -6538,6 +6545,26 @@ export class AtlasExplorerView extends ItemView {
 			isDownloading: (id) => services.opener.isDownloading(id),
 			onCloseCallback: () => {
 				if (this.openRemoteModal === modal) this.openRemoteModal = null;
+			},
+			// PR-3 (F4): "Make its own source" on a folder row, and the modal following Tephra's snapshot.
+			makeOwnSourceState: (relPath) => {
+				const path = vaultPathOf(relPath);
+				return path === null ? null : promoteOffer(this.plugin, path, "module-contents");
+			},
+			makeOwnSource: (relPath) => {
+				const path = vaultPathOf(relPath);
+				if (path !== null) void this.plugin.sourcePromoter.makeOwnSource(path);
+			},
+			// The source's own root is never "promoted" from inside its own modal (a promoted source's root is a root).
+			isPromoted: (relPath) => {
+				const path = relPath === "" ? null : vaultPathOf(relPath);
+				return path !== null && isPromotedRootPath(path, sourceRootsOf(this.plugin)) !== null;
+			},
+			subscribe: (listener) => {
+				const connection = this.plugin.tephraConnection;
+				if (connection === undefined || connection === null) return () => {};
+				const stops = [connection.onChange(() => listener("change")), connection.onCheck(() => listener("check"))];
+				return () => stops.forEach((stop) => stop());
 			},
 		});
 		this.openRemoteModal?.close();
