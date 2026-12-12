@@ -1,7 +1,7 @@
 import { Menu, Platform, TFolder } from "obsidian";
 import type AtlasPlugin from "./main";
-import { attachMenuItemTooltip, TEPHRA_OFFLINE_TOOLTIP } from "./menu-item-tooltip";
-import { canMakeOwnSource, promoteMenuState, type PromoteMenuState, type PromoteSurface } from "./promote-offer";
+import { canMakeOwnSource, promoteMenuState, promoteRemoteFolder, type PromoteMenuState, type PromoteSurface } from "./promote-offer";
+import { addMakeOwnSourceMenuItem } from "./remote-menu";
 import { computeSourceRoots, type SourceRootInfo } from "./source-roots";
 import { skipsSourcesFolder } from "./sources-path";
 
@@ -23,7 +23,7 @@ export function sourceRootsOf(plugin: AtlasPlugin): SourceRootInfo[] {
 	if (connection === undefined || connection === null) return [];
 	// Offline the snapshot has no sources, but the sections stay as they were (PR-9): so does the menu, greyed out.
 	const sources = connection.getSnapshot().state === "online" ? connection.getSnapshot().sources : (connection.getLastSources?.() ?? []);
-	return computeSourceRoots(sources, plugin.getVaultBasePath() || null);
+	return computeSourceRoots(sources, plugin.getVaultBasePath() || null, plugin.settings.tephraRemoteParents ?? {});
 }
 
 export function tephraOnlineOf(plugin: AtlasPlugin): boolean {
@@ -37,11 +37,21 @@ export function isPromoteExcluded(plugin: AtlasPlugin, path: string): boolean {
 	return inside(poolFolder) || (excludedFolders ?? []).some(inside);
 }
 
-/** The one answer the menus share for "may this folder become a source": `null` when it isn't offered. */
+/**
+ * The one answer the menus share for "may this folder become a source": `null` when it isn't offered. The caller
+ * only asks for a row that is a folder (a file, block or data-source row never reaches here).
+ *
+ * PR-3 (F4): a vault path must be a `TFolder` (a file, or a path that isn't in the vault, is refused), except a folder
+ * inside a GitHub or Drive source (`promoteRemoteFolder`): that one is Tephra's to promote by name and needs nothing
+ * on disk, so an undownloaded folder qualifies like a downloaded one. Nothing is asked of Tephra to decide this.
+ */
 export function promoteOffer(plugin: AtlasPlugin, path: string, surface: PromoteSurface): PromoteMenuState | null {
 	if (!tephraSectionsOn(plugin)) return null;
-	if (!(plugin.app.vault.getAbstractFileByPath(path) instanceof TFolder)) return null;
-	const offered = canMakeOwnSource({ kind: "folder", path, surface }, { roots: sourceRootsOf(plugin), isExcluded: (p) => isPromoteExcluded(plugin, p) });
+	const roots = sourceRootsOf(plugin);
+	const inVault = plugin.app.vault.getAbstractFileByPath(path);
+	const remoteFolder = !inVault && promoteRemoteFolder(path, roots) !== null;
+	if (!(inVault instanceof TFolder) && !remoteFolder) return null;
+	const offered = canMakeOwnSource({ kind: "folder", path, surface }, { roots, isExcluded: (p) => isPromoteExcluded(plugin, p) });
 	return offered ? promoteMenuState(true, tephraOnlineOf(plugin)) : null;
 }
 
@@ -50,12 +60,5 @@ export function promoteOffer(plugin: AtlasPlugin, path: string, surface: Promote
 export function addMakeOwnSourceItem(menu: Menu, plugin: AtlasPlugin, folderPath: string, surface: PromoteSurface): void {
 	const state = promoteOffer(plugin, folderPath, surface);
 	if (state === null) return;
-	menu.addItem((item) => {
-		item
-			.setTitle("Make its own source")
-			.setIcon("folder-symlink")
-			.setDisabled(state.disabled)
-			.onClick(() => void plugin.sourcePromoter.makeOwnSource(folderPath));
-		if (state.disabled) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
-	});
+	addMakeOwnSourceMenuItem(menu, state, () => void plugin.sourcePromoter.makeOwnSource(folderPath));
 }

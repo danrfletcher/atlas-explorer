@@ -597,3 +597,11 @@ Code-reviewed and unit/integration-tested only (jsdom); the real Backlinks panel
 - [x] A source row's right-click menu: `Add file from <source>…`, then `Return to parent` (promoted) or `Rename`, `Cache downloaded files` (remote) and `Remove`. `Show/Hide Dismissed` is on the Inbox header's menu only.
 - [x] Drag-to-gap promotion is gone (`renderSourceGap`, `promotableDrag`, `gapTakesDrag`, `.atlas-inbox-gap`); `Make its own source` and `Return to parent` stay on right-click.
 - Not live-checked: icons, narrow-sidebar truncation, hover **+** and tooltip legibility in a real Obsidian (the tester's checks). The icon is read in tests from `data-icon`, because `setIcon` is a no-op in the obsidian mock.
+
+## Atlas-29 PR-2: Make its own source for GitHub and Drive folders; the Source name dialog (F3, F6, E3)
+
+- [x] `computeSourceRoots` places remote and promoted remote sources (`absRoot` is the opaque `github:` / `drive:` target; `absolutePathOf` gives null), keeping A-Z order, longest-root ownership and parent links. `settings.tephraRemoteParents` records where a promoted remote source came from (Tephra's list has no parent for it); pruned only on two agreeing trusted lists.
+- [x] A promoted remote row resolves to its own source name, kind and cache root (`promotedRemoteTarget`), not its parent's. `tephraPromotedRoots[...].absRoot` is optional.
+- [x] Make its own source opens the shared editable **Source name** dialog (`openNameDialog` with `prompt` / `fieldLabel`) for a local and a remote folder: pre-fill `<slug>`, then `<parent>-<slug>` (`notes-<slug>`), live `validateSourceName`, Tephra's refusal inline with the typed name kept, `SourcePromoter.busy` and the dialog's `submitting` guards, `requestCheck()` on success. Remote: `source.promote { name, source, folder }`.
+- [x] A promoted remote source's header menu: **Return to parent** and a checkmarked **Cache downloaded files** (its own `source.set_cache`); no Rename or Remove. A promoted local folder has no Cache item.
+- Not live-checked: the dialog in a real Obsidian, a real `tephrad` answering a remote `source.promote`, and the remote-folder **Make its own source** offers (PR-3) and undownloaded drag-to-gap (PR-4), which are other PRs.

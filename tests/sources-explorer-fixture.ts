@@ -19,6 +19,7 @@ import { TephraConnection } from "../src/tephra-connection";
 import { UnitIndex } from "../src/unit-index";
 import { bindPromotedRoots } from "../src/promoted-roots";
 import { SourcePromoter } from "../src/source-promote";
+import { openNameDialog, type NameDialogOptions } from "../src/name-dialog";
 import { SourceLinkController } from "../src/source-link-controller";
 import { setPromotedRoots } from "../src/source-links";
 import { ViewsManager } from "../src/views";
@@ -79,7 +80,10 @@ export interface SourcesRig {
 	 * what it said to the user (Notices) and asked (confirm texts, answered with `promote.answer`). */
 	promoter: SourcePromoter | null;
 	notices: string[];
+	/** The texts a confirm showed: Return to parent's question, and (PR-2) the static prompt of each Source name dialog. */
 	confirms: string[];
+	/** PR-2: the options each Source name dialog of Make its own source was opened with. */
+	dialogs: NameDialogOptions[];
 	/** A `graph:changed` frame on the push channel, then everything it sets going (the check, the queued render). */
 	push: (params?: Record<string, unknown>) => Promise<void>;
 	/** One Tephra check (as a focus check does), then the render it queues. */
@@ -101,8 +105,11 @@ export async function makeSourcesRig(
 		down?: boolean;
 		/** PR-12: the daemon's own RPC methods (`source.promote`, `source.unpromote`), as `startFakeTephra` takes them. */
 		methods?: Record<string, (params: unknown) => unknown>;
-		/** PR-12: wire the promoted-roots sync and the promoter as `main.ts` does. `answer` is what the confirm says. */
-		promote?: { vaultPath?: string; answer?: () => Promise<boolean> };
+		/** PR-12: wire the promoted-roots sync and the promoter as `main.ts` does. `answer` is what the confirm says.
+		 * PR-2: Make its own source opens the real Source name dialog (`openNameDialog`). `dialog: "auto"` (the default)
+		 * answers it the way `answer` says: Make source with the pre-filled name (or `typed`), or Cancel. `"manual"`
+		 * leaves it open for the test to type into and press (`.modal`). `sourcesEntries`: what `Sources/` holds. */
+		promote?: { vaultPath?: string; answer?: () => Promise<boolean>; dialog?: "auto" | "manual"; typed?: string; sourcesEntries?: string[] };
 		/** Atlas-28: the fold keys (`notes` or a source name) that start unfolded. Omitted: every source is unfolded, so a
 		 * test that reads a source's rows sees them; pass `[]` to start as a new install does, all folded. */
 		expanded?: string[];
@@ -150,6 +157,7 @@ export async function makeSourcesRig(
 	const connection = new TephraConnection(client);
 	const notices: string[] = [];
 	const confirms: string[] = [];
+	const dialogs: NameDialogOptions[] = [];
 
 	// With no `expanded` option every key is unfolded unless a test folds it: the set then holds the folded ones.
 	const unfoldAll = options.expanded === undefined;
@@ -188,6 +196,7 @@ export async function makeSourcesRig(
 		plugin.remote = new RemoteServices({
 			getConnection: () => connection,
 			dataDir: () => dir,
+			noCloneSlot: (name) => connection.getSnapshot().sources.find((source) => source.name === name)?.remote?.noCloneSlot === true,
 			vaultHasFile: (path) => app.vault.getAbstractFileByPath(path) !== null,
 			ensureLinks: async () => {},
 			openVaultFile: async () => false,
@@ -208,12 +217,38 @@ export async function makeSourcesRig(
 	let unbindRoots: () => void = () => {};
 	let sourceLinks: SourceLinkController | null = null;
 	if (options.promote) {
+		const answer = options.promote.answer ?? (async () => true);
 		promoter = new SourcePromoter({
 			getConnection: () => connection,
 			getVaultPath: () => options.promote?.vaultPath || null,
 			confirm: async (message) => {
 				confirms.push(message);
-				return (options.promote?.answer ?? (async () => true))();
+				return answer();
+			},
+			app,
+			// The real dialog `main.ts` opens. Auto: the user answers as `answer` says, as soon as it is on screen.
+			openNameDialog: (dialogOptions) => {
+				dialogs.push(dialogOptions);
+				if (dialogOptions.prompt !== undefined) confirms.push(dialogOptions.prompt);
+				const result = openNameDialog(app, dialogOptions);
+				if (options.promote?.dialog !== "manual") {
+					void (async () => {
+						const modal = [...document.querySelectorAll<HTMLElement>(".modal")].at(-1)!;
+						const input = modal.querySelector<HTMLInputElement>("input.atlas-name-input")!;
+						if (options.promote?.typed !== undefined) {
+							input.value = options.promote.typed;
+							input.dispatchEvent(new Event("input", { bubbles: true }));
+						}
+						const label = (await answer()) ? dialogOptions.confirmLabel : "Cancel";
+						[...modal.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === label)!.click();
+					})();
+				}
+				return result;
+			},
+			fs: { readdir: async () => options.promote?.sourcesEntries ?? [] },
+			getRemoteParents: () => settings.tephraRemoteParents ?? {},
+			setRemoteParents: (next) => {
+				settings.tephraRemoteParents = { ...next };
 			},
 			notify: (message) => void notices.push(message),
 		});
@@ -225,6 +260,7 @@ export async function makeSourcesRig(
 		// The same subscription `main.ts` makes, ahead of the explorer's own refresh, and the same two reactions.
 		unbindRoots = bindPromotedRoots(connection, {
 			getVaultPath: () => options.promote?.vaultPath || null,
+			getRemoteParents: () => settings.tephraRemoteParents ?? {},
 			onChanged: () => {
 				sourceLinks?.invalidateIndex();
 				unitIndex.onSourceRootsChanged();
@@ -286,6 +322,7 @@ export async function makeSourcesRig(
 		promoter,
 		notices,
 		confirms,
+		dialogs,
 		settle,
 		check: checkedAndSettled,
 		push: async (params = { source: "tephra" }) => {

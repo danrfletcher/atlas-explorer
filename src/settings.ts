@@ -72,7 +72,12 @@ export interface AtlasSettings {
 	 * `[[` popup and the Inbox still know them (`@tephrad:` links resolve; `[tephrad]` shows "(Tephra offline)"),
 	 * as `tephraLinks` does for top-level sources. Rewritten on every online source list. Not a view, a status or
 	 * a manual promotion: the views' data holds no source name. Read through `normalizeTephraPromotedRoots`. */
-	tephraPromotedRoots: Record<string, { vaultPath: string; absRoot: string }>;
+	tephraPromotedRoots: Record<string, { vaultPath: string; absRoot?: string }>;
+	/** PR-2 (F3): where each promoted GitHub or Drive source was promoted from (the source it left and the folder's path
+	 * inside it), by source name. Tephra's `source.list` gives a remote source no parent, so Atlas writes the link when
+	 * its own promote succeeds and clears it on Return to parent (`RemoteParentLink`). Not a view, a status or a manual
+	 * promotion. Read through `normalizeTephraRemoteParents`. */
+	tephraRemoteParents: Record<string, { parent: string; folder: string }>;
 	/** G2/R3-2: the Obsidian Excluded files entries Atlas added, by source name. Toggle-off removes exactly
 	 * these and no entry the user wrote. Read through `normalizeTephraExcludes`. */
 	tephraExcludes: Record<string, string[]>;
@@ -128,6 +133,7 @@ export const DEFAULT_SETTINGS: AtlasSettings = {
 	tephraLinkFallback: false,
 	tephraLinks: {},
 	tephraPromotedRoots: {},
+	tephraRemoteParents: {},
 	tephraExcludes: {},
 };
 
@@ -180,15 +186,31 @@ export function normalizeTephraLinks(raw: unknown): Record<string, string> {
 
 /** R5: `tephraPromotedRoots` from a hand-edited `data.json`. An entry survives only with a usable source name, a
  * relative vault path with no `..`/empty segment, and an absolute path. Always a fresh object. */
-export function normalizeTephraPromotedRoots(raw: unknown): Record<string, { vaultPath: string; absRoot: string }> {
-	const result: Record<string, { vaultPath: string; absRoot: string }> = {};
+export function normalizeTephraPromotedRoots(raw: unknown): Record<string, { vaultPath: string; absRoot?: string }> {
+	const result: Record<string, { vaultPath: string; absRoot?: string }> = {};
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return result;
 	for (const [name, entry] of Object.entries(raw)) {
 		if (!isUsableSourceName(name) || typeof entry !== "object" || entry === null) continue;
 		const { vaultPath, absRoot } = entry as { vaultPath?: unknown; absRoot?: unknown };
-		if (typeof vaultPath !== "string" || typeof absRoot !== "string" || !absRoot.startsWith("/")) continue;
+		// A promoted GitHub or Drive source has no folder on disk (PR-2): no `absRoot`. A local one needs an absolute one.
+		if (typeof vaultPath !== "string" || (absRoot !== undefined && (typeof absRoot !== "string" || !absRoot.startsWith("/")))) continue;
 		if (vaultPath === "" || vaultPath.startsWith("/") || vaultPath.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) continue;
-		result[name] = { vaultPath, absRoot };
+		result[name] = absRoot === undefined ? { vaultPath } : { vaultPath, absRoot: absRoot as string };
+	}
+	return result;
+}
+
+/** PR-2 (F3): `tephraRemoteParents` from a hand-edited `data.json`. An entry survives only with a usable source name, a
+ * usable parent name other than itself, and a relative folder path with no `..`/empty segment. Always a fresh object. */
+export function normalizeTephraRemoteParents(raw: unknown): Record<string, { parent: string; folder: string }> {
+	const result: Record<string, { parent: string; folder: string }> = {};
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return result;
+	for (const [name, entry] of Object.entries(raw)) {
+		if (!isUsableSourceName(name) || typeof entry !== "object" || entry === null) continue;
+		const { parent, folder } = entry as { parent?: unknown; folder?: unknown };
+		if (typeof parent !== "string" || typeof folder !== "string" || parent === name || !isUsableSourceName(parent)) continue;
+		if (folder === "" || folder.startsWith("/") || folder.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) continue;
+		result[name] = { parent, folder };
 	}
 	return result;
 }

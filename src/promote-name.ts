@@ -1,4 +1,4 @@
-import { folderBaseName, renameRefusalText, slugSourceName } from "./source-name-rules";
+import { folderBaseName, renameRefusalText, slugSourceName, validateSourceName, type SourceNameContext } from "./source-name-rules";
 import { VAULT_SOURCE_NAME } from "./sources-links";
 
 /**
@@ -17,9 +17,27 @@ export function parentLabel(parent: string | null): string {
 	return parent === null || parent === VAULT_SOURCE_NAME ? "the vault" : parent;
 }
 
-/** The confirm text for Make its own source. It shows the name that will be used. */
-export function promoteConfirmText(name: string, parent: string | null): string {
-	return `Make ${name} its own source? It will be hidden in ${parentLabel(parent)}.`;
+/**
+ * PR-2 (F6): the static prompt of the Make its own source dialog, which replaced the read-only confirm. It names the
+ * folder as the user sees it (its own name), not the source name: that is the editable field under it.
+ */
+export function promotePromptText(folderPath: string, parent: string | null): string {
+	return `Make "${folderBaseName(folderPath)}" its own source? It will be hidden in ${parentLabel(parent)}.`;
+}
+
+/**
+ * PR-2 (F6, E3): what the Source name field starts as. The folder's slug (`promotedSourceName`); when that name is
+ * already a registered source or an entry of `Sources/` (case-insensitively, as `validateSourceName` compares them),
+ * `<parent>-<slug>` instead, the parent being the source the folder leaves (`notes` for a vault folder). When that is
+ * taken too it is still what is shown: the live check names the clash and the user edits the name. A slug that is
+ * wrong for another reason (`@@@`, unicode) is left as it is, as it always was: no second rulebook, no prefix that
+ * would not make it valid.
+ */
+export function suggestPromoteName(folderPath: string, parent: string | null, context: SourceNameContext): string {
+	const slug = promotedSourceName(folderPath);
+	const check = validateSourceName(slug, context);
+	if (check.valid || (check.code !== "taken-source" && check.code !== "taken-entry")) return slug;
+	return `${parent ?? VAULT_SOURCE_NAME}-${slug}`;
 }
 
 /** The confirm text for Return to parent. */

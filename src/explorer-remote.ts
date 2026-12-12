@@ -7,6 +7,8 @@ import type { InboxSection } from "./inbox-sections";
 import * as os from "os";
 import { isInSourcesFolder, isSameOrUnder, sourceLinkPath } from "./sources-path";
 import { resolveTephraDataDir, type TephraSource } from "./tephra-client";
+import { promotedRemoteTarget } from "./remote-paths";
+import { getPromotedRoots, type PromotedRootLike } from "./source-links";
 
 /** A vault path (`Sources/<name>/<rest>`) read as a file or folder of a remote source. */
 export interface RemotePathTarget {
@@ -28,6 +30,8 @@ export interface ExplorerRemotePlugin {
 	remote?: RemoteServices;
 	/** `tephraLinks`: source name -> the folder its `Sources/<name>` link points at (read live). */
 	settings?: { tephraLinks?: Record<string, string> };
+	/** PR-2: the promoted roots (`getPromotedRoots()` by default; a test passes its own). */
+	promotedRoots?: () => readonly PromotedRootLike[];
 }
 
 /**
@@ -68,8 +72,19 @@ export class ExplorerRemote {
 		this.entries.delete(source);
 	}
 
-	/** The remote source that owns `path` (`Sources/<name>/…`), with the path inside it; null for anything else. */
+	private promotedRoots(): readonly PromotedRootLike[] {
+		return this.plugin?.promotedRoots?.() ?? getPromotedRoots();
+	}
+
+	/**
+	 * The remote source that owns `path`, with the path inside it; null for anything else. A path inside a PROMOTED
+	 * remote source's root (`Sources/github/danrfletcher/atlas/…`) belongs to that promoted source (PR-2, F3): its own
+	 * name, kind and cache, with the path relative to its root, whichever source it was promoted out of. Any other
+	 * path is `Sources/<name>/…` of a remote source, as before.
+	 */
 	targetForPath(path: string): RemotePathTarget | null {
+		const promoted = promotedRemoteTarget(path, this.promotedRoots(), (name) => this.remoteInfo(name)?.kind);
+		if (promoted !== null) return promoted;
 		if (!isInSourcesFolder(path)) return null;
 		for (const source of this.sources()) {
 			if (!source.remote) continue;
@@ -88,6 +103,9 @@ export class ExplorerRemote {
 	 */
 	isCachePath(path: string): boolean {
 		if (this.targetForPath(path) !== null) return true;
+		// A promoted remote root has no folder on disk to probe: with no `absRoot` it can only be a remote source's, and
+		// the roots are kept while Tephra is down (R5), so this holds then too.
+		if (this.promotedRoots().some((root) => root.absRoot === undefined && (path === root.vaultPath || path.startsWith(`${root.vaultPath}/`)))) return true;
 		if (!isInSourcesFolder(path)) return false;
 		const links = this.plugin?.settings?.tephraLinks;
 		if (links === undefined || links === null) return false;

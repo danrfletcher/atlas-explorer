@@ -33,7 +33,7 @@ import { InboxSection, groupInboxSections, parseUnitList, sourceUnitsFromEntries
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { getPromotedRoots, vaultRootOfSource } from "./source-links";
 import { canReturnToParent, type PromoteMenuState } from "./promote-offer";
-import type { SourceRootInfo } from "./source-roots";
+import { isPromotedRootPath, type SourceRootInfo } from "./source-roots";
 import { addMakeOwnSourceItem, promoteOffer, sourceRootsOf, tephraOnlineOf } from "./promote-ui";
 import { excludeEntryMatcher } from "./source-excludes";
 import { openSourceBlock, openSourceFile } from "./source-open";
@@ -6145,8 +6145,8 @@ export class AtlasExplorerView extends ItemView {
 	 * (`openAddFileModal(name)`, the vault's `null`), disabled with a tooltip on a `(missing)` source and, for any
 	 * non-vault source, while Tephra is offline. Then, for a Tephra source only (never the vault, and nothing at all
 	 * once the Tephra toggle is off): Return to parent on a promoted source, which has no `Sources/<name>` link, so it
-	 * gets neither Rename nor Remove; otherwise Rename, Cache downloaded files (a GitHub or Drive source, checkmarked
-	 * from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
+	 * gets neither Rename nor Remove, only Cache downloaded files when it is a GitHub or Drive source (PR-2); otherwise
+	 * Rename, Cache downloaded files (a GitHub or Drive source, checkmarked from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
 	 * `TEPHRA_OFFLINE_TOOLTIP` and are never queued. */
 	private showInboxSourceMenu(evt: MouseEvent, section: InboxSection): void {
 		if (!this.tephraSectionsOn()) return; // a row drawn while the toggle was on; nothing is reachable from it now
@@ -6176,9 +6176,26 @@ export class AtlasExplorerView extends ItemView {
 					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 				});
 			}
+			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
+			// row and a local source (promoted or not) have nothing to cache. Checkmarked when `source.list` says
+			// `cache`. PR-2 (F6): a promoted GitHub or Drive source has it too: its cache flag is its own.
+			const addCacheItem = (): void => {
+				const remoteInfo = this.remote.remoteInfo(sourceName);
+				if (!remoteInfo) return;
+				menu.addItem((item) => {
+					item
+						.setTitle("Cache downloaded files")
+						.setIcon("hard-drive-download")
+						.setChecked(remoteInfo.cache)
+						.setDisabled(offline)
+						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
+					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+				});
+			};
 			// A promoted source has no `Sources/<name>` link: Rename (which swaps that link) and Remove (which unlinks
-			// it) are not offered on it; it goes back to its parent instead.
+			// it) are not offered on it; it goes back to its parent instead (and keeps Cache, when it is remote).
 			if (roots.some((root) => root.name === sourceName && root.parent !== null)) {
+				addCacheItem();
 				menu.showAtMouseEvent(evt);
 				return;
 			}
@@ -6190,20 +6207,7 @@ export class AtlasExplorerView extends ItemView {
 					.onClick(() => void this.plugin.sourceRenamer.rename(sourceName));
 				if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
-			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
-			// row and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
-			const remoteInfo = this.remote.remoteInfo(sourceName);
-			if (remoteInfo) {
-				menu.addItem((item) => {
-					item
-						.setTitle("Cache downloaded files")
-						.setIcon("hard-drive-download")
-						.setChecked(remoteInfo.cache)
-						.setDisabled(offline)
-						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
-					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
-				});
-			}
+			addCacheItem();
 			menu.addItem((item) =>
 				item
 					.setTitle("Remove")
@@ -6233,8 +6237,8 @@ export class AtlasExplorerView extends ItemView {
 				if (tephraOffline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
 		};
-		addRemote("Add GitHub repo…", "github", "github");
-		addRemote("Add Google Drive folder…", "cloud", "drive");
+		addRemote("Add GitHub…", "github", "github");
+		addRemote("Add Google Drive…", "cloud", "drive");
 		menu.showAtMouseEvent(evt);
 	}
 
@@ -6521,6 +6525,13 @@ export class AtlasExplorerView extends ItemView {
 	private openRemoteContents(target: { source: string; kind: RemoteKind; relPath: string }): void {
 		const services = this.remote.services();
 		if (services === null) return;
+		// A folder of this source as a vault path (`Sources/<name>/<rel>`, or where a promoted source sits): what the
+		// promote offer and `source.promote` are keyed by. Read live: the source list changes while the modal is open.
+		const vaultPathOf = (relPath: string): string | null => {
+			const root = sourceRootsOf(this.plugin).find((candidate) => candidate.name === target.source && candidate.remote !== undefined);
+			if (root === undefined) return null;
+			return relPath === "" ? root.vaultPath : `${root.vaultPath}/${relPath}`;
+		};
 		const modal: RemoteContentsModal = new RemoteContentsModal(this.plugin.app, {
 			source: target.source,
 			kind: target.kind,
@@ -6534,6 +6545,26 @@ export class AtlasExplorerView extends ItemView {
 			isDownloading: (id) => services.opener.isDownloading(id),
 			onCloseCallback: () => {
 				if (this.openRemoteModal === modal) this.openRemoteModal = null;
+			},
+			// PR-3 (F4): "Make its own source" on a folder row, and the modal following Tephra's snapshot.
+			makeOwnSourceState: (relPath) => {
+				const path = vaultPathOf(relPath);
+				return path === null ? null : promoteOffer(this.plugin, path, "module-contents");
+			},
+			makeOwnSource: (relPath) => {
+				const path = vaultPathOf(relPath);
+				if (path !== null) void this.plugin.sourcePromoter.makeOwnSource(path);
+			},
+			// The source's own root is never "promoted" from inside its own modal (a promoted source's root is a root).
+			isPromoted: (relPath) => {
+				const path = relPath === "" ? null : vaultPathOf(relPath);
+				return path !== null && isPromotedRootPath(path, sourceRootsOf(this.plugin)) !== null;
+			},
+			subscribe: (listener) => {
+				const connection = this.plugin.tephraConnection;
+				if (connection === undefined || connection === null) return () => {};
+				const stops = [connection.onChange(() => listener("change")), connection.onCheck(() => listener("check"))];
+				return () => stops.forEach((stop) => stop());
 			},
 		});
 		this.openRemoteModal?.close();

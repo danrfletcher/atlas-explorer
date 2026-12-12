@@ -39,7 +39,7 @@ export interface SourceActionsDeps {
 	/** PR-13: the source list as the `Sources/` link code should see it (a remote source gets its cache folder as its
 	 * path, or is left out until that folder exists). Defaults to the list as Tephra gave it. */
 	linkSources?: (sources: TephraSource[]) => TephraSource[];
-	/** The Add GitHub repository / Add Google Drive folder dialog; replaced by tests only. */
+	/** The Add GitHub / Add Google Drive dialog; replaced by tests only. */
 	openRemoteAddDialog?: typeof openRemoteAddDialog;
 	/** Atlas-28 (G4): a source was unregistered, so its Inbox fold key goes. Called once Tephra has accepted the removal. */
 	onSourceRemoved?: (name: string) => void;
@@ -122,9 +122,10 @@ export class SourceActions {
 		}
 	}
 
-	/** PR-13 (G15): "Add GitHub repository…" and "Add Google Drive folder…". One dialog; confirm sends `source.add_github`
-	 * or `source.add_drive`. A refusal (`auth_required`, `not_found`, `name_taken`...) keeps the dialog open with Tephra's
-	 * reason in plain words and the `tephractl auth` command where one is needed. The section appears at once, "indexing". */
+	/** "Add GitHub…" and "Add Google Drive…": the whole account, the whole Drive. One dialog with one `Source name` field;
+	 * confirm sends `source.add_github { name }` or `source.add_drive { name }`. A refusal (`auth_required`, `name_taken`,
+	 * `already_covered`...) keeps the dialog open with Tephra's reason in plain words and the `tephractl auth` command where
+	 * one is needed. The section appears at once, "indexing". A single repo or folder is added with `tephractl` only. */
 	async addRemote(kind: RemoteKind): Promise<void> {
 		const connection = this.liveConnection();
 		if (!connection) return;
@@ -144,8 +145,8 @@ export class SourceActions {
 			},
 			onSubmit: async (values) => {
 				const answer = kind === "github"
-					? await addGithubSource(connection, { name: values.name, repo: values.where, branch: values.branch })
-					: await addDriveSource(connection, { name: values.name, folder: values.where });
+					? await addGithubSource(connection, { name: values.name })
+					: await addDriveSource(connection, { name: values.name });
 				if (!answer.ok) return failureInWords(answer, kind);
 				connection.requestCheck();
 				return null;
