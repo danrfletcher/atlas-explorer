@@ -91,7 +91,7 @@ describe("C13: Return to parent while Tephra is offline", () => {
 		rig!.daemon.requests.length = 0;
 		await rig!.promoter!.returnToParent("docs");
 		expect(rig!.daemon.requests.filter((r) => r.method === "source.unpromote")).toEqual([]);
-		expect(rig!.confirms).toEqual(["Make docs its own source? It will be hidden in tephra."]); // only the earlier promote asked
+		expect(rig!.confirms).toEqual(['Make "docs" its own source? It will be hidden in tephra.']); // only the earlier promote asked
 		expect(rig!.notices).toEqual(["Atlas: Tephra isn't running."]);
 
 		// Tephra comes back: nothing was queued, so nothing is replayed.
@@ -112,7 +112,7 @@ describe("C20: a vault folder made its own source (Projects/Atlas -> [atlas])", 
 		expect(openContents("Projects")).toEqual(expect.arrayContaining(["Atlas", "Atlas2", "Other.md"]));
 
 		await promote("Projects/Atlas");
-		expect(rig!.confirms).toEqual(["Make atlas its own source? It will be hidden in the vault."]);
+		expect(rig!.confirms).toEqual(['Make "Atlas" its own source? It will be hidden in the vault.']);
 		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote").map((r) => r.params)).toEqual([{ name: "atlas", root: `${VAULT}/Projects/Atlas` }]);
 		expect(getPromotedRoots()).toEqual([{ name: "atlas", vaultPath: "Projects/Atlas", absRoot: `${VAULT}/Projects/Atlas` }]);
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[atlas]", "[tephra]", "[whoop]"]);

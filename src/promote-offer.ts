@@ -73,3 +73,15 @@ export interface PromoteMenuState {
 export function promoteMenuState(offered: boolean, tephraOnline: boolean): PromoteMenuState {
 	return { offered, disabled: offered && !tephraOnline };
 }
+
+/**
+ * PR-2 (F6): a folder inside a GitHub or Drive source (a remote one, or a promoted remote one) is promoted by name,
+ * not by a disk path: Tephra's `source.promote { name, source, folder }` takes the source that holds it and the
+ * folder's path inside that source (`owner/repo`, `My Drive/Notes/2026`). Null for a folder anywhere else, and for a
+ * remote source's own top folder (already a source). Whole path segments only.
+ */
+export function promoteRemoteFolder(path: string, roots: readonly SourceRootInfo[]): { source: string; folder: string } | null {
+	const owner = owningRoot(path, roots);
+	if (owner === null || owner.remote === undefined || !path.startsWith(`${owner.vaultPath}/`)) return null;
+	return { source: owner.name, folder: path.slice(owner.vaultPath.length + 1) };
+}

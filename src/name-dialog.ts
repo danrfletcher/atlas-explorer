@@ -25,6 +25,10 @@ export interface NameDialogOptions {
 	/** PR-2 (G1): adds a type dropdown under the name field. The first choice is selected. Only
 	 * `openNameTypeDialog` sets this; every other caller leaves it out and gets the plain name dialog. */
 	typeChoices?: { value: string; label: string }[];
+	/** PR-2 (F6): a sentence shown under the title, above the field (Make its own source says what will happen). */
+	prompt?: string;
+	/** PR-2 (F6): a small label over the field (`Source name`). */
+	fieldLabel?: string;
 }
 
 /** Only one name dialog may be open at a time. */
@@ -80,6 +84,8 @@ class NameDialog extends Modal {
 		const { contentEl } = this;
 		this.setTitle(this.options.title);
 
+		if (this.options.prompt !== undefined) contentEl.createDiv({ cls: "atlas-name-prompt", text: this.options.prompt });
+		if (this.options.fieldLabel !== undefined) contentEl.createDiv({ cls: "atlas-name-field-label", text: this.options.fieldLabel });
 		this.inputEl = contentEl.createEl("input", { type: "text", cls: "atlas-name-input" });
 		this.inputEl.value = this.options.initialValue;
 		this.messageEl = contentEl.createDiv({ cls: "atlas-name-message" });

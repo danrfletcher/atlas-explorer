@@ -6145,8 +6145,8 @@ export class AtlasExplorerView extends ItemView {
 	 * (`openAddFileModal(name)`, the vault's `null`), disabled with a tooltip on a `(missing)` source and, for any
 	 * non-vault source, while Tephra is offline. Then, for a Tephra source only (never the vault, and nothing at all
 	 * once the Tephra toggle is off): Return to parent on a promoted source, which has no `Sources/<name>` link, so it
-	 * gets neither Rename nor Remove; otherwise Rename, Cache downloaded files (a GitHub or Drive source, checkmarked
-	 * from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
+	 * gets neither Rename nor Remove, only Cache downloaded files when it is a GitHub or Drive source (PR-2); otherwise
+	 * Rename, Cache downloaded files (a GitHub or Drive source, checkmarked from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
 	 * `TEPHRA_OFFLINE_TOOLTIP` and are never queued. */
 	private showInboxSourceMenu(evt: MouseEvent, section: InboxSection): void {
 		if (!this.tephraSectionsOn()) return; // a row drawn while the toggle was on; nothing is reachable from it now
@@ -6176,9 +6176,26 @@ export class AtlasExplorerView extends ItemView {
 					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 				});
 			}
+			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
+			// row and a local source (promoted or not) have nothing to cache. Checkmarked when `source.list` says
+			// `cache`. PR-2 (F6): a promoted GitHub or Drive source has it too: its cache flag is its own.
+			const addCacheItem = (): void => {
+				const remoteInfo = this.remote.remoteInfo(sourceName);
+				if (!remoteInfo) return;
+				menu.addItem((item) => {
+					item
+						.setTitle("Cache downloaded files")
+						.setIcon("hard-drive-download")
+						.setChecked(remoteInfo.cache)
+						.setDisabled(offline)
+						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
+					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+				});
+			};
 			// A promoted source has no `Sources/<name>` link: Rename (which swaps that link) and Remove (which unlinks
-			// it) are not offered on it; it goes back to its parent instead.
+			// it) are not offered on it; it goes back to its parent instead (and keeps Cache, when it is remote).
 			if (roots.some((root) => root.name === sourceName && root.parent !== null)) {
+				addCacheItem();
 				menu.showAtMouseEvent(evt);
 				return;
 			}
@@ -6190,20 +6207,7 @@ export class AtlasExplorerView extends ItemView {
 					.onClick(() => void this.plugin.sourceRenamer.rename(sourceName));
 				if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
-			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
-			// row and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
-			const remoteInfo = this.remote.remoteInfo(sourceName);
-			if (remoteInfo) {
-				menu.addItem((item) => {
-					item
-						.setTitle("Cache downloaded files")
-						.setIcon("hard-drive-download")
-						.setChecked(remoteInfo.cache)
-						.setDisabled(offline)
-						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
-					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
-				});
-			}
+			addCacheItem();
 			menu.addItem((item) =>
 				item
 					.setTitle("Remove")

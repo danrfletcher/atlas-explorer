@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Menu, Platform } from "obsidian";
 import { SOURCE_MISSING_TOOLTIP } from "../../src/menu-item-tooltip";
-import { makeSourcesRig, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
+import { makeSourcesRig, sourceRowEl, type FakeSourceRow, type SourcesRig } from "../sources-explorer-fixture";
+import { fixture } from "../remote-fixtures";
 
 // PR-11 (G4), Atlas-28 (G6): the source row's right-click menu, built by the shipped `AtlasExplorerView` handler
 // (`showInboxSourceMenu`) over the mock `Menu` in tests/mocks/obsidian.ts. Each source row has "Add file from <source>…";
@@ -167,5 +168,80 @@ describe("with the Tephra toggle off (G16)", () => {
 		expect(rig.h.panel().querySelectorAll(".atlas-row-inbox-source")).toHaveLength(0);
 		const menu = menuFrom(() => rightClick(inboxHeader(rig!)));
 		expect(renameItem(menu)).toBeUndefined();
+	});
+});
+
+// PR-2 (F6): a promoted GitHub or Drive source's header keeps "Cache downloaded files" (its cache flag is its own), next
+// to "Return to parent"; it still has no Rename and no Remove (those belong to a `Sources/<name>` link it does not have).
+// A promoted local folder has nothing to cache.
+describe("a promoted source's header menu", () => {
+	const TEPHRA_DIR = "/home/user/Developer/Tephra";
+	const github = (name: string, path: string, over: Record<string, unknown> = {}): FakeSourceRow => ({ ...fixture("source-list-row-github-active").row, name, path, ...over }) as FakeSourceRow;
+
+	async function promotedRig(atlasOver: Record<string, unknown> = {}) {
+		const calls: unknown[] = [];
+		rig = await makeSourcesRig({
+			remoteServices: true,
+			promote: { vaultPath: "/Users/dan/Vault" },
+			settings: { tephraRemoteParents: { atlas: { parent: "github", folder: "danrfletcher/atlas" } } },
+			sources: [
+				{ name: "tephra", path: TEPHRA_DIR, status: "online" },
+				{ name: "docs", path: `${TEPHRA_DIR}/docs`, status: "online" },
+				github("github", "github:@account"),
+				github("atlas", "github:danrfletcher/atlas", atlasOver),
+			],
+			units: { tephra: [], docs: [], github: [], atlas: [] },
+			methods: { "source.set_cache": (params) => (calls.push(params), { result: { cache: (params as { cache: boolean }).cache, was: true } }) },
+		});
+		return calls;
+	}
+
+	it("a promoted remote source: Return to parent and a checkmarked Cache downloaded files; no Rename, no Remove", async () => {
+		await promotedRig({ cache: true });
+		const menu = menuFrom(() => rightClick(header(rig!, "atlas")))!;
+		expect(menu.titles()).toEqual(["Add file from atlas…", "Return to parent", "Cache downloaded files"]);
+		const cache = menu.items.find((item) => item.title === "Cache downloaded files")!;
+		expect(cache.checked).toBe(true);
+		expect(cache.disabled).toBe(false);
+		expect(menu.items.find((item) => item.title === "Return to parent")!.disabled).toBe(false);
+	});
+
+	it("the checkmark follows that source's own flag, not the parent's", async () => {
+		await promotedRig({ cache: false });
+		const atlas = menuFrom(() => rightClick(header(rig!, "atlas")))!.items.find((item) => item.title === "Cache downloaded files")!;
+		const parent = menuFrom(() => rightClick(header(rig!, "github")))!.items.find((item) => item.title === "Cache downloaded files")!;
+		expect(atlas.checked).toBe(false);
+		expect(parent.checked).toBe(true);
+	});
+
+	it("clicking it sends source.set_cache for the promoted source's own name, switching the flag, and re-checks", async () => {
+		const calls = await promotedRig({ cache: true });
+		menuFrom(() => rightClick(header(rig!, "atlas")))!.items.find((item) => item.title === "Cache downloaded files")!.clickHandler!();
+		await vi.waitFor(() => expect(calls).toEqual([{ name: "atlas", cache: false }]));
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.set_cache")).toHaveLength(1);
+	});
+
+	it("offline it is disabled with the Atlas-owned tooltip and sends nothing", async () => {
+		const calls = await promotedRig();
+		rig!.daemon.down = true;
+		await rig!.check();
+		const item = menuFrom(() => rightClick(header(rig!, "atlas")))!.items.find((i) => i.title === "Cache downloaded files")!;
+		expect(item.disabled).toBe(true);
+		item.clickHandler?.();
+		await rig!.settle();
+		expect(calls).toEqual([]);
+	});
+
+	it("a promoted local folder has Return to parent and no Cache downloaded files, no Rename, no Remove", async () => {
+		await promotedRig();
+		const menu = menuFrom(() => rightClick(header(rig!, "docs")))!;
+		expect(menu.titles()).toEqual(["Add file from docs…", "Return to parent"]);
+	});
+
+	it("the whole-account source itself (not promoted) keeps Rename, Cache downloaded files and Remove, and no Return to parent", async () => {
+		await promotedRig();
+		spyRenamer(rig!);
+		const menu = menuFrom(() => rightClick(header(rig!, "github")))!;
+		expect(menu.titles()).toEqual(["Add file from github…", "Rename", "Cache downloaded files", "Remove"]);
 	});
 });

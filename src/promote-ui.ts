@@ -23,7 +23,7 @@ export function sourceRootsOf(plugin: AtlasPlugin): SourceRootInfo[] {
 	if (connection === undefined || connection === null) return [];
 	// Offline the snapshot has no sources, but the sections stay as they were (PR-9): so does the menu, greyed out.
 	const sources = connection.getSnapshot().state === "online" ? connection.getSnapshot().sources : (connection.getLastSources?.() ?? []);
-	return computeSourceRoots(sources, plugin.getVaultBasePath() || null);
+	return computeSourceRoots(sources, plugin.getVaultBasePath() || null, plugin.settings.tephraRemoteParents ?? {});
 }
 
 export function tephraOnlineOf(plugin: AtlasPlugin): boolean {
