@@ -6233,8 +6233,8 @@ export class AtlasExplorerView extends ItemView {
 				if (tephraOffline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
 		};
-		addRemote("Add GitHub repo…", "github", "github");
-		addRemote("Add Google Drive folder…", "cloud", "drive");
+		addRemote("Add GitHub…", "github", "github");
+		addRemote("Add Google Drive…", "cloud", "drive");
 		menu.showAtMouseEvent(evt);
 	}
 

@@ -159,16 +159,14 @@ export function setCacheLimit(caller: RemoteCaller, limit: string): Promise<Remo
 	return run(caller, "cache.set_limit", { limit }, readCache);
 }
 
-/** `source.add_github {name, repo, branch?}`. */
-export function addGithubSource(caller: RemoteCaller, params: { name: string; repo: string; branch?: string }): Promise<RemoteResult<{ name: string }>> {
-	const body: Record<string, string> = { name: params.name, repo: params.repo };
-	if (params.branch) body.branch = params.branch;
-	return run(caller, "source.add_github", body, (r) => (typeof r.name === "string" ? { name: r.name } : null));
+/** `source.add_github {name}`: with no `repo` Tephra registers the whole account (every repo the token reaches) as one source. */
+export function addGithubSource(caller: RemoteCaller, params: { name: string }): Promise<RemoteResult<{ name: string }>> {
+	return run(caller, "source.add_github", { name: params.name }, (r) => (typeof r.name === "string" ? { name: r.name } : null));
 }
 
-/** `source.add_drive {name, folder}`. */
-export function addDriveSource(caller: RemoteCaller, params: { name: string; folder: string }): Promise<RemoteResult<{ name: string }>> {
-	return run(caller, "source.add_drive", { name: params.name, folder: params.folder }, (r) => (typeof r.name === "string" ? { name: r.name } : null));
+/** `source.add_drive {name}`: with no `folder` Tephra registers the whole Drive as one source. */
+export function addDriveSource(caller: RemoteCaller, params: { name: string }): Promise<RemoteResult<{ name: string }>> {
+	return run(caller, "source.add_drive", { name: params.name }, (r) => (typeof r.name === "string" ? { name: r.name } : null));
 }
 
 /** `source.unregister {name, force?}`: `unsent_work` refuses it with the three counts unless `force` is `true`.

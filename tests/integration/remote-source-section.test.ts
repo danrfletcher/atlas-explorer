@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Menu } from "obsidian";
 import { makeSourcesRig, rowsUnder, sectionEl, sectionRows, sectionTitles, sourceRowEl, type FakeSourceRow, type SourcesRig } from "../sources-explorer-fixture";
 import { fixture } from "../remote-fixtures";
+import { SourceActions } from "../../src/source-actions";
+import { unsentWorkOf } from "../../src/remote-client";
 
 // PR-13 (G14, E1, E6, E12, G16): the real explorer, `TephraClient` and `TephraConnection` over a stand-in Tephra
 // that answers over HTTP (127.0.0.1, random port, bearer token) with the part-3 fixtures as its `source.list` rows
@@ -294,5 +296,114 @@ describe("Atlas-28: a remote source's root row and its unfolded child rows", () 
 		expect(menuOn(child).items.find((i) => i.title === "Keep downloaded")).toBeDefined();
 		(rig.plugin.remote as { opener: { unfetchable: Set<string> } }).opener.unfetchable.add("@gdrive:Notes.gdoc"); // what a refused unit.fetch records
 		expect(menuOn(child).items.find((i) => i.title === "Keep downloaded")).toBeUndefined();
+	});
+});
+
+// E7: the whole-account add replaced the single-repo and single-folder add dialogs, but sources registered with
+// `tephractl source add github <name> owner/repo --branch ...` / `source add drive <name> <folder>` are still
+// listed by `source.list` (with `repo` set, and `branch` for GitHub) and must work as they did.
+describe("E7: single-repo GitHub and single-folder Drive sources added with tephractl still work", () => {
+	const menuOn = (el: HTMLElement): Menu => {
+		let built: Menu | undefined;
+		const show = vi.spyOn(Menu.prototype, "showAtMouseEvent").mockImplementation(function (this: Menu) {
+			built = this;
+		} as never);
+		el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+		show.mockRestore();
+		return built!;
+	};
+	const unitsFor = {
+		"github-atlas": [entry("unit-list-entry-remote", { id: "@github-atlas:README.md", name: "README.md", rel_path: "README.md", title: "README" }), entry("unit-list-entry-pinned", { id: "@github-atlas:docs/", name: "docs", rel_path: "docs", kind: "folder", pinned: true })],
+		gdrive: [entry("unit-list-entry-remote", { id: "@gdrive:Plan.md", name: "Plan.md", rel_path: "Plan.md", title: "Plan" })],
+	};
+	const singles = () => [row("source-list-row-github-active"), row("source-list-row-drive-pending-upload")];
+
+	it("both list as source rows with their icon, badges and files; the row carries the single repo / folder as Tephra sent it", async () => {
+		const fixtures = singles();
+		expect(fixtures[0]).toMatchObject({ repo: "danrfletcher/atlas", branch: "main", path: "github:danrfletcher/atlas" });
+		expect(fixtures[1]).toMatchObject({ kind: "drive", path: expect.stringMatching(/^drive:/) });
+		rig = await makeSourcesRig({ sources: [fixtures[0], row("source-list-row-drive-pending-upload", { pending_upload: 1 })], units: unitsFor, remoteServices: true });
+		expect(sectionTitles(rig.h)).toEqual(expect.arrayContaining(["[github-atlas]", "[gdrive]"]));
+		expect(sourceRowEl(rig.h, "github-atlas")!.querySelector<HTMLElement>(".atlas-source-icon")!.dataset.icon).toBe("github");
+		expect(sourceRowEl(rig.h, "gdrive")!.querySelector<HTMLElement>(".atlas-source-icon")!.dataset.icon).toBe("cloud");
+		expect(rowsUnder(rig.h, "github-atlas").map((el) => el.dataset.remoteState)).toContain("remote");
+		expect([...sourceRowEl(rig.h, "gdrive")!.querySelectorAll(".atlas-remote-badge")].map((b) => b.textContent)).toEqual(["1 pending upload"]);
+	});
+
+	it("Keep downloaded on a single-repo file pins it (unit.pin) and on the pinned folder unpins it (unit.unpin)", async () => {
+		rig = await makeSourcesRig({
+			sources: singles(),
+			units: unitsFor,
+			remoteServices: true,
+			methods: {
+				"unit.pin": () => ({ result: fixture("unit-pin").response.result }),
+				"unit.unpin": () => ({ result: fixture("unit-unpin").response.result }),
+			},
+		});
+		const child = (text: string) => rowsUnder(rig!.h, "github-atlas").find((el) => el.textContent?.includes(text))!;
+		menuOn(child("README")).items.find((i) => i.title === "Keep downloaded")!.clickHandler!();
+		await vi.waitFor(() => expect(rig!.daemon.requests.filter((r) => r.method === "unit.pin")).toHaveLength(1));
+		expect(rig.daemon.requests.find((r) => r.method === "unit.pin")!.params).toMatchObject({ unit: "@github-atlas:README.md" });
+		menuOn(child("docs")).items.find((i) => i.title === "Keep downloaded")!.clickHandler!();
+		await vi.waitFor(() => expect(rig!.daemon.requests.filter((r) => r.method === "unit.unpin")).toHaveLength(1));
+		expect(rig.daemon.requests.find((r) => r.method === "unit.unpin")!.params).toMatchObject({ unit: "@github-atlas:docs/" });
+	});
+
+	it("Cache downloaded files is on the single-folder Drive row's menu and sends source.set_cache", async () => {
+		rig = await makeSourcesRig({ sources: [row("source-list-row-drive-active", { cache: false })], units: { gdrive: unitsFor.gdrive }, remoteServices: true });
+		const item = menuOn(sourceRowEl(rig.h, "gdrive")!).items.find((i) => i.title === "Cache downloaded files")!;
+		expect(item.checked).toBe(false);
+		item.clickHandler!();
+		await vi.waitFor(() => expect(rig!.daemon.requests.filter((r) => r.method === "source.set_cache")).toHaveLength(1));
+		expect(rig.daemon.requests.find((r) => r.method === "source.set_cache")!.params).toMatchObject({ name: "gdrive", cache: true });
+	});
+
+	it("Remove on a single-repo row confirms, then sends source.unregister {name}; on a single-folder row with unsent work it asks a second time and only then sends force", async () => {
+		const unsent = fixture("source-unregister-refused-unsent-work").response.error;
+		let drive = 0;
+		rig = await makeSourcesRig({
+			sources: singles(),
+			units: unitsFor,
+			remoteServices: true,
+			methods: {
+				"source.unregister": (params) => {
+					const { name, force } = params as { name: string; force?: boolean };
+					if (name === "gdrive" && !force && drive++ === 0) return { error: unsent };
+					return { result: null };
+				},
+			},
+		});
+		const confirms: Array<{ message: string; label: string; run: () => void }> = [];
+		const removeLink = vi.fn(async () => "removed" as const);
+		rig.plugin.sourceActions = new SourceActions({
+			app: rig.plugin.app,
+			getConnection: () => rig!.connection,
+			pickFolder: async () => null,
+			getVaultPath: () => "/vault",
+			fs: { lstat: async () => undefined, readdir: async () => [] } as never,
+			realpath: async (p: string) => p,
+			sourcesFolder: { removeSource: removeLink },
+			confirm: (message, label, run) => void confirms.push({ message, label, run }),
+			notify: () => {},
+		});
+		const unregisters = () => rig!.daemon.requests.filter((r) => r.method === "source.unregister").map((r) => r.params);
+
+		menuOn(sourceRowEl(rig.h, "github-atlas")!).items.find((i) => i.title === "Remove")!.clickHandler!();
+		expect(confirms).toHaveLength(1);
+		expect(confirms[0].message).toContain("Nothing on GitHub is touched");
+		expect(unregisters()).toEqual([]);
+		confirms[0].run();
+		await vi.waitFor(() => expect(removeLink).toHaveBeenCalledTimes(1));
+		expect(unregisters()).toEqual([{ name: "github-atlas" }]);
+
+		menuOn(sourceRowEl(rig.h, "gdrive")!).items.find((i) => i.title === "Remove")!.clickHandler!();
+		confirms[1].run();
+		await vi.waitFor(() => expect(confirms).toHaveLength(3));
+		expect(confirms[2].label).toBe("Remove anyway");
+		expect(unregisters()).toEqual([{ name: "github-atlas" }, { name: "gdrive" }]); // nothing forced yet
+		confirms[2].run();
+		await vi.waitFor(() => expect(removeLink).toHaveBeenCalledTimes(2));
+		expect(unregisters()[2]).toEqual({ name: "gdrive", force: true });
+		expect(unsentWorkOf({ ok: false, reason: "unsent_work", message: "", transport: false, url: null, kind: null, data: unsent.data })).not.toBeNull();
 	});
 });

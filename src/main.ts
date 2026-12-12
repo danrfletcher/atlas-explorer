@@ -837,7 +837,7 @@ export default class AtlasPlugin extends Plugin {
 		this.outsideFolderWatchers?.closeAll(); // PR-2 (G9): every watcher closes with the plugin
 		this.graduation?.dispose(); // before closing the dialog, so a dismissed one doesn't revert or move anything
 		closeNameDialog();
-		closeRemoteAddDialog(); // PR-13: an open Add GitHub repository / Add Google Drive folder dialog goes with the plugin
+		closeRemoteAddDialog(); // PR-13: an open Add GitHub / Add Google Drive dialog goes with the plugin
 		removeSuggesterPrecedence(this.app, this.linkSuggest);
 		this.sourcesFolder?.dispose(); // E8: stops new syncs only; no link, `.gitignore` line or Excluded entry changes
 		this.sourceRenamer?.dispose(); // PR-11 (E8): a rename in the middle is not rolled back or finished; the next load reconciles to Tephra's list

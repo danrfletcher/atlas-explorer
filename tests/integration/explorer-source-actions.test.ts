@@ -42,18 +42,33 @@ const plus = (r: SourcesRig, name: string | null) => header(r, name).querySelect
 const rightClick = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
 describe("G3: the vault Inbox's +", () => {
-	it("with Tephra on it opens a menu of ways to add a source (no Add file…): Add source…, Add GitHub repo…, Add Google Drive folder…; Add source… starts the add flow", async () => {
+	it("with Tephra on it opens a menu of ways to add a source (no Add file…): Add source…, Add GitHub…, Add Google Drive…; Add source… starts the add flow", async () => {
 		rig = await makeSourcesRig();
 		const actions = spyActions(rig);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
 		const menu = menuFrom(() => plus(rig!, null)!.click());
-		expect(titles(menu)).toEqual(["Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
+		expect(titles(menu)).toEqual(["Add source…", "Add GitHub…", "Add Google Drive…"]);
 		expect(open).not.toHaveBeenCalled(); // opening the menu alone opens nothing
 		expect(actions.addSource).not.toHaveBeenCalled();
 
 		menu!.items[0].clickHandler!();
 		expect(actions.addSource).toHaveBeenCalledTimes(1);
 		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("never offers the old single-repo or single-folder entries; Add GitHub… and Add Google Drive… start the whole-account add with their icon", async () => {
+		rig = await makeSourcesRig();
+		const actions = spyActions(rig);
+		const menu = menuFrom(() => plus(rig!, null)!.click());
+		expect(titles(menu)).not.toContain("Add GitHub repo…");
+		expect(titles(menu)).not.toContain("Add Google Drive folder…");
+		expect(menu!.items.map((item) => item.icon)).toEqual(["folder-plus", "github", "cloud"]);
+		menu!.items[1].clickHandler!();
+		expect(actions.addRemote).toHaveBeenLastCalledWith("github");
+		menu!.items[2].clickHandler!();
+		expect(actions.addRemote).toHaveBeenLastCalledWith("drive");
+		expect(actions.addRemote).toHaveBeenCalledTimes(2);
+		expect(actions.addSource).not.toHaveBeenCalled();
 	});
 
 	it("the Inbox header's + is the only one that adds a source; each source row's own hover + adds a file from that source", async () => {
@@ -226,13 +241,13 @@ describe("G5/G6: a source row's right-click menu", () => {
 });
 
 describe("E1/G6: the Inbox header's add menu while Tephra is offline", () => {
-	it("Add GitHub repo… and Add Google Drive folder… are disabled with the Atlas-owned offline tooltip; Add source… is not", async () => {
+	it("Add GitHub… and Add Google Drive… are disabled with the Atlas-owned offline tooltip; Add source… is not", async () => {
 		rig = await makeSourcesRig();
 		spyActions(rig);
 		rig.daemon.down = true;
 		await rig.check();
 		const menu = menuFrom(() => plus(rig!, null)!.click());
-		expect(titles(menu)).toEqual(["Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
+		expect(titles(menu)).toEqual(["Add source…", "Add GitHub…", "Add Google Drive…"]);
 		expect(menu!.items.map((item) => item.disabled)).toEqual([false, true, true]);
 		for (const item of menu!.items.slice(1)) {
 			document.body.appendChild(item.dom);
@@ -251,9 +266,11 @@ describe("F5/G1: with Tephra off or on mobile there are no source rows, no hover
 		expect(rig.h.panel().querySelectorAll(".atlas-row-inbox-source, .atlas-source-add-btn")).toHaveLength(0);
 		const before = rig.daemon.requests.length;
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		plus(rig, null)!.click();
+		const menu = menuFrom(() => plus(rig!, null)!.click());
 		await rig.settle();
+		expect(menu).toBeUndefined(); // no menu, so no Add source… / Add GitHub… / Add Google Drive…
 		expect(open).toHaveBeenCalledTimes(1);
+		expect(rig.plugin.sourceActions.addRemote).not.toHaveBeenCalled();
 		expect(rig.daemon.requests.slice(before).filter((request) => request.method === "unit.list")).toEqual([]);
 	});
 
@@ -263,7 +280,9 @@ describe("F5/G1: with Tephra off or on mobile there are no source rows, no hover
 		spyActions(rig);
 		expect(rig.h.panel().querySelectorAll(".atlas-row-inbox-source, .atlas-source-add-btn")).toHaveLength(0);
 		const open = vi.spyOn(AddFileSuggestModal.prototype, "open").mockImplementation(() => {});
-		plus(rig, null)!.click();
+		const menu = menuFrom(() => plus(rig!, null)!.click());
+		expect(menu).toBeUndefined();
 		expect(open).toHaveBeenCalledTimes(1);
+		expect(rig.plugin.sourceActions.addRemote).not.toHaveBeenCalled();
 	});
 });
