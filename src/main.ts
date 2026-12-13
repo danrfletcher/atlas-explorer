@@ -11,6 +11,7 @@ import {
 	normalizeTephraExcludes,
 	normalizeTephraLinks,
 	normalizeTephraPromotedRoots,
+	normalizeTephraRemoteParents,
 	normalizeTephraSettings,
 	showsInSearch,
 	rewriteNoAutoPromoteFolders,
@@ -32,6 +33,8 @@ import { SourceActions } from "./source-actions";
 import { SourceRenamer } from "./source-rename";
 import { SourcePromoter } from "./source-promote";
 import { bindPromotedRoots } from "./promoted-roots";
+import { prunedRemoteParents } from "./remote-parents";
+import type { RemoteParentLinks } from "./source-roots";
 import { getPromotedRoots, setPromotedRoots, type PromotedRootLike } from "./source-links";
 import { captureRenameTabs, type RenameTabLeaf } from "./source-rename-tabs";
 import { remapSourceStores, sourcePrefix } from "./source-rename-remap";
@@ -196,6 +199,8 @@ export default class AtlasPlugin extends Plugin {
 	/** PR-11 (G4): a source header's "Rename", and a rename Tephra announces. */
 	sourceRenamer: SourceRenamer;
 	sourcePromoter: SourcePromoter;
+	/** PR-2: remote parent links the last trusted source list did not support; see `pruneRemoteParents`. */
+	private staleRemoteParents = new Set<string>();
 	/** R3-4: tells deletes Atlas or a missing source caused from the user's own. */
 	sourceDeleteClassifier: SourceDeleteClassifier;
 	graduation: GraduationController;
@@ -347,6 +352,11 @@ export default class AtlasPlugin extends Plugin {
 		this.remote = new RemoteServices({
 			getConnection: () => this.tephraConnection,
 			dataDir: () => resolveTephraDataDir(process.env, os.homedir()),
+			noCloneSlot: (name) => {
+				const snapshot = this.tephraConnection?.getSnapshot();
+				const sources = snapshot !== undefined && snapshot.sources.length > 0 ? snapshot.sources : (this.tephraConnection?.getLastSources() ?? []);
+				return sources.find((source) => source.name === name)?.remote?.noCloneSlot === true;
+			},
 			vaultHasFile: (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile,
 			ensureLinks: async () => {
 				const snapshot = this.tephraConnection?.getSnapshot();
@@ -392,6 +402,10 @@ export default class AtlasPlugin extends Plugin {
 			getConnection: () => this.tephraConnection,
 			getVaultPath: () => this.getVaultBasePath() || null,
 			confirm: (message, confirmLabel) => askConfirm(this.app, message, confirmLabel),
+			app: this.app,
+			fs: nodeSourcesFs,
+			getRemoteParents: () => this.getRemoteParents(),
+			setRemoteParents: (next) => this.setRemoteParents(next),
 			notify: (message) => void new Notice(message, 10_000),
 			onSourceReturned: (name) => this.forgetInboxSource(name),
 		});
@@ -487,11 +501,13 @@ export default class AtlasPlugin extends Plugin {
 					if (snapshot.state === "online") void this.sourcesFolder.sync(this.linkSourcesOf(snapshot.sources));
 					// Atlas-28 (G4): a source Tephra no longer lists loses its fold key, but only on a real answer.
 					this.pruneInboxSources(snapshot);
+					this.pruneRemoteParents(snapshot);
 				});
 				// PR-12 (G6): the promoted roots come from every source list Atlas reads, before anything draws from them
 				// (registered ahead of the explorer refresh below), so a promote made by anyone, `tephractl` included, lands.
 				bindPromotedRoots(connection, {
 					getVaultPath: () => this.getVaultBasePath() || null,
+					getRemoteParents: () => this.getRemoteParents(),
 					onChanged: (roots) => this.onPromotedRootsChanged(roots),
 				});
 				// PR-11 (E6): a rename made with `tephractl` runs the same remap and swap as Atlas's own.
@@ -837,7 +853,7 @@ export default class AtlasPlugin extends Plugin {
 		this.outsideFolderWatchers?.closeAll(); // PR-2 (G9): every watcher closes with the plugin
 		this.graduation?.dispose(); // before closing the dialog, so a dismissed one doesn't revert or move anything
 		closeNameDialog();
-		closeRemoteAddDialog(); // PR-13: an open Add GitHub repository / Add Google Drive folder dialog goes with the plugin
+		closeRemoteAddDialog(); // PR-13: an open Add GitHub / Add Google Drive dialog goes with the plugin
 		removeSuggesterPrecedence(this.app, this.linkSuggest);
 		this.sourcesFolder?.dispose(); // E8: stops new syncs only; no link, `.gitignore` line or Excluded entry changes
 		this.sourceRenamer?.dispose(); // PR-11 (E8): a rename in the middle is not rolled back or finished; the next load reconciles to Tephra's list
@@ -917,6 +933,7 @@ export default class AtlasPlugin extends Plugin {
 		// Always a fresh, normalised array: `Object.assign` above would otherwise share DEFAULT_SETTINGS' array.
 		this.settings.tephraLinks = normalizeTephraLinks(data?.settings?.tephraLinks);
 		this.settings.tephraPromotedRoots = normalizeTephraPromotedRoots(data?.settings?.tephraPromotedRoots);
+		this.settings.tephraRemoteParents = normalizeTephraRemoteParents(data?.settings?.tephraRemoteParents);
 		this.settings.tephraExcludes = normalizeTephraExcludes(data?.settings?.tephraExcludes);
 		this.settings.noAutoPromoteFolders = normalizeNoAutoPromoteFolders(data?.settings?.noAutoPromoteFolders, this.settings.poolFolder);
 		// PR-1.F2: a hand-edited non-boolean value must not throw and falls back to the default (on),
@@ -964,11 +981,37 @@ export default class AtlasPlugin extends Plugin {
 		setting?.openTabById?.(this.manifest.id);
 	}
 
+	/** PR-2 (F3): the record of where promoted remote sources came from, in the form `computeSourceRoots` reads. */
+	getRemoteParents(): RemoteParentLinks {
+		return this.settings.tephraRemoteParents ?? {};
+	}
+
+	/** PR-2 (F3): replaces the record. Saved at once: a quick reload after a promote must not lose it. */
+	setRemoteParents(next: RemoteParentLinks): void {
+		this.settings.tephraRemoteParents = { ...next };
+		void this.flushSave();
+	}
+
+	/** PR-2 (F3): drops the links of sources Tephra no longer lists (or whose parent it no longer lists), but only from
+	 * an answer that can be trusted (online and past the first check), as `pruneInboxSources` does, and only once two
+	 * such answers in a row agree: a check already running when Atlas's own promote returned may predate the new
+	 * source, and one stale list must not cost the link. */
+	private pruneRemoteParents(snapshot: { state: string; checked: boolean; sources: readonly { name: string }[] }): void {
+		if (snapshot.state !== "online" || !snapshot.checked) return;
+		const links = this.getRemoteParents();
+		const kept = prunedRemoteParents(links, snapshot.sources.map((source) => source.name));
+		const stale = new Set(kept === null ? [] : Object.keys(links).filter((name) => !(name in kept)));
+		const confirmed = [...stale].filter((name) => this.staleRemoteParents.has(name));
+		this.staleRemoteParents = stale;
+		if (confirmed.length === 0) return;
+		this.setRemoteParents(Object.fromEntries(Object.entries(links).filter(([name]) => !confirmed.includes(name))));
+	}
+
 	/** PR-12 (R5): keeps the promoted roots Tephra last listed in `settings.tephraPromotedRoots` (outside the views),
 	 * so a start with Tephra down still knows them. Saved at once: a quick reload must not lose them. */
 	private rememberPromotedRoots(roots: readonly PromotedRootLike[]): void {
-		const next: Record<string, { vaultPath: string; absRoot: string }> = {};
-		for (const root of roots) if (root.absRoot !== undefined) next[root.name] = { vaultPath: root.vaultPath, absRoot: root.absRoot };
+		const next: Record<string, { vaultPath: string; absRoot?: string }> = {};
+		for (const root of roots) next[root.name] = root.absRoot === undefined ? { vaultPath: root.vaultPath } : { vaultPath: root.vaultPath, absRoot: root.absRoot };
 		this.settings.tephraPromotedRoots = next;
 		void this.flushSave();
 	}
@@ -989,7 +1032,7 @@ export default class AtlasPlugin extends Plugin {
 	private seedPromotedRoots(active: boolean = this.tephraActive()): void {
 		if (!active) return;
 		const saved = this.settings?.tephraPromotedRoots ?? {};
-		setPromotedRoots(Object.entries(saved).map(([name, entry]) => ({ name, vaultPath: entry.vaultPath, absRoot: entry.absRoot })));
+		setPromotedRoots(Object.entries(saved).map(([name, entry]) => ({ name, vaultPath: entry.vaultPath, ...(entry.absRoot === undefined ? {} : { absRoot: entry.absRoot }) })));
 	}
 
 	/** True while the Tephra toggle is on and this is desktop: mobile behaves as with the toggle off. */

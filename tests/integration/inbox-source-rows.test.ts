@@ -86,7 +86,7 @@ describe("G2: one Inbox section, the sources are its root rows", () => {
 			menu = this;
 		});
 		rig.h.inboxHeader().querySelector<HTMLElement>(".atlas-inbox-add-btn")!.click();
-		expect(menu?.items.map((item) => item.title)).toEqual(["Add source…", "Add GitHub repo…", "Add Google Drive folder…"]);
+		expect(menu?.items.map((item) => item.title)).toEqual(["Add source…", "Add GitHub…", "Add Google Drive…"]);
 	});
 });
 

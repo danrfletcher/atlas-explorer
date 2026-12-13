@@ -1138,6 +1138,16 @@ input.atlas-name-input.atlas-name-invalid[type="text"]:not(:disabled) {
 	border-color: var(--color-red);
 }
 
+.atlas-name-prompt {
+	margin-bottom: 8px;
+}
+
+.atlas-name-field-label {
+	margin-bottom: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
 .atlas-name-message {
 	margin-top: 6px;
 	color: var(--color-red);

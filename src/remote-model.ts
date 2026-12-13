@@ -22,6 +22,9 @@ export interface RemoteSourceInfo {
 	statusReason: string | null;
 	/** The per-source "cache downloaded files" flag (`source.set_cache`); Tephra's default is on. */
 	cache: boolean;
+	/** A GitHub source that is a folder of a repo (a promoted `owner/repo/docs`): Tephra lists it with no `git_bytes`
+	 * because it has no `clone/` slot, and caches its files directly in `remote/<name>/`. Always false for Drive. */
+	noCloneSlot: boolean;
 	cacheBytes: number;
 	gitBytes: number;
 	indexDone: number;
@@ -54,6 +57,7 @@ export function parseRemoteSourceRow(row: Record<string, unknown>): RemoteSource
 		status,
 		statusReason: text(row.status_reason),
 		cache: row.cache !== false, // Tephra's default is on
+		noCloneSlot: kind === "github" && row.git_bytes === undefined,
 		cacheBytes: count(row.cache_bytes),
 		gitBytes: count(row.git_bytes),
 		indexDone: count(row.index_done),

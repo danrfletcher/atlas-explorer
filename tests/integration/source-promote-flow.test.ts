@@ -6,6 +6,7 @@ import { askConfirm } from "../../src/modals";
 import { makeSourcesRig, rowByKey, sectionEl, sectionRows, sectionTitles, sourceRowEl, type SourcesRig } from "../sources-explorer-fixture";
 
 import { childrenOf } from "../../src/hierarchies";
+import { fixture } from "../remote-fixtures";
 // PR-12 (G6, E10): Make its own source / Return to parent, through the real explorer, the real `TephraClient` and
 // `TephraConnection`, and a fake daemon answering over HTTP. The daemon's `source.promote` / `source.unpromote`
 // stand in for Tephra's (what a real one answers is its own repo's test); everything on Atlas's side is shipped code.
@@ -84,7 +85,7 @@ describe("Make its own source", () => {
 		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([{ name: "docs", vaultPath: "Sources/tephra/docs", absRoot: `${TEPHRA}/docs` }]));
 		await rig!.settle();
 
-		expect(rig!.confirms).toEqual(["Make docs its own source? It will be hidden in tephra."]);
+		expect(rig!.confirms).toEqual(['Make "docs" its own source? It will be hidden in tephra.']);
 		const promote = rig!.daemon.requests.filter((r) => r.method === "source.promote");
 		expect(promote).toEqual([{ jsonrpc: "2.0", id: expect.anything(), method: "source.promote", params: { name: "docs", root: `${TEPHRA}/docs` } }].map((r) => expect.objectContaining({ method: r.method, params: r.params })));
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[docs]", "[tephra]", "[whoop]"]);
@@ -104,13 +105,17 @@ describe("Make its own source", () => {
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
 	});
 
-	it("a refusal shows Tephra's sentence and changes nothing", async () => {
+	it("a refusal is shown inside the dialog in Tephra's sentence; the typed name stays, nothing changes, no notice; Cancel then closes it", async () => {
 		await promotingRig({ refuse: "the name \"docs\" is taken by the source \"docs\"" });
-		menuOf(rowByKey(rig!.h, FOLDER_KEY("Sources/tephra/docs"))).items.find((item) => item.title === "Make its own source")!.clickHandler!();
-		await vi.waitFor(() => expect(rig!.notices).toHaveLength(1));
-		expect(rig!.notices[0]).toBe("Atlas: couldn't make docs its own source: the name \"docs\" is taken by the source \"docs\".");
+		const pending = rig!.promoter!.makeOwnSource("Sources/tephra/docs");
+		await vi.waitFor(() => expect(document.querySelector(".modal .atlas-name-message:not(.atlas-hidden)")?.textContent).toBe("the name \"docs\" is taken by the source \"docs\""));
+		expect(document.querySelector<HTMLInputElement>(".modal input.atlas-name-input")!.value).toBe("docs");
+		expect(rig!.notices).toEqual([]);
 		expect(getPromotedRoots()).toEqual([]);
 		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[tephra]", "[whoop]"]);
+		[...document.querySelectorAll<HTMLElement>(".modal button")].find((b) => b.textContent === "Cancel")!.click();
+		await pending;
+		expect(document.querySelector(".modal")).toBeNull();
 	});
 
 	it("Tephra offline: the item is shown greyed out, a click sends nothing", async () => {
@@ -270,29 +275,31 @@ describe("double confirm and double drop send one call", () => {
 		expect(rig!.confirms).toHaveLength(1);
 	});
 
-	it("pressing Confirm twice in the real dialog (the one main.ts uses) sends one source.promote", async () => {
-		let rigRef!: SourcesRig;
+	it("pressing Make source twice (and Enter) in the real Source name dialog sends one source.promote and closes it", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => (release = resolve));
 		rig = await makeSourcesRig({
-			promote: {
-				vaultPath: VAULT,
-				answer: async () => {
-					const pending = askConfirm(rigRef.app, "Make docs its own source? It will be hidden in tephra.", "Make source");
-					const button = [...document.querySelectorAll<HTMLElement>(".modal button")].find((b) => b.textContent === "Make source")!;
-					button.click();
-					button.click(); // the second press, before the dialog is gone
-					return pending;
-				},
-			},
+			promote: { vaultPath: VAULT, dialog: "manual" },
 			methods: {
 				"source.promote": (params) => {
 					const { name, root } = params as { name: string; root: string };
-					rigRef.daemon.sources = [...rigRef.daemon.sources, { name, path: root, status: "online" }];
+					rig!.daemon.sources = [...rig!.daemon.sources, { name, path: root, status: "online" }];
 					return { result: { status: "applied", deferred: 0 } };
 				},
 			},
 		});
-		rigRef = rig;
-		await rig.promoter!.makeOwnSource("Sources/tephra/docs");
+		const pending = rig.promoter!.makeOwnSource("Sources/tephra/docs");
+		await vi.waitFor(() => expect(document.querySelector(".modal")).not.toBeNull());
+		rig.daemon.gate = gate; // the first request is held: it is still out while the second press happens
+		const input = document.querySelector<HTMLInputElement>(".modal input.atlas-name-input")!;
+		const button = [...document.querySelectorAll<HTMLElement>(".modal button")].find((b) => b.textContent === "Make source")!;
+		button.click();
+		button.click(); // the second press, while the first request is out
+		input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		release();
+		await pending;
+		rig.daemon.gate = null;
 		expect(rig.daemon.requests.filter((r) => r.method === "source.promote")).toHaveLength(1);
 		expect(document.querySelector(".modal")).toBeNull();
 	});
@@ -432,7 +439,7 @@ describe("a nested folder: tephrad inside crates inside tephra (GP9, GP8)", () =
 		const sourcesBefore = sourcesDir().children.map((c) => c.name).sort();
 
 		await promote("Sources/tephra/crates/tephrad");
-		expect(rig!.confirms).toEqual(["Make tephrad its own source? It will be hidden in tephra."]);
+		expect(rig!.confirms).toEqual(['Make "tephrad" its own source? It will be hidden in tephra.']);
 		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote").map((r) => r.params)).toEqual([{ name: "tephrad", root: `${TEPHRA}/crates/tephrad` }]);
 		expect(getPromotedRoots()).toEqual([{ name: "tephrad", vaultPath: "Sources/tephra/crates/tephrad", absRoot: `${TEPHRA}/crates/tephrad` }]);
 
@@ -471,5 +478,156 @@ describe("a nested folder: tephrad inside crates inside tephra (GP9, GP8)", () =
 		expect(popOutIn("tephrad")).toEqual([]);
 		expect(resolve("@tephra:crates/tephrad/src/registry.rs")).toBe(REGISTRY);
 		expect(resolve("@tephrad:src/registry.rs")).toBeNull();
+	});
+});
+
+// PR-2 (F3, F6, E3): a folder of a whole-account GitHub source becomes a source of its own, through the real explorer, the
+// shared Source name dialog, the real `TephraClient` and `TephraConnection`. The stand-in daemon's `source.promote` makes the
+// whole-repo source Tephra describes (`target` `owner/repo`, no folder on disk) and drops the folder from the account's list.
+describe("Make its own source on a folder of a whole-account GitHub source (PR-2)", () => {
+	const accountRow = { ...fixture("source-list-row-github-active").row, name: "github", path: "github:@account", repo: "@account" };
+	const repoRow = (name: string) => ({ ...fixture("source-list-row-github-active").row, name, path: "github:danrfletcher/tephra", repo: "danrfletcher/tephra" });
+	const entryOf = (relPath: string, over: Record<string, unknown> = {}) => ({ ...fixture("unit-list-entry-remote").entry, id: `@github:${relPath}`, name: relPath.split("/").pop(), rel_path: relPath, kind: "folder", ...over });
+	const FOLDER = "Sources/github/danrfletcher/tephra";
+	// The account's top level as Tephra lists it. The list is NOT edited by the stand-in's promote: what hides a promoted
+	// folder in its parent's section is Atlas's own roots sync, so that is what the hide test exercises.
+	const ACCOUNT_LIST = () => [entryOf("danrfletcher"), entryOf("tephra"), entryOf("other")];
+
+	async function accountRig(options: { registered?: FakeSourceRowLike[]; entries?: string[]; refuse?: string; dialog?: "auto" | "manual" } = {}): Promise<SourcesRig> {
+		let r!: SourcesRig;
+		rig = await makeSourcesRig({
+			promote: { vaultPath: VAULT, dialog: options.dialog, sourcesEntries: options.entries },
+			sources: [{ name: "tephra", path: TEPHRA, status: "online" }, accountRow, ...(options.registered ?? [])] as never,
+			units: { tephra: [], github: ACCOUNT_LIST() } as never,
+			methods: {
+				"source.promote": (params) => {
+					if (options.refuse) return { error: { code: -32000, message: options.refuse } };
+					const { name, source, folder } = params as { name: string; source: string; folder: string };
+					r.daemon.sources = [...r.daemon.sources, { ...repoRow(name), parent: source, folder } as never];
+					r.daemon.units = { ...r.daemon.units, [name]: [entryOf("README.md", { id: `@${name}:README.md`, kind: "file", name: "README.md" })] } as never;
+					return { result: { status: "applied", deferred: 0, kind: "github", name, parent: source, folder, target: folder, files_changed: 0, skipped: 0, units_moved: 0 } };
+				},
+				"source.unpromote": (params) => {
+					const { name } = params as { name: string };
+					r.daemon.sources = r.daemon.sources.filter((source) => source.name !== name);
+					r.daemon.units = Object.fromEntries(Object.entries(r.daemon.units).filter(([key]) => key !== name)) as never;
+					return { result: { status: "applied", deferred: 0 } };
+				},
+			},
+		});
+		r = rig;
+		return r;
+	}
+	type FakeSourceRowLike = Record<string, unknown> & { name: string; path: string; status: string };
+
+	it("sends { name, source, folder }, records where it came from, and the section [tephra] appears with its own rows", async () => {
+		await accountRig();
+		await rig!.promoter!.makeOwnSource(FOLDER);
+		await vi.waitFor(() => expect(getPromotedRoots()).toHaveLength(1));
+		await rig!.settle();
+		expect(rig!.dialogs[0]).toMatchObject({ prompt: 'Make "tephra" its own source? It will be hidden in github.', initialValue: "github-tephra" });
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote").map((r) => r.params)).toEqual([{ name: "github-tephra", source: "github", folder: "danrfletcher/tephra" }]);
+		// no disk folder: the root is kept by its vault path alone
+		expect(getPromotedRoots()).toEqual([{ name: "github-tephra", vaultPath: FOLDER }]);
+		expect(rig!.settings.tephraRemoteParents).toEqual({ "github-tephra": { parent: "github", folder: "danrfletcher/tephra" } });
+		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[github]", "[github-tephra]", "[tephra]"]);
+		expect(sectionRows(sectionEl(rig!.h, "github-tephra"))).toEqual(["README.md"]);
+		expect(rig!.notices).toEqual([]);
+	});
+
+	it("E3: the pre-fill is the slug when nothing is taken, <source>-<slug> when a source or a Sources/ entry has it", async () => {
+		await accountRig({ registered: [] });
+		await rig!.promoter!.makeOwnSource("Sources/github/danrfletcher/other");
+		await vi.waitFor(() => expect(rig!.dialogs).toHaveLength(1));
+		expect(rig!.dialogs[0].initialValue).toBe("other");
+		await rig!.teardown();
+		await accountRig({ entries: ["Tephra"] });
+		await rig!.promoter!.makeOwnSource(FOLDER);
+		expect(rig!.dialogs[0].initialValue).toBe("github-tephra");
+	});
+
+	it("the typed name is validated live in the real dialog: a taken name disables Make source and says why; fixing it enables it", async () => {
+		await accountRig({ dialog: "manual" });
+		void rig!.promoter!.makeOwnSource(FOLDER);
+		await vi.waitFor(() => expect(document.querySelector(".modal")).not.toBeNull());
+		const input = document.querySelector<HTMLInputElement>(".modal input.atlas-name-input")!;
+		const button = () => [...document.querySelectorAll<HTMLButtonElement>(".modal button")].find((b) => b.textContent === "Make source")!;
+		const type = (value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+		};
+		type("TEPHRA");
+		expect(button().disabled).toBe(true);
+		expect(document.querySelector(".modal .atlas-name-message")!.textContent).toBe("A source named tephra already exists");
+		type("my repo");
+		expect(button().disabled).toBe(true);
+		expect(document.querySelector(".modal .atlas-name-message")!.textContent).toBe("A source name can't contain a space");
+		type("tephra-repo");
+		expect(button().disabled).toBe(false);
+		expect(document.querySelector(".modal .atlas-name-message")!.classList.contains("atlas-hidden")).toBe(true);
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote")).toEqual([]);
+		button().click();
+		await vi.waitFor(() => expect(getPromotedRoots().map((root) => root.name)).toEqual(["tephra-repo"]));
+		expect(document.querySelector(".modal")).toBeNull();
+		await rig!.settle();
+	});
+
+	it("the promoted source's folder is hidden in the parent's section (its own row stays); returning it shows it again", async () => {
+		await accountRig();
+		const TOP = "Sources/github/tephra"; // a top-level folder of the account, so that its row is drawn in the parent's section
+		expect(sectionRows(sectionEl(rig!.h, "github"))).toEqual(["danrfletcher", "other", "tephra"]);
+		await rig!.promoter!.makeOwnSource(TOP);
+		await vi.waitFor(() => expect(getPromotedRoots()).toHaveLength(1));
+		await rig!.settle();
+		expect(getPromotedRoots()).toEqual([{ name: "github-tephra", vaultPath: TOP }]);
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote").map((r) => r.params)).toEqual([{ name: "github-tephra", source: "github", folder: "tephra" }]);
+		expect(sectionRows(sectionEl(rig!.h, "github"))).toEqual(["danrfletcher", "other"]);
+		expect(rig!.h.panel().querySelector(`[data-select-key="${FOLDER_KEY(TOP)}"]`)).toBeNull();
+		expect(sectionTitles(rig!.h)).toContain("[github-tephra]");
+		await rig!.promoter!.returnToParent("github-tephra");
+		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([]));
+		await rig!.settle();
+		expect(sectionRows(sectionEl(rig!.h, "github"))).toEqual(["danrfletcher", "other", "tephra"]);
+	});
+
+	it("a refusal stays in the dialog with the typed name; nothing is recorded, no section appears; the retry works", async () => {
+		await accountRig({ refuse: "the repo has queued uploads", dialog: "manual" });
+		const pending = rig!.promoter!.makeOwnSource(FOLDER);
+		await vi.waitFor(() => expect(document.querySelector(".modal")).not.toBeNull());
+		[...document.querySelectorAll<HTMLButtonElement>(".modal button")].find((b) => b.textContent === "Make source")!.click();
+		await vi.waitFor(() => expect(document.querySelector(".modal .atlas-name-message:not(.atlas-hidden)")?.textContent).toBe("the repo has queued uploads"));
+		expect(document.querySelector<HTMLInputElement>(".modal input.atlas-name-input")!.value).toBe("github-tephra");
+		expect(rig!.settings.tephraRemoteParents ?? {}).toEqual({});
+		expect(getPromotedRoots()).toEqual([]);
+		expect(rig!.notices).toEqual([]);
+		[...document.querySelectorAll<HTMLButtonElement>(".modal button")].find((b) => b.textContent === "Cancel")!.click();
+		await pending;
+		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[github]", "[tephra]"]);
+	});
+
+	it("Return to parent on it: source.unpromote { name }, the section goes, the folder is back, the record is dropped", async () => {
+		await accountRig();
+		await rig!.promoter!.makeOwnSource(FOLDER);
+		await vi.waitFor(() => expect(getPromotedRoots()).toHaveLength(1));
+		await rig!.settle();
+		const menu = menuOf(sourceRowEl(rig!.h, "github-tephra")!);
+		expect(titles(menu)).toEqual(["Add file from github-tephra…", "Return to parent", "Cache downloaded files"]);
+		await rig!.promoter!.returnToParent("github-tephra");
+		await vi.waitFor(() => expect(getPromotedRoots()).toEqual([]));
+		await rig!.settle();
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.unpromote").map((r) => r.params)).toEqual([{ name: "github-tephra" }]);
+		expect(rig!.settings.tephraRemoteParents).toEqual({});
+		expect(sectionTitles(rig!.h)).toEqual(["Inbox", "[github]", "[tephra]"]);
+	});
+
+	it("Tephra offline: the dialog is not opened, nothing is sent", async () => {
+		await accountRig();
+		rig!.daemon.down = true;
+		await rig!.check();
+		rig!.daemon.requests.length = 0;
+		await rig!.promoter!.makeOwnSource(FOLDER);
+		expect(rig!.dialogs).toEqual([]);
+		expect(rig!.daemon.requests.filter((r) => r.method === "source.promote")).toEqual([]);
+		expect(rig!.notices).toEqual(["Atlas: Tephra isn't running."]);
 	});
 });

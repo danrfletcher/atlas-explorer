@@ -9,6 +9,8 @@ export interface RemoteServicesDeps {
 	getConnection: () => (RemoteCaller & { getSnapshot(): { state: string } }) | null;
 	/** Tephra's data dir (`$XDG_DATA_HOME/tephra`, else `~/.local/share/tephra`). */
 	dataDir: () => string;
+	/** Whether Tephra lists this source as a folder of a repo (no `clone/` slot): its cache is `remote/<name>/` itself. */
+	noCloneSlot: (source: string) => boolean;
 	vaultHasFile: (vaultPath: string) => boolean;
 	ensureLinks: () => Promise<void>;
 	openVaultFile: (vaultPath: string, newTab: boolean) => Promise<boolean>;
@@ -69,7 +71,7 @@ export class RemoteServices {
 	}
 
 	cacheRoot(source: string, kind: RemoteOpenTarget["kind"]): string {
-		return remoteCacheRoot(this.deps.dataDir(), source, kind);
+		return remoteCacheRoot(this.deps.dataDir(), source, kind, this.deps.noCloneSlot(source));
 	}
 
 	refresh(): void {

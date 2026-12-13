@@ -264,6 +264,10 @@ describe("PR-1.F2 R1 — a missing added row's ref is never carried into a drag 
 			selectionAnchorScope: null as string | null,
 			inboxRefByKey: new Map<string, UnitRef>(),
 			missingAddedInboxKeys: new Set<string>(),
+			// PR-4: the real helper over an empty set of undownloaded remote rows, so none of these refs is one.
+			undownloadedRemoteInboxKeys: new Set<string>(),
+			plugin: { app: { vault: { getAbstractFileByPath: () => null } } },
+			isUndownloadedRemoteRef: proto.isUndownloadedRemoteRef,
 		};
 	}
 

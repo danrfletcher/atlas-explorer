@@ -9,6 +9,11 @@ import { VAULT_SOURCE_NAME } from "./sources-links";
  * Only a folder can be made a source: a file, a free block, a block, an API/Folder/Table/CSV data-source row and a
  * View (bucket) row never get it. A source's own top folder (a source row) can't be promoted again, nor can
  * the vault itself: neither is a folder row. A folder row is offered in an Inbox section and in Module Contents.
+ *
+ * PR-3 (F4): a folder of a GitHub or Drive source is offered like any other, downloaded or not, at any depth and in
+ * any remote source (a whole-account one, a single-repo or single-folder one added with `tephractl`, or a promoted
+ * one): `canMakeOwnSource` reads only the path and the roots, never the disk. Module Contents of a remote folder
+ * (`RemoteContentsModal`) is the `module-contents` surface.
  */
 export type PromoteRowKind = "folder" | "file" | "block" | "free-block" | "data-source" | "bucket-row" | "section-header";
 export type PromoteSurface = "inbox" | "module-contents" | "view";
@@ -72,4 +77,16 @@ export interface PromoteMenuState {
 /** The menu item's state: only an offered item is shown, and it is disabled while Tephra isn't answering. */
 export function promoteMenuState(offered: boolean, tephraOnline: boolean): PromoteMenuState {
 	return { offered, disabled: offered && !tephraOnline };
+}
+
+/**
+ * PR-2 (F6): a folder inside a GitHub or Drive source (a remote one, or a promoted remote one) is promoted by name,
+ * not by a disk path: Tephra's `source.promote { name, source, folder }` takes the source that holds it and the
+ * folder's path inside that source (`owner/repo`, `My Drive/Notes/2026`). Null for a folder anywhere else, and for a
+ * remote source's own top folder (already a source). Whole path segments only.
+ */
+export function promoteRemoteFolder(path: string, roots: readonly SourceRootInfo[]): { source: string; folder: string } | null {
+	const owner = owningRoot(path, roots);
+	if (owner === null || owner.remote === undefined || !path.startsWith(`${owner.vaultPath}/`)) return null;
+	return { source: owner.name, folder: path.slice(owner.vaultPath.length + 1) };
 }

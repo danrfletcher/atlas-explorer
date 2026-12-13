@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteOpener, type RemoteOpenDeps, type RemoteOpenTarget } from "../../src/remote-open";
-import { remoteCacheRoot, vaultPathOfCachedFile } from "../../src/remote-paths";
+import { remoteCacheRoot, vaultPathOfCachedFile, withRemoteLinkRoots } from "../../src/remote-paths";
 import { answerOf, fixture, networkDown, recordingCaller } from "../remote-fixtures";
+import { RemoteServices } from "../../src/remote-services";
+import { ExplorerRemote } from "../../src/explorer-remote";
+import { parseRemoteSourceRow, remoteUnitId, type RemoteEntry } from "../../src/remote-model";
+import type { PromotedRootLike } from "../../src/source-links";
+import type { TephraSource } from "../../src/tephra-client";
 
 const DATA = "/data/tephra";
 const readme: RemoteOpenTarget = { source: "github-atlas", kind: "github", relPath: "README.md", name: "README.md" };
@@ -206,11 +211,165 @@ describe("cache paths", () => {
 		expect(remoteCacheRoot(DATA, "github-atlas", "github")).toBe("/data/tephra/remote/github-atlas/clone");
 		expect(remoteCacheRoot(DATA, "gdrive", "drive")).toBe("/data/tephra/remote/gdrive");
 	});
+	it("a GitHub source that is a folder of a repo (no git_bytes in source.list) has no clone/ slot", () => {
+		const { git_bytes: _omitted, ...folderRow } = fixture("source-list-row-github-active").row;
+		expect(parseRemoteSourceRow(folderRow)!.noCloneSlot).toBe(true);
+		expect(parseRemoteSourceRow(fixture("source-list-row-github-active").row)!.noCloneSlot).toBe(false); // git_bytes: 0 is a whole repo
+		expect(parseRemoteSourceRow(fixture("source-list-row-drive-active").row)!.noCloneSlot).toBe(false);
+		const { git_bytes: _drive, ...driveRow } = fixture("source-list-row-drive-active").row;
+		expect(parseRemoteSourceRow(driveRow)!.noCloneSlot).toBe(false); // a Drive source never has a clone slot to lack
+		expect(remoteCacheRoot(DATA, "atlas-docs", "github", true)).toBe("/data/tephra/remote/atlas-docs");
+		expect(remoteCacheRoot(DATA, "atlas", "github", false)).toBe("/data/tephra/remote/atlas/clone");
+	});
+	it("the Sources link of a folder-of-a-repo source targets remote/<name>/, and of a whole repo remote/<name>/clone/", () => {
+		const { git_bytes: _omitted, ...folderRow } = fixture("source-list-row-github-active").row;
+		const sources: TephraSource[] = [
+			{ name: "atlas-docs", path: "github:danrfletcher/atlas/docs", status: "online", remote: parseRemoteSourceRow(folderRow)! },
+			{ name: "atlas", path: "github:danrfletcher/atlas", status: "online", remote: parseRemoteSourceRow(fixture("source-list-row-github-active").row)! },
+		];
+		const existing = new Set(["/data/tephra/remote/atlas-docs", "/data/tephra/remote/atlas/clone"]);
+		expect(withRemoteLinkRoots(sources, DATA, (p) => existing.has(p)).map((s) => [s.name, s.path])).toEqual([
+			["atlas-docs", "/data/tephra/remote/atlas-docs"],
+			["atlas", "/data/tephra/remote/atlas/clone"],
+		]);
+	});
 	it("maps only paths inside the cache root, and refuses ..", () => {
 		const root = remoteCacheRoot(DATA, "github-atlas", "github");
 		expect(vaultPathOfCachedFile("github-atlas", root, `${root}/docs/Guide.md`)).toBe("Sources/github-atlas/docs/Guide.md");
 		expect(vaultPathOfCachedFile("github-atlas", root, `${root}/../x.md`)).toBeNull();
 		expect(vaultPathOfCachedFile("github-atlas", root, "/data/tephra/remote/other/x.md")).toBeNull();
 		expect(vaultPathOfCachedFile("github-atlas", root, root)).toBeNull();
+	});
+});
+
+// PR-2 (F3): a promoted GitHub repo or Drive folder is shown at its folder inside its parent, but it is a source of its
+// own: its name, its kind and Tephra's cache of it, never the parent's.
+describe("promoted remote rows resolve to their own source", () => {
+	const remoteSource = (name: string, kind: "github" | "drive", path: string): TephraSource => ({
+		name,
+		path,
+		status: "online",
+		remote: parseRemoteSourceRow(fixture(kind === "github" ? "source-list-row-github-active" : "source-list-row-drive-active").row)!,
+	});
+	// A promoted folder of a repo: Tephra's row for it has no `git_bytes` (no clone slot).
+	const folderOfRepoSource = (name: string, path: string): TephraSource => {
+		const { git_bytes: _omitted, ...row } = fixture("source-list-row-github-active").row;
+		return { name, path, status: "online", remote: parseRemoteSourceRow(row)! };
+	};
+	const SOURCES: TephraSource[] = [
+		remoteSource("github", "github", "github:@account"),
+		remoteSource("drive", "drive", "drive:@drive"),
+		remoteSource("atlas", "github", "github:danrfletcher/atlas"),
+		folderOfRepoSource("atlas-docs", "github:danrfletcher/atlas/docs"), // Tephra lists it with no git_bytes: no clone slot
+		remoteSource("trips-2026", "drive", "drive:1AbC"),
+		{ name: "tephra", path: "/dev/Tephra", status: "online" },
+	];
+	const ROOTS: PromotedRootLike[] = [
+		{ name: "atlas", vaultPath: "Sources/github/danrfletcher/atlas" },
+		{ name: "atlas-docs", vaultPath: "Sources/github/danrfletcher/atlas/docs" },
+		{ name: "trips-2026", vaultPath: "Sources/drive/My Drive/Trips/2026" },
+		{ name: "tephrad", vaultPath: "Sources/tephra/crates/tephrad", absRoot: "/dev/Tephra/crates/tephrad" }, // a local promotion
+	];
+	function explorer(opts: { online?: boolean; sources?: TephraSource[]; links?: Record<string, string> } = {}) {
+		const online = opts.online ?? true;
+		const sources = opts.sources ?? SOURCES;
+		return new ExplorerRemote({
+			tephraConnection: { getSnapshot: () => ({ state: online ? "online" : "offline", sources: online ? sources : [] }), getLastSources: () => sources },
+			settings: { tephraLinks: opts.links ?? {} },
+			promotedRoots: () => ROOTS,
+		});
+	}
+
+	it.each([
+		["Sources/github/danrfletcher/atlas/README.md", { source: "atlas", kind: "github", relPath: "README.md" }],
+		["Sources/github/danrfletcher/atlas", { source: "atlas", kind: "github", relPath: "" }],
+		["Sources/github/danrfletcher/atlas/docs/api/x.md", { source: "atlas-docs", kind: "github", relPath: "api/x.md" }], // the longest root
+		["Sources/github/danrfletcher/atlas/docs2/x.md", { source: "atlas", kind: "github", relPath: "docs2/x.md" }],
+		["Sources/github/danrfletcher/atlas2/x.md", { source: "github", kind: "github", relPath: "danrfletcher/atlas2/x.md" }], // not inside `atlas`
+		["Sources/github/danrfletcher/other/x.md", { source: "github", kind: "github", relPath: "danrfletcher/other/x.md" }],
+		["Sources/drive/My Drive/Trips/2026/Rome.md", { source: "trips-2026", kind: "drive", relPath: "Rome.md" }],
+		["Sources/drive/My Drive/Trips/2027/Rome.md", { source: "drive", kind: "drive", relPath: "My Drive/Trips/2027/Rome.md" }],
+		["Sources/atlas/README.md", { source: "atlas", kind: "github", relPath: "README.md" }], // its own `Sources/<name>` link
+	])("targetForPath(%s)", (path, expected) => {
+		expect(explorer().targetForPath(path)).toEqual(expected);
+	});
+
+	it("RemoteServices.cacheRoot, as main wires it, gives a folder-of-a-repo source remote/<name>/ and a whole repo remote/<name>/clone/", () => {
+		const services = new RemoteServices({
+			getConnection: () => null,
+			dataDir: () => DATA,
+			noCloneSlot: (name) => SOURCES.find((s) => s.name === name)?.remote?.noCloneSlot === true,
+			vaultHasFile: () => false,
+			ensureLinks: async () => {},
+			openVaultFile: async () => false,
+			openUrl: () => {},
+			notify: () => () => {},
+			confirm: async () => true,
+			sleep: async () => {},
+			refresh: () => {},
+		});
+		expect(services.cacheRoot("atlas-docs", "github")).toBe("/data/tephra/remote/atlas-docs");
+		expect(services.cacheRoot("atlas", "github")).toBe("/data/tephra/remote/atlas/clone");
+		expect(services.cacheRoot("trips-2026", "drive")).toBe("/data/tephra/remote/trips-2026");
+	});
+
+	it("a local promoted folder, a vault path and a path outside Sources are not remote", () => {
+		const remote = explorer();
+		expect(remote.targetForPath("Sources/tephra/crates/tephrad/src/x.rs")).toBeNull();
+		expect(remote.targetForPath("Notes/a.md")).toBeNull();
+	});
+
+	it("a promoted root whose source Tephra does not list as remote (removed) resolves to nothing", () => {
+		const remote = explorer({ sources: SOURCES.filter((s) => s.name !== "atlas") });
+		expect(remote.targetForPath("Sources/github/danrfletcher/atlas/README.md")).toEqual({ source: "github", kind: "github", relPath: "danrfletcher/atlas/README.md" });
+	});
+
+	it("metaForPath gives the promoted source's own entry (its state and `Keep downloaded` target), not the parent's", () => {
+		const remote = explorer();
+		const entry = (source: string, relPath: string, state: RemoteEntry["state"]): RemoteEntry =>
+			({ id: remoteUnitId(source, relPath, false), source, relPath, name: relPath, isFolder: false, state, pinned: false }) as unknown as RemoteEntry;
+		remote.record("github", [entry("github", "danrfletcher/atlas/README.md", "cached")]);
+		remote.record("atlas", [entry("atlas", "README.md", "pinned")]);
+		const meta = remote.metaForPath("Sources/github/danrfletcher/atlas/README.md");
+		expect(meta?.source).toBe("atlas");
+		expect(meta?.relPath).toBe("README.md");
+		expect(meta?.entry?.id).toBe("@atlas:README.md");
+		expect(meta?.entry?.state).toBe("pinned");
+	});
+
+	it("isCachePath holds for a promoted remote root with Tephra up and down, and for a local promoted folder only by its link", () => {
+		for (const online of [true, false]) {
+			const remote = explorer({ online, sources: online ? SOURCES : [], links: { github: "/data/tephra/remote/github/clone" } });
+			expect(remote.isCachePath("Sources/github/danrfletcher/atlas/docs/x.md"), `online=${online}`).toBe(true);
+		}
+		const down = new ExplorerRemote({ tephraConnection: null, settings: { tephraLinks: {} }, promotedRoots: () => ROOTS, remote: { dataDir: () => "/data/tephra" } as never });
+		expect(down.isCachePath("Sources/drive/My Drive/Trips/2026/Rome.md")).toBe(true); // no `absRoot`: only a remote source's
+		expect(down.isCachePath("Sources/tephra/crates/tephrad/src/x.rs")).toBe(false);
+	});
+
+	it("RemoteOpener fetches `@<promoted>:<rel>` and opens the file from the promoted source's cache, not the parent's", async () => {
+		const remote = explorer();
+		const t = remote.targetForPath("Sources/github/danrfletcher/atlas/docs/Guide.md")!;
+		expect(t).toEqual({ source: "atlas-docs", kind: "github", relPath: "Guide.md" });
+		const target: RemoteOpenTarget = { ...t, name: "Guide.md" };
+		const fetched = (abs: string) => ({ ok: true as const, result: { path: abs, size: 1, state: "cached", unit: "@atlas-docs:Guide.md" } });
+
+		const noCloneSlot = (name: string) => SOURCES.find((s) => s.name === name)?.remote?.noCloneSlot === true;
+		const own = setup({ "unit.fetch": fetched("/data/tephra/remote/atlas-docs/Guide.md") }, { cacheRoot: (x) => remoteCacheRoot(DATA, x.source, x.kind, noCloneSlot(x.source)) });
+		own.vault.add("Sources/atlas-docs/Guide.md");
+		await own.opener.open(target, false);
+		expect(own.caller.calls).toEqual([{ method: "unit.fetch", params: { unit: "@atlas-docs:Guide.md" } }]);
+		expect(own.opened).toEqual([{ path: "Sources/atlas-docs/Guide.md", newTab: false }]);
+
+		// What the parent's cache holds for the same file is not this source's: it is never opened.
+		const parent = setup({ "unit.fetch": fetched("/data/tephra/remote/github/clone/danrfletcher/atlas/docs/Guide.md") }, { cacheRoot: (x) => remoteCacheRoot(DATA, x.source, x.kind, noCloneSlot(x.source)) });
+		await parent.opener.open(target, false);
+		expect(parent.opened).toEqual([]);
+		expect(parent.notices.at(-1)!.text).toMatch(/outside atlas-docs's cache folder/);
+	});
+
+	it("a promoted Drive folder's cache root has no clone/ and its own name", () => {
+		const t = explorer().targetForPath("Sources/drive/My Drive/Trips/2026/Rome.md")!;
+		expect(remoteCacheRoot(DATA, t.source, t.kind)).toBe("/data/tephra/remote/trips-2026");
 	});
 });

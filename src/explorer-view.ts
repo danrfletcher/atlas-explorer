@@ -33,7 +33,7 @@ import { InboxSection, groupInboxSections, parseUnitList, sourceUnitsFromEntries
 import { isInSourcesFolder, skipsSourcesFolder } from "./sources-path";
 import { getPromotedRoots, vaultRootOfSource } from "./source-links";
 import { canReturnToParent, type PromoteMenuState } from "./promote-offer";
-import type { SourceRootInfo } from "./source-roots";
+import { isPromotedRootPath, type SourceRootInfo } from "./source-roots";
 import { addMakeOwnSourceItem, promoteOffer, sourceRootsOf, tephraOnlineOf } from "./promote-ui";
 import { excludeEntryMatcher } from "./source-excludes";
 import { openSourceBlock, openSourceFile } from "./source-open";
@@ -259,6 +259,13 @@ type DragPayload =
 	 * unit: dropping it on the Inbox marks it "added", dropping it on the view promotes and places it. It
 	 * never takes part in the module-icon drop (a real disk move) or the hover-to-open-contents dwell. */
 	| { kind: "module-item"; ref: UnitRef };
+
+/** PR-4: nothing to drop. No drag is active, or an Inbox drag whose every ref `buildInboxDragPayload`
+ * filtered out (an undownloaded remote row, a missing added row): a View or the Inbox must neither
+ * highlight nor accept it. A free function so a drop zone's `this` needs no extra method. */
+function dragCarriesNothing(payload: DragPayload | null): boolean {
+	return !payload || (payload.kind === "inbox" && payload.refs.length === 0);
+}
 
 /** PR-3: a row-level drop target (`"node"`) also carries an edge zone (`DropZone`, from
  * `drop-zones.ts`); `"bucket-root"`/`"inbox-area"` targets never do — both are empty-space drops
@@ -1391,6 +1398,10 @@ export class AtlasExplorerView extends ItemView {
 	 * a range selection), but its ref is never let into a drag payload — dropping a missing ref onto
 	 * a module icon would otherwise place a ref with no real file behind it into the bucket. */
 	private missingAddedInboxKeys = new Set<string>();
+	/** PR-4 (G14): Inbox rows of a remote source whose target is not in the vault yet (not downloaded). Such a row is
+	 * never draggable itself (`renderInboxRow`), and `buildInboxDragPayload` keeps its key out of a multi-select drag,
+	 * so a remote file or folder that is not on disk can never be placed in a View. Rebuilt on every Inbox render. */
+	private undownloadedRemoteInboxKeys = new Set<string>();
 	private dragPayload: DragPayload | null = null;
 	/** PR-2 (G2): set by `handleDrop` when a drop zone takes a `module-item` drag; read (and cleared) by
 	 * `endModuleItemDrag` when the drag ends. */
@@ -3860,7 +3871,9 @@ export class AtlasExplorerView extends ItemView {
 	 * this deliberately never calls `render()` from inside a `dragstart` handler. PR-1.F2 R1: a
 	 * missing added row's key never makes it into the payload, even when it's part of the current
 	 * multi-selection — only `missingAddedInboxKeys` is consulted, not draggability, since this ref
-	 * never started the drag itself. */
+	 * never started the drag itself. PR-4: the same goes for a remote row that is not downloaded
+	 * (`undownloadedRemoteInboxKeys`, re-checked against the vault now, in case it was fetched since the
+	 * render): it stays selected, but the other selected rows still place and it never reaches a View. */
 	private buildInboxDragPayload(ref: UnitRef): DragPayload {
 		const key = unitRefKey(ref);
 		if (!this.selectedInboxRefKeys.has(key) || this.selectedInboxRefKeys.size <= 1) {
@@ -3873,8 +3886,15 @@ export class AtlasExplorerView extends ItemView {
 		const refs = [...this.selectedInboxRefKeys]
 			.filter((k) => !this.missingAddedInboxKeys.has(k))
 			.map((k) => this.inboxRefByKey.get(k))
-			.filter((r): r is UnitRef => !!r);
-		return { kind: "inbox", refs: refs.length > 0 ? refs : [ref] };
+			.filter((r): r is UnitRef => !!r)
+			.filter((r) => !this.isUndownloadedRemoteRef(r));
+		// The fallback never re-admits the dragged ref itself when it is a remote row that is not downloaded.
+		return { kind: "inbox", refs: refs.length > 0 ? refs : this.isUndownloadedRemoteRef(ref) ? [] : [ref] };
+	}
+
+	/** PR-4: a remote Inbox row (as of the last render) whose target is still not in the vault. */
+	private isUndownloadedRemoteRef(ref: UnitRef): boolean {
+		return this.undownloadedRemoteInboxKeys.has(unitRefKey(ref)) && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null;
 	}
 
 	/** PR 9 (issue 6): does this subtree contain a unit whose resolved text matches the active
@@ -4563,6 +4583,7 @@ export class AtlasExplorerView extends ItemView {
 		this.inboxSelectOrder = [];
 		this.inboxRefByKey = new Map();
 		this.missingAddedInboxKeys = new Set();
+		this.undownloadedRemoteInboxKeys = new Set();
 		this.sourceSelectOrders.clear();
 		const roots = plans === null ? [] : sourceRootsOf(this.plugin); // where each source sits: which are promoted folders
 		groups.forEach(({ section, units }, i) => {
@@ -4599,6 +4620,7 @@ export class AtlasExplorerView extends ItemView {
 				const key = unitRefKey(r.ref);
 				this.inboxRefByKey.set(key, r.ref);
 				if (r.info.missing && this.plugin.unitIndex.isAdded(r.ref)) this.missingAddedInboxKeys.add(key);
+				if (r.info.remote && lookup(r.ref.path) === null) this.undownloadedRemoteInboxKeys.add(key);
 				rows.push({ kind: "unit", ref: r.ref, info: r.info, unit: r.unit, hidden: r.hidden, sectionKey, child: section !== null });
 			}
 		});
@@ -4803,7 +4825,8 @@ export class AtlasExplorerView extends ItemView {
 		row.dataset.refKey = key;
 		row.dataset.selectKey = key;
 		row.toggleClass("is-selected", this.selectedInboxRefKeys.has(key));
-		// PR-13: a remote row that isn't in the vault (not downloaded) has nothing to drag into a view.
+		// PR-13: a remote row that isn't in the vault (not downloaded) has nothing to drag into a view, file or folder
+		// alike (PR-4: a folder is promoted from its right-click menu, never by a drag).
 		const remote = info.remote ?? null;
 		const undragged = missingAdded || (remote !== null && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null);
 		row.setAttr("draggable", undragged ? "false" : "true");
@@ -5076,7 +5099,7 @@ export class AtlasExplorerView extends ItemView {
 		if (target.kind !== "node") {
 			// Bucket root / inbox area: unchanged pre-PR-3 behaviour, no edge zones.
 			el.addEventListener("dragover", (evt) => {
-				if (!this.dragPayload) return;
+				if (dragCarriesNothing(this.dragPayload)) return;
 				evt.preventDefault();
 				el.addClass("atlas-drop-target");
 			});
@@ -5092,7 +5115,7 @@ export class AtlasExplorerView extends ItemView {
 
 		let zone: DropZone = "nest";
 		el.addEventListener("dragover", (evt) => {
-			if (!this.dragPayload) return;
+			if (dragCarriesNothing(this.dragPayload)) return;
 			evt.preventDefault();
 			// E2: a target inside the dragged node's own subtree can never accept an edge drop (its
 			// own parent is itself inside that subtree, so `moveNode`'s cycle guard would refuse it
@@ -6145,8 +6168,8 @@ export class AtlasExplorerView extends ItemView {
 	 * (`openAddFileModal(name)`, the vault's `null`), disabled with a tooltip on a `(missing)` source and, for any
 	 * non-vault source, while Tephra is offline. Then, for a Tephra source only (never the vault, and nothing at all
 	 * once the Tephra toggle is off): Return to parent on a promoted source, which has no `Sources/<name>` link, so it
-	 * gets neither Rename nor Remove; otherwise Rename, Cache downloaded files (a GitHub or Drive source, checkmarked
-	 * from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
+	 * gets neither Rename nor Remove, only Cache downloaded files when it is a GitHub or Drive source (PR-2); otherwise
+	 * Rename, Cache downloaded files (a GitHub or Drive source, checkmarked from `source.list`'s `cache`) and Remove. Rename, Return to parent and Cache are disabled offline with
 	 * `TEPHRA_OFFLINE_TOOLTIP` and are never queued. */
 	private showInboxSourceMenu(evt: MouseEvent, section: InboxSection): void {
 		if (!this.tephraSectionsOn()) return; // a row drawn while the toggle was on; nothing is reachable from it now
@@ -6176,9 +6199,26 @@ export class AtlasExplorerView extends ItemView {
 					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 				});
 			}
+			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
+			// row and a local source (promoted or not) have nothing to cache. Checkmarked when `source.list` says
+			// `cache`. PR-2 (F6): a promoted GitHub or Drive source has it too: its cache flag is its own.
+			const addCacheItem = (): void => {
+				const remoteInfo = this.remote.remoteInfo(sourceName);
+				if (!remoteInfo) return;
+				menu.addItem((item) => {
+					item
+						.setTitle("Cache downloaded files")
+						.setIcon("hard-drive-download")
+						.setChecked(remoteInfo.cache)
+						.setDisabled(offline)
+						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
+					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
+				});
+			};
 			// A promoted source has no `Sources/<name>` link: Rename (which swaps that link) and Remove (which unlinks
-			// it) are not offered on it; it goes back to its parent instead.
+			// it) are not offered on it; it goes back to its parent instead (and keeps Cache, when it is remote).
 			if (roots.some((root) => root.name === sourceName && root.parent !== null)) {
+				addCacheItem();
 				menu.showAtMouseEvent(evt);
 				return;
 			}
@@ -6190,20 +6230,7 @@ export class AtlasExplorerView extends ItemView {
 					.onClick(() => void this.plugin.sourceRenamer.rename(sourceName));
 				if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
-			// PR-13 (G14): "Cache downloaded files" is offered on a GitHub or Drive source's row only; the vault's
-			// row and a local source have nothing to cache. Checkmarked when `source.list` says `cache`.
-			const remoteInfo = this.remote.remoteInfo(sourceName);
-			if (remoteInfo) {
-				menu.addItem((item) => {
-					item
-						.setTitle("Cache downloaded files")
-						.setIcon("hard-drive-download")
-						.setChecked(remoteInfo.cache)
-						.setDisabled(offline)
-						.onClick(() => void this.setRemoteCache(sourceName, !remoteInfo.cache, remoteInfo.kind));
-					if (offline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
-				});
-			}
+			addCacheItem();
 			menu.addItem((item) =>
 				item
 					.setTitle("Remove")
@@ -6233,8 +6260,8 @@ export class AtlasExplorerView extends ItemView {
 				if (tephraOffline) attachMenuItemTooltip(menu, item, TEPHRA_OFFLINE_TOOLTIP);
 			});
 		};
-		addRemote("Add GitHub repo…", "github", "github");
-		addRemote("Add Google Drive folder…", "cloud", "drive");
+		addRemote("Add GitHub…", "github", "github");
+		addRemote("Add Google Drive…", "cloud", "drive");
 		menu.showAtMouseEvent(evt);
 	}
 
@@ -6521,6 +6548,13 @@ export class AtlasExplorerView extends ItemView {
 	private openRemoteContents(target: { source: string; kind: RemoteKind; relPath: string }): void {
 		const services = this.remote.services();
 		if (services === null) return;
+		// A folder of this source as a vault path (`Sources/<name>/<rel>`, or where a promoted source sits): what the
+		// promote offer and `source.promote` are keyed by. Read live: the source list changes while the modal is open.
+		const vaultPathOf = (relPath: string): string | null => {
+			const root = sourceRootsOf(this.plugin).find((candidate) => candidate.name === target.source && candidate.remote !== undefined);
+			if (root === undefined) return null;
+			return relPath === "" ? root.vaultPath : `${root.vaultPath}/${relPath}`;
+		};
 		const modal: RemoteContentsModal = new RemoteContentsModal(this.plugin.app, {
 			source: target.source,
 			kind: target.kind,
@@ -6534,6 +6568,26 @@ export class AtlasExplorerView extends ItemView {
 			isDownloading: (id) => services.opener.isDownloading(id),
 			onCloseCallback: () => {
 				if (this.openRemoteModal === modal) this.openRemoteModal = null;
+			},
+			// PR-3 (F4): "Make its own source" on a folder row, and the modal following Tephra's snapshot.
+			makeOwnSourceState: (relPath) => {
+				const path = vaultPathOf(relPath);
+				return path === null ? null : promoteOffer(this.plugin, path, "module-contents");
+			},
+			makeOwnSource: (relPath) => {
+				const path = vaultPathOf(relPath);
+				if (path !== null) void this.plugin.sourcePromoter.makeOwnSource(path);
+			},
+			// The source's own root is never "promoted" from inside its own modal (a promoted source's root is a root).
+			isPromoted: (relPath) => {
+				const path = relPath === "" ? null : vaultPathOf(relPath);
+				return path !== null && isPromotedRootPath(path, sourceRootsOf(this.plugin)) !== null;
+			},
+			subscribe: (listener) => {
+				const connection = this.plugin.tephraConnection;
+				if (connection === undefined || connection === null) return () => {};
+				const stops = [connection.onChange(() => listener("change")), connection.onCheck(() => listener("check"))];
+				return () => stops.forEach((stop) => stop());
 			},
 		});
 		this.openRemoteModal?.close();
