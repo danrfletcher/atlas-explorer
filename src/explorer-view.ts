@@ -260,6 +260,13 @@ type DragPayload =
 	 * never takes part in the module-icon drop (a real disk move) or the hover-to-open-contents dwell. */
 	| { kind: "module-item"; ref: UnitRef };
 
+/** PR-4: nothing to drop. No drag is active, or an Inbox drag whose every ref `buildInboxDragPayload`
+ * filtered out (an undownloaded remote row, a missing added row): a View or the Inbox must neither
+ * highlight nor accept it. A free function so a drop zone's `this` needs no extra method. */
+function dragCarriesNothing(payload: DragPayload | null): boolean {
+	return !payload || (payload.kind === "inbox" && payload.refs.length === 0);
+}
+
 /** PR-3: a row-level drop target (`"node"`) also carries an edge zone (`DropZone`, from
  * `drop-zones.ts`); `"bucket-root"`/`"inbox-area"` targets never do — both are empty-space drops
  * that still always append, unchanged from before this PR. */
@@ -1391,6 +1398,10 @@ export class AtlasExplorerView extends ItemView {
 	 * a range selection), but its ref is never let into a drag payload — dropping a missing ref onto
 	 * a module icon would otherwise place a ref with no real file behind it into the bucket. */
 	private missingAddedInboxKeys = new Set<string>();
+	/** PR-4 (G14): Inbox rows of a remote source whose target is not in the vault yet (not downloaded). Such a row is
+	 * never draggable itself (`renderInboxRow`), and `buildInboxDragPayload` keeps its key out of a multi-select drag,
+	 * so a remote file or folder that is not on disk can never be placed in a View. Rebuilt on every Inbox render. */
+	private undownloadedRemoteInboxKeys = new Set<string>();
 	private dragPayload: DragPayload | null = null;
 	/** PR-2 (G2): set by `handleDrop` when a drop zone takes a `module-item` drag; read (and cleared) by
 	 * `endModuleItemDrag` when the drag ends. */
@@ -3860,7 +3871,9 @@ export class AtlasExplorerView extends ItemView {
 	 * this deliberately never calls `render()` from inside a `dragstart` handler. PR-1.F2 R1: a
 	 * missing added row's key never makes it into the payload, even when it's part of the current
 	 * multi-selection — only `missingAddedInboxKeys` is consulted, not draggability, since this ref
-	 * never started the drag itself. */
+	 * never started the drag itself. PR-4: the same goes for a remote row that is not downloaded
+	 * (`undownloadedRemoteInboxKeys`, re-checked against the vault now, in case it was fetched since the
+	 * render): it stays selected, but the other selected rows still place and it never reaches a View. */
 	private buildInboxDragPayload(ref: UnitRef): DragPayload {
 		const key = unitRefKey(ref);
 		if (!this.selectedInboxRefKeys.has(key) || this.selectedInboxRefKeys.size <= 1) {
@@ -3873,8 +3886,15 @@ export class AtlasExplorerView extends ItemView {
 		const refs = [...this.selectedInboxRefKeys]
 			.filter((k) => !this.missingAddedInboxKeys.has(k))
 			.map((k) => this.inboxRefByKey.get(k))
-			.filter((r): r is UnitRef => !!r);
-		return { kind: "inbox", refs: refs.length > 0 ? refs : [ref] };
+			.filter((r): r is UnitRef => !!r)
+			.filter((r) => !this.isUndownloadedRemoteRef(r));
+		// The fallback never re-admits the dragged ref itself when it is a remote row that is not downloaded.
+		return { kind: "inbox", refs: refs.length > 0 ? refs : this.isUndownloadedRemoteRef(ref) ? [] : [ref] };
+	}
+
+	/** PR-4: a remote Inbox row (as of the last render) whose target is still not in the vault. */
+	private isUndownloadedRemoteRef(ref: UnitRef): boolean {
+		return this.undownloadedRemoteInboxKeys.has(unitRefKey(ref)) && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null;
 	}
 
 	/** PR 9 (issue 6): does this subtree contain a unit whose resolved text matches the active
@@ -4563,6 +4583,7 @@ export class AtlasExplorerView extends ItemView {
 		this.inboxSelectOrder = [];
 		this.inboxRefByKey = new Map();
 		this.missingAddedInboxKeys = new Set();
+		this.undownloadedRemoteInboxKeys = new Set();
 		this.sourceSelectOrders.clear();
 		const roots = plans === null ? [] : sourceRootsOf(this.plugin); // where each source sits: which are promoted folders
 		groups.forEach(({ section, units }, i) => {
@@ -4599,6 +4620,7 @@ export class AtlasExplorerView extends ItemView {
 				const key = unitRefKey(r.ref);
 				this.inboxRefByKey.set(key, r.ref);
 				if (r.info.missing && this.plugin.unitIndex.isAdded(r.ref)) this.missingAddedInboxKeys.add(key);
+				if (r.info.remote && lookup(r.ref.path) === null) this.undownloadedRemoteInboxKeys.add(key);
 				rows.push({ kind: "unit", ref: r.ref, info: r.info, unit: r.unit, hidden: r.hidden, sectionKey, child: section !== null });
 			}
 		});
@@ -4803,7 +4825,8 @@ export class AtlasExplorerView extends ItemView {
 		row.dataset.refKey = key;
 		row.dataset.selectKey = key;
 		row.toggleClass("is-selected", this.selectedInboxRefKeys.has(key));
-		// PR-13: a remote row that isn't in the vault (not downloaded) has nothing to drag into a view.
+		// PR-13: a remote row that isn't in the vault (not downloaded) has nothing to drag into a view, file or folder
+		// alike (PR-4: a folder is promoted from its right-click menu, never by a drag).
 		const remote = info.remote ?? null;
 		const undragged = missingAdded || (remote !== null && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null);
 		row.setAttr("draggable", undragged ? "false" : "true");
@@ -5076,7 +5099,7 @@ export class AtlasExplorerView extends ItemView {
 		if (target.kind !== "node") {
 			// Bucket root / inbox area: unchanged pre-PR-3 behaviour, no edge zones.
 			el.addEventListener("dragover", (evt) => {
-				if (!this.dragPayload) return;
+				if (dragCarriesNothing(this.dragPayload)) return;
 				evt.preventDefault();
 				el.addClass("atlas-drop-target");
 			});
@@ -5092,7 +5115,7 @@ export class AtlasExplorerView extends ItemView {
 
 		let zone: DropZone = "nest";
 		el.addEventListener("dragover", (evt) => {
-			if (!this.dragPayload) return;
+			if (dragCarriesNothing(this.dragPayload)) return;
 			evt.preventDefault();
 			// E2: a target inside the dragged node's own subtree can never accept an edge drop (its
 			// own parent is itself inside that subtree, so `moveNode`'s cycle guard would refuse it
