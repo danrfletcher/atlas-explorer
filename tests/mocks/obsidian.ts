@@ -457,7 +457,12 @@ export class FuzzySuggestModal<T> extends SuggestModal<T> {
 		this.close();
 	}
 }
-export class ItemView {}
+export class ItemView {
+	getState(): Record<string, unknown> {
+		return {};
+	}
+	async setState(_state: unknown, _result: unknown): Promise<void> {}
+}
 export class MenuItem {
 	/** Obsidian's real `MenuItem.dom`: the item's element, so a test can hover it. */
 	dom: HTMLElement = document.createElement("div");

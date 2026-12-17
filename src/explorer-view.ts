@@ -1,4 +1,4 @@
-import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal, Notice, Platform, TAbstractFile, TFile, TFolder, WorkspaceLeaf, renderResults, setIcon, setTooltip } from "obsidian";
+import { App, FuzzyMatch, FuzzySuggestModal, ItemView, MarkdownView, Menu, Modal, Notice, Platform, TAbstractFile, TFile, TFolder, ViewStateResult, WorkspaceLeaf, renderResults, setIcon, setTooltip } from "obsidian";
 import type AtlasPlugin from "./main";
 import type { AtlasSettings } from "./settings";
 import { ApiItemState, ClickAction, FolderSourceConfig, HierarchyDepth, PLACEHOLDER_ROW_KIND, StatusGovernance, TruncatedStatusConfig, Unit, UnitRef, View, ViewNode, nodeHoldsLiveDataSource, parseUnitRefKey, unitRefKey, unitRefsEqual, unitToRef } from "./types";
@@ -10,6 +10,8 @@ import { depthChoicesFor } from "./hierarchy-depth";
 import { type FolderTreeEntry, OUTSIDE_ROOT_KEY, folderChildKey, folderRootKey, folderRowKey, listFolderTree } from "./folder-hierarchy-depth";
 import { type DiskDepthMenu, closeHierarchyPopup, openHierarchyPopup } from "./hierarchy-popup";
 import { matchesActiveFile } from "./active-highlight";
+import { sourcePrefix } from "./source-rename-remap";
+import { type Folds, WindowFoldState, forgetWindowFoldState, setWindowFoldState, sharedFolds, windowFoldStateOf, windowFolds } from "./fold-state";
 import {
 	ApiSourceIdPair,
 	MetaTarget,
@@ -1128,12 +1130,12 @@ function scopeSetDepth(vm: ViewsManager, view: View, scope: DiskScope, rowKey: s
 /** PR-7 (G7): whether a Disk folder row lists its children (its depth resolves to One level or All levels; Off keeps
  * it a leaf) and whether it is folded. Read live on every render, so a change on an ancestor shows with nothing written
  * to this row. A fold never hides a filter match. PR-12: the same for a Folder hierarchy's derived rows. */
-function diskFolderState(plugin: AtlasPlugin, filterActive: boolean, entry: TAbstractFile, view: View, scope: DiskScope): { depth: HierarchyDepth; listsChildren: boolean; folded: boolean } {
+function diskFolderState(plugin: AtlasPlugin, folds: Folds, filterActive: boolean, entry: TAbstractFile, view: View, scope: DiskScope): { depth: HierarchyDepth; listsChildren: boolean; folded: boolean } {
 	if (!(entry instanceof TFolder)) return { depth: "off", listsChildren: false, folded: false };
 	const vm = plugin.viewsManager;
 	const depth = scopeDepthOf(vm, view, scope, entry.path).depth;
 	const listsChildren = depth !== "off";
-	const folded = listsChildren && vm.getDiskRowState(view.id, scope.host.id, entry.path, scope.hierarchyId)?.collapsed === true && !filterActive;
+	const folded = listsChildren && folds.isRowCollapsed(view.id, scope.host.id, entry.path, scope.hierarchyId) && !filterActive;
 	return { depth, listsChildren, folded };
 }
 
@@ -1214,6 +1216,22 @@ function facetOf(row: ViewNode, holder?: HierarchyLike): ViewNode {
  * hierarchy is one that joined another on the row. */
 function headersKeyOf(row: ViewNode): string {
 	return facetOf(row).id;
+}
+
+/** The fold store a pane reads and writes (see `fold-state.ts`). In the main window: the shared one in `data.json`,
+ * as before. In a pop-out window: the pane's own, restored from its saved view state or, the first time it draws there,
+ * copied from the main window's. A stand-in explorer without a container (a unit test's) gets the shared one. */
+function foldsOf(owner: object): Folds {
+	const ex = owner as unknown as { plugin: AtlasPlugin; containerEl?: HTMLElement; onWindowFoldsChanged(): void };
+	const doc = ex.containerEl?.ownerDocument;
+	if (!doc || doc === document) return sharedFolds(ex.plugin);
+	let state = windowFoldStateOf(ex);
+	if (!state) {
+		const shared = ex.plugin.sharedFoldSnapshot();
+		state = WindowFoldState.snapshot(ex.plugin.viewsManager.getViews(), shared.inboxSources, shared.moduleFolders);
+		setWindowFoldState(ex, state);
+	}
+	return windowFolds(state, () => ex.onWindowFoldsChanged(), nodeHasApiRows);
 }
 
 export class AtlasExplorerView extends ItemView {
@@ -1514,6 +1532,34 @@ export class AtlasExplorerView extends ItemView {
 		return ATLAS_VIEW_TYPE;
 	}
 
+	/** A pop-out pane saves its own folds with its view state, so Obsidian keeps them in `workspace.json` and hands
+	 * them back when it reopens the pop-out. A main-window pane saves nothing extra: its folds are in `data.json`. */
+	getState(): Record<string, unknown> {
+		const state = super.getState();
+		const folds = this.isInPopout() ? windowFoldStateOf(this) : undefined;
+		return folds ? { ...state, windowFolds: folds.toData() } : state;
+	}
+
+	async setState(state: unknown, result: ViewStateResult): Promise<void> {
+		const restored = WindowFoldState.fromData((state as { windowFolds?: unknown } | null)?.windowFolds);
+		if (restored) {
+			setWindowFoldState(this, restored);
+			withRenderCause("other", () => this.queueRender());
+		}
+		await super.setState(state, result);
+	}
+
+	private isInPopout(): boolean {
+		const doc = this.containerEl?.ownerDocument;
+		return !!doc && doc !== document;
+	}
+
+	/** A fold changed in this pop-out pane's own state: repaint this pane only, and have Obsidian save the layout. */
+	onWindowFoldsChanged(): void {
+		this.app.workspace.requestSaveLayout();
+		withRenderCause("click", () => this.queueRender());
+	}
+
 	getDisplayText(): string {
 		return "Atlas";
 	}
@@ -1675,6 +1721,7 @@ export class AtlasExplorerView extends ItemView {
 	async onClose(): Promise<void> {
 		closeHierarchyPopup(); // the popup is on the document, not in this pane
 		disposeChevronHoldsIn(this.containerEl); // a hold still pending must not fire on a closed view
+		forgetWindowFoldState(this); // a closed pane's folds no longer follow renames
 		for (const unsub of this.unsubscribers) unsub();
 		this.refreshEveryTimers.stopAll();
 		this.inboxLayoutObserver?.disconnect();
@@ -1825,7 +1872,12 @@ export class AtlasExplorerView extends ItemView {
 	/** PR-11 (G4): a source was renamed. Its fold state is already moved (`remapSourcePaths` rewrites
 	 * `expandedInboxSources` before this is called), so the Inbox is only re-rendered: its row reads `<new>` in its
 	 * A-Z place. */
-	renameSourceSection(_oldName: string, _newName: string): void {
+	renameSourceSection(oldName: string, newName: string): void {
+		const own = windowFoldStateOf(this);
+		if (own) {
+			const renamed = own.renameInboxSource(oldName, newName);
+			if (own.renamePath(sourcePrefix(oldName), sourcePrefix(newName)) || renamed) this.app.workspace.requestSaveLayout();
+		}
 		this.refreshForTephra();
 	}
 
@@ -2440,7 +2492,7 @@ export class AtlasExplorerView extends ItemView {
 		for (const { entry, pseudo, hidden } of capped.shown) {
 			this.renderDiskRow(entry, pseudo, container, view, scope, depth, ancestors, hidden);
 			// PR-7 (G7): the rows under a folder that lists its children, drawn straight after it in the same container.
-			const state = diskFolderState(this.plugin, filterActive, entry, view, scope);
+			const state = diskFolderState(this.plugin, foldsOf(this), filterActive, entry, view, scope);
 			if (state.listsChildren && !state.folded) await this.renderDiskRows(node, container, view, depth + 1, ancestors, entry.path, scope);
 		}
 		if (capped.more > 0) renderDiskMoreRow(container, depth, capped.more, () => {
@@ -2466,8 +2518,7 @@ export class AtlasExplorerView extends ItemView {
 
 	private renderDiskRow(entry: TAbstractFile, pseudo: ViewNode, container: HTMLElement, view: View, scope: DiskScope, depth: number, ancestors: StatusGovernance[], hidden = false): void {
 		const isFolder = entry instanceof TFolder;
-		const vm = this.plugin.viewsManager;
-		const { depth: folderDepth, listsChildren, folded } = diskFolderState(this.plugin, !!this.filterText.trim(), entry, view, scope);
+		const { depth: folderDepth, listsChildren, folded } = diskFolderState(this.plugin, foldsOf(this), !!this.filterText.trim(), entry, view, scope);
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit atlas-row-disk-item" });
 		row.style.paddingLeft = `${depth * 16}px`;
 		row.dataset.diskPath = entry.path;
@@ -2514,7 +2565,7 @@ export class AtlasExplorerView extends ItemView {
 					evt.stopPropagation();
 					// PR-8: a refold and re-unfold starts again from the first 500, here and for every folder under it.
 					revealStoreOf(this).reset(revealScopeOf(view, scope), entry.path);
-					vm.setDiskRowCollapsed(view.id, scope.host.id, entry.path, !folded, scope.hierarchyId);
+					foldsOf(this).setRowCollapsed(view.id, scope.host.id, entry.path, !folded, scope.hierarchyId);
 				});
 			}
 		}
@@ -3264,7 +3315,7 @@ export class AtlasExplorerView extends ItemView {
 			this.sortMode = this.sortMode === "manual" ? "alphabetical" : "manual";
 			void this.render();
 		});
-		this.toolbarButton(toolbar, "chevrons-down-up", "Collapse all", () => this.plugin.viewsManager.collapseAll(view.id));
+		this.toolbarButton(toolbar, "chevrons-down-up", "Collapse all", () => foldsOf(this).collapseAll(view));
 		// PR 11: same fix as the bucket/inbox sections — toggling `filterRevealed` used to call
 		// `render()` immediately, which tears down and rebuilds the whole toolbar (including the
 		// filter row) already in its new state within the same tick, so the CSS transition never had
@@ -3926,8 +3977,9 @@ export class AtlasExplorerView extends ItemView {
 	private restoreFoldStateAfterFilterClear(): void {
 		if (!this.preFilterCollapsedState) return;
 		const view = this.plugin.viewsManager.getActiveView();
+		const folds = foldsOf(this);
 		for (const [nodeId, collapsed] of this.preFilterCollapsedState) {
-			this.plugin.viewsManager.setNodeCollapsed(view.id, nodeId, !!collapsed);
+			folds.setNodeCollapsed(view.id, nodeId, !!collapsed);
 		}
 		this.preFilterCollapsedState = null;
 	}
@@ -3951,10 +4003,11 @@ export class AtlasExplorerView extends ItemView {
 	 * exactly, rather than leaving every node the filter happened to open expanded. */
 	private async computeEffectiveCollapsed(node: ViewNode, view: View): Promise<boolean> {
 		const filterActive = !!this.filterText.trim();
-		let effectiveCollapsed = !!node.collapsed;
+		const collapsed = foldsOf(this).isNodeCollapsed(view.id, node);
+		let effectiveCollapsed = collapsed;
 		if (filterActive) {
 			if (!this.preFilterCollapsedState) this.preFilterCollapsedState = new Map();
-			if (!this.preFilterCollapsedState.has(node.id)) this.preFilterCollapsedState.set(node.id, node.collapsed);
+			if (!this.preFilterCollapsedState.has(node.id)) this.preFilterCollapsedState.set(node.id, collapsed);
 			if ((await this.subtreeHasMatch(childrenOf(node), view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
 		}
 		return effectiveCollapsed;
@@ -4010,7 +4063,7 @@ export class AtlasExplorerView extends ItemView {
 			if (pendingPersist !== undefined) window.clearTimeout(pendingPersist);
 			pendingPersist = window.setTimeout(() => {
 				pendingPersist = undefined;
-				this.plugin.viewsManager.setNodeCollapsed(view.id, node.id, localCollapsed);
+				foldsOf(this).setNodeCollapsed(view.id, node.id, localCollapsed);
 			}, COLLAPSE_TRANSITION_MS);
 		});
 	}
@@ -4323,7 +4376,7 @@ export class AtlasExplorerView extends ItemView {
 		const folderDepthNow = folderScope && folderKey !== undefined ? this.plugin.viewsManager.getFolderDepth(view.id, folderScope.host.id, folderScope.hierarchyId, folderKey) : undefined;
 		const listsFolderRows = folderDepthNow !== undefined && folderDepthNow.depth !== "off" && !hasFoldableChildren;
 		const folderFolded = Boolean(
-			listsFolderRows && folderScope && folderKey !== undefined && !this.filterText.trim() && this.plugin.viewsManager.getDiskRowState(view.id, folderScope.host.id, folderKey, folderScope.hierarchyId)?.collapsed === true
+			listsFolderRows && folderScope && folderKey !== undefined && !this.filterText.trim() && foldsOf(this).isRowCollapsed(view.id, folderScope.host.id, folderKey, folderScope.hierarchyId)
 		);
 		if (folderDepthNow) row.dataset.folderDepth = folderDepthNow.depth;
 		if (!info.missing && !outsideManaged) {
@@ -4356,7 +4409,7 @@ export class AtlasExplorerView extends ItemView {
 			chevron.addEventListener("click", (evt) => {
 				evt.stopPropagation();
 				revealStoreOf(this).resetScope(revealScopeOf(view, folderDiskScope(folderScope, node)));
-				this.plugin.viewsManager.setDiskRowCollapsed(view.id, folderScope.host.id, folderKey, !folderFolded, folderScope.hierarchyId);
+				foldsOf(this).setRowCollapsed(view.id, folderScope.host.id, folderKey, !folderFolded, folderScope.hierarchyId);
 			});
 		}
 		// PR-3 (G1/Q7): only bothers computing the real fold state (an async filter-reveal check)
@@ -4422,7 +4475,7 @@ export class AtlasExplorerView extends ItemView {
 				return filterActive ? entries.filter((e) => this.matchesFilter(e.name)) : entries;
 			},
 			limitFor: (folderKey) => reveals.limitFor(revealKey(capScope, folderKey)),
-			isFolded: (folderKey) => !filterActive && vm.getDiskRowState(view.id, scope.host.id, folderKey, scope.hierarchyId)?.collapsed === true,
+			isFolded: (folderKey) => !filterActive && foldsOf(this).isRowCollapsed(view.id, scope.host.id, folderKey, scope.hierarchyId),
 		});
 		for (const item of items) {
 			if (item.kind === "more") {
@@ -4457,7 +4510,7 @@ export class AtlasExplorerView extends ItemView {
 			row.createSpan({ cls: "atlas-row-text", text: entry.name });
 			if (!entry.isFolder) continue;
 			const lists = item.depth !== "off";
-			const folded = lists && !filterActive && vm.getDiskRowState(view.id, scope.host.id, entry.key, scope.hierarchyId)?.collapsed === true;
+			const folded = lists && !filterActive && foldsOf(this).isRowCollapsed(view.id, scope.host.id, entry.key, scope.hierarchyId);
 			row.dataset.diskDepth = item.depth;
 			row.toggleClass("atlas-row-disk-folded", folded);
 			wireHierarchyChevron({
@@ -4473,7 +4526,7 @@ export class AtlasExplorerView extends ItemView {
 				chevron.addEventListener("click", (evt) => {
 					evt.stopPropagation();
 					reveals.reset(capScope, entry.key);
-					vm.setDiskRowCollapsed(view.id, scope.host.id, entry.key, !folded, scope.hierarchyId);
+					foldsOf(this).setRowCollapsed(view.id, scope.host.id, entry.key, !folded, scope.hierarchyId);
 				});
 			}
 		}
@@ -4554,7 +4607,7 @@ export class AtlasExplorerView extends ItemView {
 
 		// Tephra off: one group with no source row. On: one group per root source row, in the order `groupInboxSections` gave.
 		const groups = plans ?? [{ section: null, units: inboxUnits, dismissed: dismissedUnits }];
-		const groupExpanded = (section: InboxSection | null): boolean => section === null || this.plugin.isInboxSourceExpanded(section.foldKey);
+		const groupExpanded = (section: InboxSection | null): boolean => section === null || foldsOf(this).isInboxSourceExpanded(section.foldKey);
 		// Atlas-28 (G7, E5): fold overrides made under an earlier query don't carry over to this one.
 		this.syncFilterFoldSession();
 		const filtering = !!this.filterText.trim();
@@ -5054,11 +5107,11 @@ export class AtlasExplorerView extends ItemView {
 			// that shows starts unfolded); the persisted fold state is neither read nor written then.
 			this.syncFilterFoldSession();
 			const filtering = !!this.filterText.trim();
-			const wasExpanded = filtering ? (this.filterFoldOverrides.get(section.foldKey) ?? true) : this.plugin.isInboxSourceExpanded(section.foldKey);
+			const wasExpanded = filtering ? (this.filterFoldOverrides.get(section.foldKey) ?? true) : foldsOf(this).isInboxSourceExpanded(section.foldKey);
 			// G8: folding hides the source's units, so they leave the selection (and the shift-click anchor) with it.
 			if (wasExpanded) this.dropFoldedSourceSelection(section);
 			if (filtering) this.filterFoldOverrides.set(section.foldKey, !wasExpanded);
-			else this.plugin.setInboxSourceExpanded(section.foldKey, !wasExpanded);
+			else foldsOf(this).setInboxSourceExpanded(section.foldKey, !wasExpanded);
 			withRenderCause("click", () => void this.render());
 		};
 		row.addEventListener("click", toggle);
@@ -5838,7 +5891,7 @@ export class AtlasExplorerView extends ItemView {
 	 * can put it back; that snapshot would re-collapse this parent and hide the new row again with no
 	 * Notice, so the snapshot is updated too: the expansion is the user's own, not the filter's. */
 	private expandAddUnderParent(viewId: string, parentId: string): void {
-		this.plugin.viewsManager.setNodeCollapsed(viewId, parentId, false);
+		foldsOf(this).setNodeCollapsed(viewId, parentId, false);
 		if (!this.filterText.trim()) return;
 		if (!this.preFilterCollapsedState) this.preFilterCollapsedState = new Map();
 		this.preFilterCollapsedState.set(parentId, false);
@@ -6713,8 +6766,8 @@ export class AtlasExplorerView extends ItemView {
 			onOpenFile: (file) => void this.openRef({ kind: "file", path: file.path }),
 			onRevealInNative: (path) => this.revealInNativeExplorer(path),
 			onPromoteAndPlace: (path, isFolder) => this.promoteAndPlaceFlow(path, isFolder),
-			isFolderExpanded: (path) => this.plugin.isModuleFolderExpanded(path),
-			onToggleFolder: (path, expanded) => this.plugin.setModuleFolderExpanded(path, expanded),
+			isFolderExpanded: (path) => foldsOf(this).isModuleFolderExpanded(path),
+			onToggleFolder: (path, expanded) => foldsOf(this).setModuleFolderExpanded(path, expanded),
 			isItemHidden: (path) => this.plugin.isModuleItemHidden(path),
 			hiddenBy: (path) => this.plugin.moduleHiddenBy(path),
 			onToggleItemHidden: (path, hidden) => this.plugin.setModuleItemHidden(folderPath, path, hidden),
@@ -7135,7 +7188,7 @@ export class AtlasExplorerView extends ItemView {
 			// meta-nested children. PR-1 R5: a unit with source rows but no children is foldable too,
 			// same as PR-1 (G11c)'s renderFoldableChildren gate.
 			evt.preventDefault();
-			this.plugin.viewsManager.setNodeCollapsed(view.id, node.id, !node.collapsed);
+			foldsOf(this).setNodeCollapsed(view.id, node.id, !foldsOf(this).isNodeCollapsed(view.id, node));
 		} else if (evt.key === "Delete") {
 			evt.preventDefault();
 			// PR 20: if the focused row is part of an active multi-selection, Delete removes every
