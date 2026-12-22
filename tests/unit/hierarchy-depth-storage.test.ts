@@ -36,6 +36,7 @@ async function persisted(vm: ViewsManager): Promise<{ views: View[]; activeViewI
 		viewsManager: vm,
 		statusesManager: new StatusesManager([], [], () => {}),
 		expandedModuleFolders: new Set<string>(),
+		expandedInboxSources: new Set<string>(),
 		saveData: async (data: unknown) => void saved.push(clone(data)),
 	});
 	await (plugin as unknown as { persistNow(): Promise<void> }).persistNow();
@@ -283,6 +284,7 @@ describe("G7 — rapid repeated changes on one row settle on the last choice wit
 			viewsManager: vm,
 			statusesManager: new StatusesManager([], [], () => {}),
 			expandedModuleFolders: new Set<string>(),
+			expandedInboxSources: new Set<string>(),
 			saveData: async (data: unknown) => void saved.push(clone(data)),
 		});
 		const choices = ["one", "all", "off", "all", "one", "off", "all", "one"] as const;

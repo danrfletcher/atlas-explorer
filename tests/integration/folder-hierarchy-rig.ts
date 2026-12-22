@@ -61,6 +61,7 @@ export function makeFolderRig(opts: { source?: FolderSourceConfig; outsideRoot?:
 		unitIndex: index,
 		persistDebounced: persist,
 		expandedModuleFolders: new Set<string>(),
+		expandedInboxSources: new Set<string>(),
 		showHiddenModuleItems: {},
 		folderSourcePathStore: { get: () => opts.outsideRoot },
 	});

@@ -37,6 +37,7 @@ import { prunedRemoteParents } from "./remote-parents";
 import type { RemoteParentLinks } from "./source-roots";
 import { getPromotedRoots, setPromotedRoots, type PromotedRootLike } from "./source-links";
 import { captureRenameTabs, type RenameTabLeaf } from "./source-rename-tabs";
+import { renameWindowFoldPaths } from "./fold-state";
 import { remapSourceStores, sourcePrefix } from "./source-rename-remap";
 import { pruneExpandedInboxSources, sanitizeExpandedInboxSources } from "./inbox-sections";
 import { pickFolder } from "./pick-folder";
@@ -796,6 +797,8 @@ export default class AtlasPlugin extends Plugin {
 		this.viewsManager.onVaultRename(oldPath, file.path); // saves itself if anything changed
 		this.scheduleInsideFolderRefresh([oldPath, file.path]);
 		if (this.onModuleFolderRename(oldPath, file.path)) this.persistDebounced();
+		// Pop-out panes keep folds of their own (fold-state.ts), saved with the layout; their paths follow the rename too.
+		if (renameWindowFoldPaths(oldPath, file.path)) this.app.workspace.requestSaveLayout();
 		if (promotionsChanged) this.persistDebounced();
 		this.graduation.handleRename(file, oldPath); // last: only records the file and schedules the move for a later tick
 	}
@@ -1182,6 +1185,11 @@ export default class AtlasPlugin extends Plugin {
 		if (expanded) this.expandedModuleFolders.add(path);
 		else this.expandedModuleFolders.delete(path);
 		this.persistDebounced();
+	}
+
+	/** The shared fold state a new pop-out Atlas pane starts from (see `fold-state.ts`). Copies, never the live sets. */
+	sharedFoldSnapshot(): { inboxSources: string[]; moduleFolders: string[] } {
+		return { inboxSources: Array.from(this.expandedInboxSources), moduleFolders: Array.from(this.expandedModuleFolders) };
 	}
 
 	/** Atlas-28 (G4): whether the Inbox source row with this fold key (`notes` or a source name) is unfolded.

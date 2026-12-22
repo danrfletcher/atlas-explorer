@@ -59,6 +59,7 @@ export function rig(files: string[], folders: string[], opts: { hidden?: Record<
 		unitIndex: index,
 		persistDebounced,
 		expandedModuleFolders: new Set<string>(),
+		expandedInboxSources: new Set<string>(),
 		showHiddenModuleItems: opts.showHidden ?? {},
 	});
 	const modalsOpened: string[] = [];
