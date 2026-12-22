@@ -11,8 +11,9 @@ import { DEFAULT_SETTINGS } from "../../src/settings";
 import { UnitIndex } from "../../src/unit-index";
 import { ViewsManager } from "../../src/views";
 import { childrenOf, DISK_HIERARCHY_ID } from "../../src/hierarchies";
-import type { ApiItemState, FolderSourceConfig, Hierarchy, View, ViewNode } from "../../src/types";
-import { App } from "../mocks/obsidian";
+import type { ApiItemState, FolderSourceConfig, Hierarchy, HierarchyDepth, View, ViewNode } from "../../src/types";
+import { listOutsideChildrenUnder } from "../../src/folder-source-outside";
+import { App, Notice } from "../mocks/obsidian";
 import { makeStatusesManager } from "../unit/explorer-view-sort-truncate-helpers";
 import { seedRoot } from "../helpers";
 
@@ -21,6 +22,11 @@ vi.mock("obsidian", async (original) => ({
 	...(await original<Record<string, unknown>>()),
 	setIcon: (el: HTMLElement, icon: string) => el.setAttribute("data-icon", icon),
 }));
+// A passthrough, so the reads of Outside-Vault folders can be counted.
+vi.mock("../../src/folder-source-outside", async (original) => {
+	const real = await original<typeof import("../../src/folder-source-outside")>();
+	return { ...real, listOutsideChildrenUnder: vi.fn(real.listOutsideChildrenUnder) };
+});
 
 type Internals = {
 	filterText: string;
@@ -523,5 +529,325 @@ describe("edge cases", () => {
 		const c = await w.render("zebra");
 		expect(shown(c)).toEqual(["Holder", "Empty", "Zebra note"]);
 		for (const name of shown(c)) expect(row(c, name).className).toBe(row(plain, name).className);
+	});
+});
+
+/** The Folder-source tree of the live-listing cases: `clients/acme/presentation.pdf` and `clients/beta/invoice.pdf`. */
+const WORK = ["clients/acme/presentation.pdf", "clients/beta/invoice.pdf"];
+
+function tmpRoot(files: string[]): string {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "atlas-filter-"));
+	tmpDirs.push(root);
+	for (const f of files) {
+		fs.mkdirSync(path.join(root, path.dirname(f)), { recursive: true });
+		fs.writeFileSync(path.join(root, f), "");
+	}
+	return root;
+}
+
+type Location = "inside" | "outside";
+
+interface LiveOptions {
+	files?: string[];
+	showFiles?: boolean;
+	/** The source sits on an Atlas Folder `Hub` instead of on a note. */
+	onFolder?: boolean;
+	/** The depth set on `clients`; `null` leaves it unset. */
+	clients?: HierarchyDepth | null;
+	/** Atlas Folders above `Hub`, outermost first. */
+	above?: string[];
+	excluded?: string[];
+}
+
+const parentsOf = (files: string[]): string[] => [
+	...new Set(files.flatMap((f) => f.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")))),
+];
+
+/** `Areas` > `Hub`, which has a Folder source on `Work`, inside the vault or in a real temp folder. `paint` runs the
+ * view's own `render()`, so each call starts with the per-render caches a real render starts with. */
+function live(location: Location, opts: LiveOptions = {}) {
+	const files = opts.files ?? WORK;
+	const inside = location === "inside";
+	const vaultFiles = inside ? files.map((f) => `Work/${f}`) : [];
+	const w = world(["Hub.md", ...vaultFiles], inside ? ["Work", ...parentsOf(vaultFiles).filter((p) => p !== "Work")] : []);
+	const root = inside ? "" : tmpRoot(files);
+	w.outsideRoot.path = root;
+	// The test DOM has no ResizeObserver, which the real render() uses for the pane's height.
+	vi.stubGlobal("ResizeObserver", class { observe(): void {} disconnect(): void {} });
+	// The mock app has no active file to highlight.
+	w.plugin.settings.highlightOpenNote = false;
+	if (opts.excluded) (w.plugin.unitIndex as unknown as { settings: { excludedFolders: string[] } }).settings.excludedFolders = opts.excluded;
+	let parent: ViewNode | undefined;
+	const above = (opts.above ?? ["Areas"]).map((label) => (parent = w.folder(label, parent)));
+	const hub = opts.onFolder ? w.folder("Hub", parent) : w.note("Hub.md", parent);
+	const source = addSource(w, hub, location, root, opts.showFiles ?? true);
+	const hubNode = (): ViewNode => w.get(hub);
+	const key = (rel: string): string => (inside ? `Work/${rel}` : `outside:/${rel}`);
+	const depth = (rel: string, d: HierarchyDepth | undefined) => w.vm.setFolderDepth(w.view().id, hub.id, source, key(rel), d);
+	if (opts.clients !== null) depth("clients", opts.clients ?? "all");
+	const clients = (): ViewNode => childrenOf(hubNode()).find((n) => n.ref?.path.endsWith("clients"))!;
+	const fold = (rel: string) => w.vm.setDiskRowCollapsed(w.view().id, hub.id, key(rel), true, source);
+	w.fold(...above, hub);
+	return { w, hub, above, root, source, key, depth, clients, fold, paint: paintOf(w) };
+}
+
+function addSource(w: World, host: ViewNode, location: Location, root: string, showFiles: boolean): string {
+	const folderSource: FolderSourceConfig = { type: "folder", location, path: location === "inside" ? "Work" : "", showFiles, showFolders: true, refreshOnViewLoad: false, mode: "merge" };
+	const made = w.vm.createSourcedHierarchy(w.view().id, host.id, { id: `h-${host.id}`, name: "Src", type: "folder", folderSource, children: [] } as unknown as Hierarchy);
+	if (!made.ok) throw new Error(made.message);
+	w.vm.refreshFolderSource(w.view().id, host.id, location === "outside" ? root : undefined);
+	return made.id;
+}
+
+/** The view's real `render()` on a pane of its own, returning the tree section (not the Inbox). */
+function paintOf(w: World): (query?: string) => Promise<HTMLElement> {
+	const explorer = w.explorer as unknown as Internals & { containerEl: HTMLElement; render: () => Promise<void> };
+	const pane = document.createElement("div");
+	pane.append(document.createElement("div"), document.createElement("div"));
+	explorer.containerEl = pane;
+	return async (query = "") => {
+		const wasActive = !!explorer.filterText.trim();
+		explorer.filterText = query;
+		if (wasActive && !query.trim()) explorer.restoreFoldStateAfterFilterClear();
+		await explorer.render();
+		return pane.querySelector<HTMLElement>(".atlas-bucket .atlas-meta-children-inner")!;
+	};
+}
+
+/** The rows on screen with their indent level. */
+const tree = (c: HTMLElement): string[] =>
+	rows(c)
+		.filter((r) => !r.closest(".atlas-meta-children .atlas-meta-children.is-collapsed, .atlas-meta-children.is-collapsed"))
+		.map((r) => `${parseInt(r.style.paddingLeft || "0", 10) / 16} ${textOf(r)}`);
+const outsidePaths = (c: HTMLElement): string[] => rows(c).flatMap((r) => (r.dataset.outsidePath ? [r.dataset.outsidePath] : []));
+
+const GP6 = ["0 Areas", "1 Hub", "2 clients", "3 acme", "4 presentation.pdf"];
+
+describe.each<Location>(["inside", "outside"])("a Folder source's sub-folder, %s the vault", (location) => {
+	const inside = location === "inside";
+
+	it.each([
+		["a note", false],
+		["an Atlas Folder", true],
+	])("GP6: the whole path to the match is on screen, unfolded, with the source on %s", async (_label, onFolder) => {
+		const s = live(location, { onFolder });
+		const c = await s.paint("presentation");
+		expect(tree(c)).toEqual(GP6);
+		expect(drawn(c)).not.toContain("beta");
+		expect(drawn(c)).not.toContain("invoice.pdf");
+		if (!inside) expect(outsidePaths(c)).toEqual(["outside:/clients/acme", "outside:/clients/acme/presentation.pdf"]);
+	});
+
+	it.each(["clients", "clients/acme"])("GP6 and F6: with %s folded by the user the path opens, and clearing puts it back", async (rel) => {
+		const s = live(location);
+		s.fold(rel);
+		const before = (await s.paint()).innerHTML;
+		const saved = JSON.stringify(s.w.view());
+		expect(tree(await s.paint("presentation"))).toEqual(GP6);
+		expect((await s.paint()).innerHTML).toBe(before);
+		expect(JSON.stringify(s.w.view())).toBe(saved);
+	});
+
+	it.each([
+		["Hide completed", { hideCompleted: true }, "done"],
+		["Hide cancelled", { hideCancelled: true }, "cancelled"],
+	])("%s: clients and Hub are hidden without a filter and drawn while the query matches beneath", async (_label, hide, status) => {
+		const s = live(location);
+		const governance = { statusEnabled: true, statusSetId: "S", ...hide };
+		s.w.vm.updateStatusGovernance(s.w.view().id, s.hub.id, governance);
+		s.w.vm.setExplicitStatus(s.w.view().id, s.clients().id, status);
+		s.w.fold();
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.above[0]!.id, false);
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.hub.id, false);
+		expect(tree(await s.paint())).toEqual(["0 Areas", "1 Hub"]);
+		s.w.vm.updateStatusGovernance(s.w.view().id, s.above[0]!.id, governance);
+		s.w.vm.setExplicitStatus(s.w.view().id, s.hub.id, status);
+		expect(drawn(await s.paint())).toEqual(["Areas"]);
+		expect(tree(await s.paint("presentation"))).toEqual(GP6);
+		expect(drawn(await s.paint())).toEqual(["Areas"]);
+	});
+
+	it("Truncate: clients is its own row, not part of the placeholder, while it holds a match", async () => {
+		const s = live(location, { files: [...WORK, "admin/a.txt", "sales/s.txt"] });
+		s.w.vm.updateStatusGovernance(s.w.view().id, s.hub.id, { statusEnabled: true, statusSetId: "S", truncatedStatuses: { done: { enabled: true, label: "Finished" } } });
+		for (const n of childrenOf(s.w.get(s.hub))) s.w.vm.setExplicitStatus(s.w.view().id, n.id, "done");
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.above[0]!.id, false);
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.hub.id, false);
+		expect(tree(await s.paint())).toEqual(["0 Areas", "1 Hub", "2 3 Finished"]);
+		const c = await s.paint("presentation");
+		expect(tree(c).filter((t) => t !== "2 2 Finished")).toEqual(GP6);
+		expect(drawn(c)).toContain("2 Finished");
+	});
+
+	it.each<[string, Partial<Record<string, HierarchyDepth>>, string, string | null]>([
+		["clients Off (unset under a One level root)", {}, "presentation", null],
+		["clients Off (unset) for its direct child", {}, "acme", null],
+		["clients One level, a deeper match", { clients: "one" }, "presentation", null],
+		["clients One level, a direct child", { clients: "one" }, "acme", "3 acme"],
+		["clients All levels, any depth", { clients: "all" }, "deepfile", "5 deepfile.pdf"],
+		["All levels with acme Off", { clients: "all", "clients/acme": "off" }, "presentation", null],
+		["All levels with acme Off, acme's own name", { clients: "all", "clients/acme": "off" }, "acme", "3 acme"],
+		["All levels with acme One level, a direct file", { clients: "all", "clients/acme": "one" }, "presentation", "4 presentation.pdf"],
+		["All levels with acme One level, deeper", { clients: "all", "clients/acme": "one" }, "deepfile", null],
+		["clients unset under an All levels root", { "": "all" }, "deepfile", "5 deepfile.pdf"],
+	])("E5: %s", async (_label, depths, query, last) => {
+		const s = live(location, { files: [...WORK, "clients/acme/old/deepfile.pdf"], clients: null });
+		for (const [rel, d] of Object.entries(depths)) {
+			const key = rel === "" ? (inside ? "Work" : "outside:") : s.key(rel);
+			expect(s.w.vm.setFolderDepth(s.w.view().id, s.hub.id, s.source, key, d)).toBe(true);
+		}
+		const c = await s.paint(query);
+		if (last === null) {
+			expect(tree(c)).toEqual(["0 Areas"]);
+			expect(row(c, "Areas").querySelector(".atlas-chevron")!.getAttribute("data-icon")).toBe("chevron-right");
+		} else expect(tree(c).at(-1)).toBe(last);
+	});
+
+	it("E5: a sub-folder showing an empty Meta hierarchy of its own draws no listing, so nothing beneath counts", async () => {
+		const s = live(location);
+		const made = s.w.vm.createHierarchy(s.w.view().id, s.clients().id, "Own", "meta");
+		if (!made.ok) throw new Error(made.message);
+		s.w.vm.switchHierarchy(s.w.view().id, s.clients().id, made.id);
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas"]);
+	});
+
+	it("F5: a sub-folder matching by its own name only lists none of its non-matching rows", async () => {
+		const s = live(location);
+		expect(tree(await s.paint("clients"))).toEqual(["0 Areas", "1 Hub", "2 clients"]);
+	});
+
+	it("F6: a chevron click on a listed sub-folder while filtering stays saved after clearing", async () => {
+		const s = live(location);
+		const c = await s.paint("presentation");
+		row(c, "acme").querySelector<HTMLElement>(".atlas-chevron")!.click();
+		const after = await s.paint();
+		expect(tree(after)).toEqual(["0 Areas"]);
+		expect(s.w.vm.getDiskRowState(s.w.view().id, s.hub.id, s.key("clients/acme"), s.source)?.collapsed).toBe(true);
+	});
+
+	it("F4: rows kept as parents have the classes they have without a filter", async () => {
+		const s = live(location);
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.above[0]!.id, false);
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.hub.id, false);
+		const plain = await s.paint();
+		const c = await s.paint("presentation");
+		for (const name of ["Areas", "Hub", "clients", "acme"]) {
+			expect(row(c, name).className, name).toBe(row(plain, name).className);
+			expect(row(c, name).getAttribute("style"), name).toBe(row(plain, name).getAttribute("style"));
+		}
+	});
+
+	it("a match after 500 non-matching siblings keeps its parents and is listed", async () => {
+		const many = Array.from({ length: 501 }, (_, i) => `clients/acme/a${String(i).padStart(3, "0")}.txt`);
+		const s = live(location, { files: [...many, "clients/acme/zz-presentation.pdf"] });
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas", "1 Hub", "2 clients", "3 acme", "4 zz-presentation.pdf"]);
+	});
+
+	it("a dot-folder or excluded folder holding the only match does not count", async () => {
+		if (!inside) return;
+		const s = live(location, { files: ["clients/.cache/presentation.pdf", "clients/skip/presentation.pdf"], excluded: ["Work/clients/skip"] });
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas"]);
+	});
+
+	it("a hidden item does not count", async () => {
+		if (!inside) return;
+		const s = live(location);
+		s.w.plugin.setModuleItemHidden("Work", "Work/clients/acme", true);
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas"]);
+	});
+
+	it("with Show files off, files count only inside the vault, whose listing draws them", async () => {
+		const s = live(location, { showFiles: false });
+		expect(tree(await s.paint("presentation"))).toEqual(inside ? GP6 : ["0 Areas"]);
+	});
+});
+
+describe("Outside-Vault listings while filtering", () => {
+	const reads = vi.mocked(listOutsideChildrenUnder);
+
+	it.each([
+		["the root is removed", (s: ReturnType<typeof live>) => fs.rmSync(s.root, { recursive: true, force: true })],
+		["no path is stored on this device", (s: ReturnType<typeof live>) => void (s.w.outsideRoot.path = "")],
+	])("E7: when %s nothing from the source counts, persisted rows included, with no error", async (_label, lose) => {
+		const s = live("outside");
+		const error = vi.spyOn(console, "error");
+		Notice.reset();
+		expect(tree(await s.paint("clients"))).toContain("2 clients");
+		lose(s);
+		for (const query of ["clients", "presentation"]) expect(tree(await s.paint(query))).toEqual(["0 Areas"]);
+		expect(childrenOf(s.w.get(s.hub)).length).toBeGreaterThan(0);
+		expect(error).not.toHaveBeenCalled();
+		expect(Notice.instances).toEqual([]);
+	});
+
+	it.skipIf(process.getuid?.() === 0)("E7: an unreadable folder counts only by its own name, and a readable sibling is still found", async () => {
+		const s = live("outside", { files: [...WORK, "open/presentation.txt"] });
+		s.depth("open", "all");
+		const error = vi.spyOn(console, "error");
+		Notice.reset();
+		const locked = path.join(s.root, "clients");
+		fs.chmodSync(locked, 0o000);
+		try {
+			expect(tree(await s.paint("presentation"))).toEqual(["0 Areas", "1 Hub", "2 open", "3 presentation.txt"]);
+			expect(tree(await s.paint("clients"))).toEqual(["0 Areas", "1 Hub", "2 clients"]);
+		} finally {
+			fs.chmodSync(locked, 0o755);
+		}
+		expect(error).not.toHaveBeenCalled();
+		expect(Notice.instances).toEqual([]);
+	});
+
+	it("a symlink back to the root neither loops nor throws", async () => {
+		const s = live("outside");
+		fs.symlinkSync(s.root, path.join(s.root, "clients", "loop"));
+		expect(tree(await s.paint("presentation"))).toEqual(GP6);
+		expect(tree(await s.paint("qqq"))).toEqual(["0 Areas"]);
+	});
+
+	it("reads each folder at most twice in one filtered render, with Hub three Folders deep", async () => {
+		const s = live("outside", { above: ["Areas", "Mid", "Low"] });
+		reads.mockClear();
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas", "1 Mid", "2 Low", "3 Hub", "4 clients", "5 acme", "6 presentation.pdf"]);
+		const counts = new Map<string, number>();
+		for (const [root, rel] of reads.mock.calls) counts.set(`${root}|${rel}`, (counts.get(`${root}|${rel}`) ?? 0) + 1);
+		expect(counts.size).toBeGreaterThan(1);
+		for (const [folder, n] of counts) expect(n, folder).toBeLessThanOrEqual(2);
+	});
+
+	it("answers from the folder as it is at each render, and for the query of that render", async () => {
+		const s = live("outside");
+		const file = path.join(s.root, "clients", "acme", "presentation.pdf");
+		expect(tree(await s.paint("presentation"))).toEqual(GP6);
+		fs.rmSync(file);
+		expect(tree(await s.paint("presentation"))).toEqual(["0 Areas"]);
+		fs.writeFileSync(file, "");
+		expect(tree(await s.paint("presentation"))).toEqual(GP6);
+		expect(tree(await s.paint("invoice"))).toEqual(["0 Areas", "1 Hub", "2 clients", "3 beta", "4 invoice.pdf"]);
+	});
+
+	it.each<[string, boolean, HierarchyDepth]>([
+		["depth", true, "one"],
+		["Show files", false, "all"],
+	])("two hierarchies on one folder with different %s each get their own answer", async (_label, showFiles, depth) => {
+		const s = live("outside");
+		const other = s.w.folder("Other", s.above[0]);
+		const source = addSource(s.w, other, "outside", s.root, showFiles);
+		s.w.vm.setFolderDepth(s.w.view().id, other.id, source, "outside:/clients", depth);
+		// `Other` is a Folder, so its own row is drawn either way; nothing under it is.
+		expect(tree(await s.paint("presentation"))).toEqual([...GP6, "1 Other"]);
+	});
+
+	it.each(["", "   "])("E1: the query %j reads only what the unfolded listings draw and runs no match walk", async (query) => {
+		const s = live("outside");
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.above[0]!.id, false);
+		s.w.vm.setNodeCollapsed(s.w.view().id, s.hub.id, false);
+		reads.mockClear();
+		const before = (await s.paint()).innerHTML;
+		const drawReads = reads.mock.calls.map((call) => call[1]);
+		const walk = vi.spyOn(s.w.explorer as unknown as { outsideFolderHasMatch: () => boolean }, "outsideFolderHasMatch");
+		reads.mockClear();
+		expect((await s.paint(query)).innerHTML).toBe(before);
+		expect(reads.mock.calls.map((call) => call[1])).toEqual(drawReads);
+		expect(walk).not.toHaveBeenCalled();
 	});
 });

@@ -1165,6 +1165,28 @@ function diskFolderHasFilterMatch(plugin: AtlasPlugin, matches: (name: string) =
 	return diskListingHasMatch(plugin, matches, view, scope, folderPath, rules, showHidden);
 }
 
+/** PR-12 (G8): the live listing a sub-folder row of a user-made Folder hierarchy carries, shared by the row drawn and
+ * the filter's match walk so the two agree. `undefined` for any other row. `lists` is false when the row resolves to
+ * Off, or shows rows or a hierarchy of its own (then that is what its chevron folds). Asks for the Folder scope only
+ * of a Folder-source-managed folder row. */
+function folderRowListing(vm: ViewsManager, view: View, node: ViewNode) {
+	const ref = node.ref;
+	if (ref?.kind !== "folder" || !node.folderSourceManaged) return undefined;
+	const found = vm.getFolderScopeOf(view.id, node);
+	if (!found) return undefined;
+	const key = folderRowKey(found.source, ref.path);
+	const depth = vm.getFolderDepth(view.id, found.host.id, found.hierarchyId, key).depth;
+	const lists = depth !== "off" && childrenOf(node).length === 0 && !nodeHasApiRows(node) && !showsHierarchy(node);
+	return { found, key, depth, lists };
+}
+
+/** The direct children an Outside-Vault Folder hierarchy reads for the folder keyed `folderKey` (`outside:/...`). */
+function listOutsideFolder(rootPath: string, folderKey: string, source: FolderSourceConfig): UnitRef[] {
+	const prefix = `${OUTSIDE_ROOT_KEY}/`;
+	const rel = folderKey.startsWith(prefix) ? folderKey.slice(prefix.length) : "";
+	return listOutsideChildrenUnder(rootPath, rel, { showFiles: source.showFiles, showFolders: source.showFolders });
+}
+
 /** PR-7 (G7/G18): the depth choices for one row of a scope's hierarchy (a module's own folder, or a folder row under
  * it; for a Folder hierarchy its root key, or a sub-folder row). Plugin data only: a choice writes the row's one
  * `depth` entry and the save repaints. A function, not a method, so the popup opener that uses it needs nothing from
@@ -1294,6 +1316,8 @@ export class AtlasExplorerView extends ItemView {
 	 * its own doc comment) deliberately keeps calling `resolveOutsidePath` directly and does not read
 	 * this cache. */
 	private outsideResolvedCache = new Map<string, boolean>();
+	/** Per render: the Outside-Vault folders the filter's match walk has read, so it reads each at most once. */
+	private outsideMatchListings = new Map<string, UnitRef[]>();
 	/** PR-5 (G7/G8): whether dismissed inbox rows render inline, tagged "hidden". Mirrors
 	 * `inboxCollapsed` — a single instance field rather than per-view, matching this view's existing
 	 * convention that transient section-header UI state is shared across view switches within the
@@ -2855,6 +2879,7 @@ export class AtlasExplorerView extends ItemView {
 		const scrollTop = this.pendingScrollTop ?? live.querySelector<HTMLElement>(".atlas-explorer-scroll")?.scrollTop ?? 0;
 
 		this.outsideResolvedCache.clear();
+		this.outsideMatchListings.clear();
 
 		const view = this.plugin.viewsManager.getActiveView();
 		const allUnits = this.plugin.unitIndex.getUnits();
@@ -3909,17 +3934,41 @@ export class AtlasExplorerView extends ItemView {
 	}
 
 	/** The one definition of "a match beneath" a row: anything the Explorer would draw under it matches the active
-	 * filter, at any depth. That is its API/Table/CSV rows, its shown hierarchy's placed rows and Folders, and, for a
-	 * module showing Disk, its Disk rows. It keeps a row whose own name does not match, unfolds it, and lets it past
-	 * Hide completed/cancelled and Truncate. Rows listed live under a Folder source's sub-folder are not counted. */
+	 * filter, at any depth. That is its API/Table/CSV rows, its shown hierarchy's placed rows and Folders, for a
+	 * module showing Disk its Disk rows, and for a Folder source's sub-folder the rows it lists live (inside or outside
+	 * the vault). It keeps a row whose own name does not match, unfolds it, and lets it past Hide completed/cancelled
+	 * and Truncate. */
 	private async matchesBeneath(node: ViewNode, view: View): Promise<boolean> {
 		if (this.apiItemsMatchFilter(node)) return true;
 		if (childrenOf(node).length > 0 && (await this.subtreeHasMatch(childrenOf(node), view))) return true;
+		const listing = folderRowListing(this.plugin.viewsManager, view, node);
+		if (listing?.lists) {
+			const scope = folderDiskScope(listing.found, node);
+			if (this.isOutsideManagedUnit(view, node)) return this.outsideFolderHasMatch(view, scope, listing.found.source, listing.key);
+			const folderPath = node.ref!.path;
+			const { listRules, showHidden } = diskListingFor(this.plugin, view, scope, folderPath);
+			return diskListingHasMatch(this.plugin, (name) => this.matchesFilter(name), view, scope, folderPath, listRules, showHidden);
+		}
 		const modulePath = node.ref?.path;
 		if (!modulePath || !isDiskShown(node) || !this.plugin.viewsManager.showsDisk(view.id, node)) return false;
 		const scope = diskScopeOf(node);
 		const { listRules, showHidden } = diskListingFor(this.plugin, view, scope, modulePath);
 		return diskListingHasMatch(this.plugin, (name) => this.matchesFilter(name), view, scope, modulePath, listRules, showHidden);
+	}
+
+	/** Whether the rows an Outside-Vault Folder hierarchy lists under `folderKey` hold a name match, looking only as
+	 * deep as each sub-folder's own depth lists. A missing or unreadable folder lists nothing. The listing does not
+	 * follow symlinks, so the walk ends. */
+	private outsideFolderHasMatch(view: View, scope: DiskScope, source: FolderSourceConfig, folderKey: string): boolean {
+		const rootPath = this.plugin.folderSourcePathStore.get(scope.host.id);
+		if (!rootPath || scopeDepthOf(this.plugin.viewsManager, view, scope, folderKey).depth === "off") return false;
+		const cacheKey = JSON.stringify([rootPath, folderKey, source.showFiles, source.showFolders]);
+		let refs = this.outsideMatchListings.get(cacheKey);
+		if (!refs) {
+			refs = listOutsideFolder(rootPath, folderKey, source);
+			this.outsideMatchListings.set(cacheKey, refs);
+		}
+		return refs.some((ref) => this.matchesFilter(ref.path) || (ref.kind === "folder" && this.outsideFolderHasMatch(view, scope, source, folderChildKey(folderKey, ref.path))));
 	}
 
 	/** PR 9 (issue 6): does any row drawn from this list, or anything beneath one, match the active filter?
@@ -4336,14 +4385,15 @@ export class AtlasExplorerView extends ItemView {
 		// chevron. At One level (the default) the sub-folder is Off: a leaf with the hover chevron and "View module
 		// contents". One level or All levels on it draws the fold chevron and lists its own children below it, unless
 		// the row shows a hierarchy of its own (then that hierarchy is what its chevron folds).
-		const folderScope = ref.kind === "folder" && node.folderSourceManaged && !info.missing ? this.plugin.viewsManager.getFolderScopeOf(view.id, node) : undefined;
-		const folderKey = folderScope ? folderRowKey(folderScope.source, ref.path) : undefined;
-		const folderDepthNow = folderScope && folderKey !== undefined ? this.plugin.viewsManager.getFolderDepth(view.id, folderScope.host.id, folderScope.hierarchyId, folderKey) : undefined;
-		const listsFolderRows = folderDepthNow !== undefined && folderDepthNow.depth !== "off" && !hasFoldableChildren;
+		const listing = info.missing ? undefined : folderRowListing(this.plugin.viewsManager, view, node);
+		const folderScope = listing?.found;
+		const folderKey = listing?.key;
+		const folderDepthNow = listing?.depth;
+		const listsFolderRows = listing?.lists ?? false;
 		const folderFolded = Boolean(
 			listsFolderRows && folderScope && folderKey !== undefined && !this.filterText.trim() && this.plugin.viewsManager.getDiskRowState(view.id, folderScope.host.id, folderKey, folderScope.hierarchyId)?.collapsed === true
 		);
-		if (folderDepthNow) row.dataset.folderDepth = folderDepthNow.depth;
+		if (folderDepthNow) row.dataset.folderDepth = folderDepthNow;
 		if (!info.missing && !outsideManaged) {
 			const modulePath = ref.kind === "folder" ? ref.path : null;
 			wireHierarchyChevron({
@@ -4423,7 +4473,6 @@ export class AtlasExplorerView extends ItemView {
 		const filterActive = !!this.filterText.trim();
 		const reveals = revealStoreOf(this);
 		const capScope = revealScopeOf(view, scope);
-		const prefix = `${OUTSIDE_ROOT_KEY}/`;
 		interface OutsideEntry extends FolderTreeEntry {
 			ref: UnitRef;
 		}
@@ -4433,11 +4482,11 @@ export class AtlasExplorerView extends ItemView {
 			map: depthMapOf(scope.host, scope.hierarchyId),
 			level: 0,
 			list: (folderKey) => {
-				const rel = folderKey.startsWith(prefix) ? folderKey.slice(prefix.length) : "";
-				const refs = listOutsideChildrenUnder(rootPath, rel, { showFiles: source.showFiles, showFolders: source.showFolders });
+				const refs = listOutsideFolder(rootPath, folderKey, source);
 				const entries = refs.map((ref): OutsideEntry => ({ key: folderChildKey(folderKey, ref.path), name: ref.path, isFolder: ref.kind === "folder", ref }));
 				entries.sort((a, b) => (a.isFolder === b.isFolder ? a.name.localeCompare(b.name) : a.isFolder ? -1 : 1));
-				return filterActive ? entries.filter((e) => this.matchesFilter(e.name)) : entries;
+				// While filtering, a folder that does not match itself stays while a row under it (as far as its depth lists) does.
+				return filterActive ? entries.filter((e) => this.matchesFilter(e.name) || (e.isFolder && this.outsideFolderHasMatch(view, scope, source, e.key))) : entries;
 			},
 			limitFor: (folderKey) => reveals.limitFor(revealKey(capScope, folderKey)),
 			isFolded: (folderKey) => !filterActive && vm.getDiskRowState(view.id, scope.host.id, folderKey, scope.hierarchyId)?.collapsed === true,
