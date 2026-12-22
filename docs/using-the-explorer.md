@@ -241,6 +241,7 @@ The inbox lists every unit not placed in the current view. With **Auto-promote l
 - **+** adds any file or sub-folder from the vault, found with a fuzzy-search box. That includes a linked item that **Auto-promote linked items** (or a hide in Module contents) keeps out of the inbox; items already in the inbox, placed in a view or dismissed are left out of the list. To get a dismissed linked item back, turn **Auto-promote linked items** on, choose **Show Dismissed** and **Unhide** it, then turn the switch off again: while the switch is off, **Show Dismissed** doesn't list items the switch keeps out. Added items carry an **added** tag; an added sub-folder is a module. Added items are kept until you remove them.
 - **Dismiss** hides an inbox row. Dismissing in a single view hides it in that view; dismissing while the inbox is on **Global** hides it everywhere. A dismissed row stays dismissed even if something later links to it. Right-click the inbox header and choose **Show Dismissed** (or **Hide Dismissed**) to reveal dismissed rows inline, and **Unhide** on one to bring it back. Dismissing never affects manual promotions.
 - Status dots can't be assigned to inbox rows. Place the unit in the view first.
+- The count in the inbox header follows the filter box. With the Tephra switch off, or on mobile, it counts the items listed (dismissed ones aren't counted); with Tephra sources on, it counts the source rows left, and reads `0` when there are none.
 
 ### Tephra sources in the Inbox
 
