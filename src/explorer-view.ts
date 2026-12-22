@@ -1137,12 +1137,32 @@ function diskFolderState(plugin: AtlasPlugin, filterActive: boolean, entry: TAbs
 	return { depth, listsChildren, folded };
 }
 
-/** PR-7 (G7): whether a folder's listed rows hold a name match for the active filter, looking only as deep as the
- * folder's own depth lists (an Off folder lists nothing, so nothing under it can match). */
-function diskFolderHasFilterMatch(plugin: AtlasPlugin, matches: (name: string) => boolean, view: View, scope: DiskScope, folderPath: string, rules: DiskListingRules, showHidden: boolean): boolean {
-	if (scopeDepthOf(plugin.viewsManager, view, scope, folderPath).depth === "off") return false;
+/** What a module's Disk (`scope.kind === "disk"`) or a Folder hierarchy lists under `modulePath`, shared by the rows
+ * drawn and the filter's match walk so the two agree. PR-6 (G21): Show hidden is per module and per view, off by
+ * default. With it off a hidden row (and everything under a hidden folder) is not listed at all. PR-12: Show hidden
+ * stays Disk-only, so a Folder hierarchy's rows never list the hidden ones. */
+function diskListingFor(plugin: AtlasPlugin, view: View, scope: DiskScope, modulePath: string): { listRules: DiskListingRules; showHidden: boolean } {
+	return {
+		showHidden: scope.kind === "disk" && plugin.isShowHiddenInModule(view.id, modulePath),
+		listRules: {
+			isHidden: (path: string) => plugin.isModuleItemHidden(path),
+			isPromotedRoot: (path: string) => getPromotedRoots().some((root) => root.vaultPath === path),
+			isExcluded: (path: string) => plugin.unitIndex.isExcludedPath(path),
+		},
+	};
+}
+
+/** Whether the rows listed from `folderPath` hold a name match for the active filter, looking only as deep as each
+ * sub-folder's own depth lists. */
+function diskListingHasMatch(plugin: AtlasPlugin, matches: (name: string) => boolean, view: View, scope: DiskScope, folderPath: string, rules: DiskListingRules, showHidden: boolean): boolean {
 	const children = listDiskRows(plugin.app.vault, folderPath, rules, { showHidden }).rows;
 	return children.some(({ entry }) => matches(entry.name) || (entry instanceof TFolder && diskFolderHasFilterMatch(plugin, matches, view, scope, entry.path, rules, showHidden)));
+}
+
+/** PR-7 (G7): `diskListingHasMatch` for a sub-folder row (an Off folder lists nothing, so nothing under it can match). */
+function diskFolderHasFilterMatch(plugin: AtlasPlugin, matches: (name: string) => boolean, view: View, scope: DiskScope, folderPath: string, rules: DiskListingRules, showHidden: boolean): boolean {
+	if (scopeDepthOf(plugin.viewsManager, view, scope, folderPath).depth === "off") return false;
+	return diskListingHasMatch(plugin, matches, view, scope, folderPath, rules, showHidden);
 }
 
 /** PR-7 (G7/G18): the depth choices for one row of a scope's hierarchy (a module's own folder, or a folder row under
@@ -2381,16 +2401,7 @@ export class AtlasExplorerView extends ItemView {
 		const isTopLevel = listPath === modulePath;
 		const sm = this.plugin.statusesManager;
 		const filterActive = !!this.filterText.trim();
-		// PR-6 (G21): Show hidden is per module and per view, off by default. With it off a hidden row (and everything
-		// under a hidden folder) is not listed at all, so it never takes a slot of the row cap; with it on it is
-		// listed dimmed and its menu offers Unhide. PR-12: Show hidden stays Disk-only, so a Folder hierarchy's rows
-		// never list the hidden ones.
-		const showHidden = scope.kind === "disk" && this.plugin.isShowHiddenInModule(view.id, modulePath);
-		const listRules = {
-			isHidden: (path: string) => this.plugin.isModuleItemHidden(path),
-			isPromotedRoot: (path: string) => getPromotedRoots().some((root) => root.vaultPath === path),
-			isExcluded: (path: string) => this.plugin.unitIndex.isExcludedPath(path),
-		};
+		const { listRules, showHidden } = diskListingFor(this.plugin, view, scope, modulePath);
 		const listed = listDiskRows(this.plugin.app.vault, listPath, listRules, { showHidden }).rows;
 		interface DiskResolved {
 			entry: TAbstractFile;
@@ -2556,10 +2567,9 @@ export class AtlasExplorerView extends ItemView {
 		});
 	}
 
-	/** R18: does this Folder's own API rows (not its real `children`) contain a filter match? Used
-	 * alongside `subtreeHasMatch` everywhere a collapsed Folder needs to be force-revealed, or bypass
-	 * truncation grouping, for a matching descendant — API rows are a Folder's rows too, just not
-	 * `ViewNode`s (G10), so they need the same "never hide a match behind a stale fold" treatment. */
+	/** R18: does this row's own API rows (not its real `children`) contain a filter match? Part of
+	 * `matchesBeneath`: API rows are a Folder's rows too, just not `ViewNode`s (G10), so they need the
+	 * same "never hide a match behind a stale fold" treatment. */
 	private apiItemsMatchFilter(node: ViewNode): boolean {
 		const shown = shownFieldsOf(node);
 		if (!shown.apiItemOrder) return false;
@@ -3446,8 +3456,8 @@ export class AtlasExplorerView extends ItemView {
 	 * a summary of itself has no purpose).
 	 *
 	 * Filter interaction (flagged in TASKS.md as "not yet grilled, resolve if obvious during build"):
-	 * a node that itself matches the active filter, or contains a descendant that does, always
-	 * renders individually — same "never let a filter match hide behind something else" principle
+	 * a node whose own shown name matches the active filter (a Folder's name included), or with a match
+	 * beneath it (`matchesBeneath`), always renders individually — same "never let a filter match hide behind something else" principle
 	 * `renderFoldableChildren` already applies to collapsed folders (PR 9 issue 6), extended to cover
 	 * hide/truncate the same way. */
 	private async renderNodeList(nodes: ViewNode[], container: HTMLElement, view: View, depth: number, ancestors: StatusGovernance[], apiOwner?: ViewNode): Promise<void> {
@@ -3467,15 +3477,7 @@ export class AtlasExplorerView extends ItemView {
 			const { node, ancestors: rowAncestors } = row;
 			const governor = sm.findGoverningAncestor(rowAncestors, node);
 			const status = governor ? sm.resolveNodeStatus(rowAncestors, node) : null;
-			let bypass = false;
-			if (filterActive) {
-				if (node.type === "unit" && node.ref) {
-					const info = await this.resolveRef(node.ref);
-					if (this.matchesFilter(info.text)) bypass = true;
-				}
-				if (!bypass && this.apiItemsMatchFilter(node)) bypass = true;
-				if (!bypass && childrenOf(node).length > 0 && (await this.subtreeHasMatch(childrenOf(node), view))) bypass = true;
-			}
+			const bypass = filterActive && ((await this.rowNameMatches(node, view)) || (await this.matchesBeneath(node, view)));
 			resolved.push({ node, status, governor, bypass, ancestors: rowAncestors });
 		}
 
@@ -3485,7 +3487,7 @@ export class AtlasExplorerView extends ItemView {
 		// `renderApiItems` walking `apiItemOrder` on its own with no sort/truncate logic at all (the
 		// bug this closes). A stale/unmatched id in `apiItemOrder` (source renamed/removed from under
 		// it) is simply skipped here, same graceful degrade `renderApiItems` already did. Filter
-		// exclusion mirrors a real unit's own (`renderNode`'s `matchesFilter` early-return): a
+		// exclusion: an item has nothing beneath it, so a
 		// non-matching item is skipped entirely, before it can ever be sorted, counted, or truncated —
 		// a surviving match instead bypasses hide/truncate outright, same "a filter match is never
 		// folded away" rule real nodes already get.
@@ -3897,24 +3899,39 @@ export class AtlasExplorerView extends ItemView {
 		return this.undownloadedRemoteInboxKeys.has(unitRefKey(ref)) && this.plugin.app.vault.getAbstractFileByPath(ref.path) === null;
 	}
 
-	/** PR 9 (issue 6): does this subtree contain a unit whose resolved text matches the active
-	 * filter? Used to force-reveal a folder that would otherwise hide a match behind a stale fold.
+	/** Whether a drawn row's own shown name matches the active filter: a Folder's label, or the text a unit row
+	 * draws (an Outside-Vault row draws its file name, never a same-named vault note's display text). */
+	private async rowNameMatches(node: ViewNode, view: View): Promise<boolean> {
+		if (node.type === "meta") return this.matchesFilter(node.label ?? "");
+		if (!node.ref) return false;
+		const info = this.isOutsideManagedUnit(view, node) ? this.resolveOutsideManagedRowInfo(node.ref) : await this.resolveRef(node.ref);
+		return this.matchesFilter(info.text);
+	}
+
+	/** The one definition of "a match beneath" a row: anything the Explorer would draw under it matches the active
+	 * filter, at any depth. That is its API/Table/CSV rows, its shown hierarchy's placed rows and Folders, and, for a
+	 * module showing Disk, its Disk rows. It keeps a row whose own name does not match, unfolds it, and lets it past
+	 * Hide completed/cancelled and Truncate. Rows listed live under a Folder source's sub-folder are not counted. */
+	private async matchesBeneath(node: ViewNode, view: View): Promise<boolean> {
+		if (this.apiItemsMatchFilter(node)) return true;
+		if (childrenOf(node).length > 0 && (await this.subtreeHasMatch(childrenOf(node), view))) return true;
+		const modulePath = node.ref?.path;
+		if (!modulePath || !isDiskShown(node) || !this.plugin.viewsManager.showsDisk(view.id, node)) return false;
+		const scope = diskScopeOf(node);
+		const { listRules, showHidden } = diskListingFor(this.plugin, view, scope, modulePath);
+		return diskListingHasMatch(this.plugin, (name) => this.matchesFilter(name), view, scope, modulePath, listRules, showHidden);
+	}
+
+	/** PR 9 (issue 6): does any row drawn from this list, or anything beneath one, match the active filter?
 	 *
-	 * PR-1.F2 R1 fix: a row hidden by its Folder source's YAML rules (`managedRowFilterState` ===
-	 * "hidden") never renders at all (G12), so a match found only inside it must not count here either
-	 * — otherwise a filter match the user can never see would still force-expand or un-truncate its
-	 * ancestors for nothing. */
+	 * PR-1.F2 R1: the rows are `visibleFolderSourceRows`, the ones actually drawn. A row hidden by its Folder
+	 * source's YAML rules never counts by its own name or API rows, while the children lifted into its place do;
+	 * an unresolved Outside-Vault row and everything under it never counts. */
 	private async subtreeHasMatch(nodes: ViewNode[], view: View): Promise<boolean> {
-		for (const n of nodes) {
-			if (this.plugin.viewsManager.managedRowFilterState(view.id, n) === "hidden") continue;
-			if (n.type === "unit" && n.ref) {
-				const info = await this.resolveRef(n.ref);
-				if (this.matchesFilter(info.text)) return true;
-			}
-			// R18: a Folder's API rows are its rows too, just not `ViewNode` children (G10) — a filter
-			// match among them must force-reveal the Folder the same as a matching real descendant would.
-			if (this.apiItemsMatchFilter(n)) return true;
-			if (childrenOf(n).length > 0 && (await this.subtreeHasMatch(childrenOf(n), view))) return true;
+		for (const { node } of this.visibleFolderSourceRows(nodes, view, [])) {
+			// A unit with no ref is never drawn (`renderNode`), so neither is anything under it.
+			if (node.type === "unit" && !node.ref) continue;
+			if ((await this.rowNameMatches(node, view)) || (await this.matchesBeneath(node, view))) return true;
 		}
 		return false;
 	}
@@ -3945,7 +3962,7 @@ export class AtlasExplorerView extends ItemView {
 	 * Both call sites now get (and persist the pre-filter snapshot for) the exact same value,
 	 * instead of two independent copies of this filter-reveal logic drifting apart.
 	 *
-	 * PR 9 (issue 6): a filter-matching descendant force-reveals this node regardless of its own
+	 * PR 9 (issue 6): a match beneath (`matchesBeneath`) force-reveals this node regardless of its own
 	 * collapsed state, so a match is never hidden behind a stale fold. The state from just before
 	 * the filter started touching it is remembered (once) so clearing the filter can put it back
 	 * exactly, rather than leaving every node the filter happened to open expanded. */
@@ -3955,7 +3972,7 @@ export class AtlasExplorerView extends ItemView {
 		if (filterActive) {
 			if (!this.preFilterCollapsedState) this.preFilterCollapsedState = new Map();
 			if (!this.preFilterCollapsedState.has(node.id)) this.preFilterCollapsedState.set(node.id, node.collapsed);
-			if ((await this.subtreeHasMatch(childrenOf(node), view)) || this.apiItemsMatchFilter(node)) effectiveCollapsed = false;
+			if (await this.matchesBeneath(node, view)) effectiveCollapsed = false;
 		}
 		return effectiveCollapsed;
 	}
@@ -4214,7 +4231,8 @@ export class AtlasExplorerView extends ItemView {
 		const filteredOut = filterState === "filteredOut";
 		const outsideManaged = this.isOutsideManagedUnit(view, node);
 		const info = outsideManaged ? this.resolveOutsideManagedRowInfo(ref) : await this.resolveRef(ref);
-		if (!this.matchesFilter(info.text)) return;
+		// While filtering, a unit whose own name does not match stays only for a match beneath it.
+		if (!this.matchesFilter(info.text) && !(await this.matchesBeneath(node, view))) return;
 
 		const row = container.createDiv({ cls: "atlas-row atlas-row-unit" });
 		if (info.missing) row.addClass("atlas-missing");
@@ -5940,14 +5958,14 @@ export class AtlasExplorerView extends ItemView {
 	 * here writes `filterText`, `truncatedStatuses` or `expandedTruncationGroups` (fence).
 	 *
 	 * R1 fix: `renderNode`'s meta branch (src/explorer-view.ts) renders a Folder row unconditionally
-	 * — only a unit row returns early on `!matchesFilter`. So an active filter can never be why a new
+	 * — only a unit row returns early, when neither its name (`matchesFilter`) nor anything beneath it matches. So an active filter can never be why a new
 	 * Folder's own row fails to render; naming it anyway broke G10's "whichever applies" whenever a
 	 * filter happened to be active while adding a Folder (the row always shows regardless).
 	 *
 	 * PR-3.F1: a unit-kind row (Block, File and Module, via `runAddUnderBlock`/`runAddUnderFile`/
 	 * `runAddUnderModule`) is
 	 * different — the filter *can* be the cause, but only when that new row's own display text
-	 * itself fails `matchesFilter`, since a matching row bypasses hide and truncate the same way it
+	 * itself fails `matchesFilter` (a just-created row has nothing beneath it), since a matching row bypasses hide and truncate the same way it
 	 * does today (never a blanket "any filter active" check). The caller computes that display text
 	 * itself (Block: always `getFreeBlockDisplayTextFromContent`'s empty-content fallback,
 	 * `"(empty block)"`; File: the new note's own basename; Module, PR-3.F3: the new module's own

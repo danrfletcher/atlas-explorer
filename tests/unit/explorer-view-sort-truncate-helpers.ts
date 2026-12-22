@@ -56,6 +56,11 @@ export interface FakeExplorer {
 	subtreeHasMatch: ReturnType<typeof vi.fn>;
 	apiItemsMatchFilter: (...args: unknown[]) => unknown;
 	matchesFilter: (...args: unknown[]) => unknown;
+	/** The real "own name" and "match beneath" tests of the filter; the recursion under them is `subtreeHasMatch`. */
+	rowNameMatches: (...args: unknown[]) => unknown;
+	matchesBeneath: (...args: unknown[]) => unknown;
+	/** `visibleFolderSourceRows` prunes a hidden row from the selection. */
+	selectedBucketNodeIds: Set<string>;
 	pseudoNodeForApiItem: (...args: unknown[]) => unknown;
 	renderRowIcon: (...args: unknown[]) => unknown;
 	renderTruncationGroupHeader: ReturnType<typeof vi.fn>;
@@ -97,6 +102,9 @@ export function makeFakeExplorer(sm: StatusesManager, overrides: Partial<FakeExp
 		subtreeHasMatch: vi.fn(async () => false),
 		apiItemsMatchFilter: proto.apiItemsMatchFilter,
 		matchesFilter: proto.matchesFilter,
+		rowNameMatches: proto.rowNameMatches,
+		matchesBeneath: proto.matchesBeneath,
+		selectedBucketNodeIds: new Set<string>(),
 		pseudoNodeForApiItem: proto.pseudoNodeForApiItem,
 		renderRowIcon: proto.renderRowIcon,
 		renderTruncationGroupHeader: vi.fn((container: HTMLElement, _view: View, key: string) => {
