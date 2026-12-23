@@ -131,6 +131,7 @@ export class RemoteContentsModal extends Modal {
 		if (this.closed) return;
 		const token = ++this.drawn;
 		const fresh = this.treeEl.createDiv();
+		fresh.remove(); // filled off screen: a half-drawn copy never shows under the old rows
 		this.rowsByPath.clear();
 		this.openFolderMissing = false;
 		this.drawFailed = false;
