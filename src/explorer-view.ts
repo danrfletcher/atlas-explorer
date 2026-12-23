@@ -4573,11 +4573,11 @@ export class AtlasExplorerView extends ItemView {
 		const chevron = header.createDiv({ cls: "atlas-chevron" });
 		setIcon(chevron, collapsed ? "chevron-right" : "chevron-down");
 		const title = header.createSpan({ cls: "atlas-section-title", text: "Inbox" });
-		// PR-5: the count badge reflects the real (undismissed) inbox size regardless of whether
-		// dismissed rows are currently revealed — "Show Dismissed" is a temporary peek, not a change
-		// to what's actually in the inbox, so the count shouldn't jump around as it's toggled.
-		// Atlas-28 (G2): with Tephra on the Inbox's items are its root source rows, so that is what it counts.
-		header.createSpan({ cls: "atlas-badge atlas-count-badge", text: String(plans === null ? inboxUnits.length : plans.length) });
+		// The count badge agrees with the list this render builds, filtered or not, so its text is set after the row
+		// loop below: the undismissed item rows of a flat inbox, or (Atlas-28 G2, Tephra on) the root source rows.
+		// A dismissed row revealed by "Show Dismissed" is a temporary peek and never counts as an item, though a
+		// source listed because of one is still a listed source.
+		const countBadge = header.createSpan({ cls: "atlas-badge atlas-count-badge" });
 		// PR-5 (G7): additive — the header's existing collapse `click` listener below is untouched.
 		header.addEventListener("contextmenu", (evt) => {
 			evt.preventDefault();
@@ -4691,6 +4691,7 @@ export class AtlasExplorerView extends ItemView {
 				rows.push({ kind: "unit", ref: r.ref, info: r.info, unit: r.unit, hidden: r.hidden, sectionKey, child: section !== null });
 			}
 		});
+		countBadge.setText(String(rows.filter((row) => (plans === null ? row.kind === "unit" && !row.hidden : row.kind === "source")).length));
 
 		// F11: the inbox can be thousands of rows (5,000 files + 2,000 free blocks scale target).
 		// The non-virtualized fallback this used to need for expanded folder-unit internals is gone —
