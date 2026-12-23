@@ -165,6 +165,7 @@ describe("the rig's check() waits for a check it did not start", () => {
 	it("a check asked for while another runs is queued behind it; check() returns only after both and the render they queue", async () => {
 		rig = await makeSourcesRig({ sources: [], units: {} });
 		const r = rig;
+		await r.check(); // the push channel opening's own check may still be running: the two below must be the gated ones
 		let releaseFirst!: () => void;
 		let releaseSecond!: () => void;
 		r.daemon.gate = new Promise<void>((resolve) => (releaseFirst = resolve));
@@ -603,6 +604,21 @@ describe("PR-3: Make its own source on a remote folder row (Inbox and RemoteCont
 			expect(modalEl.isConnected).toBe(true);
 			expect(methodsSent(rig!)).toEqual(["source.list", "source.promote", "unit.list"]);
 			expect(rig!.settings.tephraRemoteParents).toEqual({ "trips-2026": { parent: "drive", folder: "Trips/2026" } });
+		});
+
+		it("a redraw never shows a half-drawn copy under the old rows: no row is on screen twice at any point", async () => {
+			await accountRig();
+			const content = await openModalFor(rig!, "Sources/drive/Trips");
+			let doubled = 0;
+			const watch = new MutationObserver(() => {
+				const rows = modalRows(content);
+				if (new Set(rows).size !== rows.length) doubled++;
+			});
+			watch.observe(content, { childList: true, subtree: true });
+			modalRow(content, "Trips/2025").click(); // draws the folder row, then waits on the listing of `Trips/2025`
+			await vi.waitFor(() => expect(modalRows(content)).toEqual(["Trips/2025", "Trips/2025/a.md", "Trips/2026", "Trips/plan.md"]));
+			watch.disconnect();
+			expect(doubled).toBe(0);
 		});
 
 		it("E5: a folder inside an already-promoted remote source is offered too; the promoted folder itself no longer is", async () => {
