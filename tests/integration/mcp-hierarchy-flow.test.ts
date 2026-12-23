@@ -117,6 +117,7 @@ async function startArrangeServer(
 	plugin.linkSuggest = undefined;
 	plugin.mcpServer = null;
 	plugin.expandedModuleFolders = new Set<string>();
+	plugin.expandedInboxSources = new Set<string>(); // `persistNow()` reads it on every save
 	plugin.showHiddenModuleItems = {}; // PR-13: read by the Disk listing through `isShowHiddenInModule`
 	plugin.settings = { ...DEFAULT_SETTINGS, mcpServerEnabled: true };
 	// PR-10: `forgetDeviceLocalSourceState` drops a row's entry and its hierarchies' (`<id>#<hierarchyId>`) through `deleteAllOf`.
